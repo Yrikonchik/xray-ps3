@@ -268,6 +268,28 @@ Next:
   which needs the user's PS3 - the link test above is a candidate for it.
 - The xrCore threading shim is not exercised at runtime yet, only linked.
 
+## 2026-10-21 - Externals gated out of the PS3 build
+
+Works:
+- `Externals/CMakeLists.txt` now returns early when `XRAY_PS3` is set, so
+  LuaJIT, luabind, xrLuaFix, OPCODE, ode, GameSpy and imgui are not configured
+  or built. Configure prints one line instead of the LuaJIT failure:
+  `-- Externals: skipped for the PS3 build (LuaJIT, luabind, ...)`.
+- Verified safe: nothing on the `xrCore` path references those targets, and
+  configure/generate/build of `xrCore` plus `ps3_xrcore_link_test` still
+  succeed. The `Externals/*` directories are only used as *include* paths
+  (`tracy/public`, `imgui`, `ode/include`, `GameSpy/src`, `gli`), which still
+  work because the files are untouched.
+- Consequence to remember: `xrCDB` links `xrOPCODE`, `xrEngine` links
+  `xrImGui`, `xrGame` links `xrLuabind`/`xrODE`/`xrGameSpy`. Those become
+  plain `-l<name>` and will fail at link time until each library is ported and
+  re-enabled - which is the intended order of work.
+
+Next:
+- Package the link test as `.self` (`sprxlinker` -> `make_self` -> `fself`,
+  all present in `$PS3DEV/bin`) and boot it on hardware: milestone 2.
+- Then re-enable the externals one at a time as their consumers are ported.
+
 
 
 
