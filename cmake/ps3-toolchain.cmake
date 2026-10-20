@@ -18,6 +18,8 @@
 # ---------------------------------------------------------------------------
 
 set(CMAKE_SYSTEM_NAME Generic)
+# The Cell PPU is a 64-bit big-endian PowerPC; upstream cmake recognises
+# "ppc", "ppc64" and "ppc64le" as PowerPC.
 set(CMAKE_SYSTEM_PROCESSOR ppc64)
 
 # Marks this as a PS3 build for OpenXRay's CMake modules (they gate the
@@ -50,6 +52,10 @@ set(PSL1GHT "${PSL1GHT}" CACHE PATH "PSL1GHT root (headers and libs)")
 set(PS3_PPU_INCLUDE "${PSL1GHT}/ppu/include")
 set(PS3_PPU_LIB     "${PSL1GHT}/ppu/lib")
 
+# Stub headers for headers the ppu newlib lacks (memory.h, sys/mman.h).
+set(PS3_COMPAT_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/../ps3/platform/include")
+get_filename_component(PS3_COMPAT_INCLUDE "${PS3_COMPAT_INCLUDE}" ABSOLUTE)
+
 # --- compilers -------------------------------------------------------------
 set(CMAKE_C_COMPILER   "${PS3DEV}/ppu/bin/ppu-gcc")
 set(CMAKE_CXX_COMPILER "${PS3DEV}/ppu/bin/ppu-g++")
@@ -69,9 +75,9 @@ set(PS3_COMMON_FLAGS
     "-mcpu=cell -mhard-float -ffunction-sections -fdata-sections")
 
 set(CMAKE_C_FLAGS_INIT
-    "${PS3_COMMON_FLAGS} -I${PS3_PPU_INCLUDE} -I${PS3_PPU_INCLUDE}/simdmath")
+    "${PS3_COMMON_FLAGS} -I${PS3_COMPAT_INCLUDE} -I${PS3_PPU_INCLUDE} -I${PS3_PPU_INCLUDE}/simdmath")
 set(CMAKE_CXX_FLAGS_INIT
-    "${PS3_COMMON_FLAGS} -D_GLIBCXX11_USE_C99_STDIO -I${PS3_PPU_INCLUDE} -I${PS3_PPU_INCLUDE}/simdmath")
+    "${PS3_COMMON_FLAGS} -D_GLIBCXX11_USE_C99_STDIO -I${PS3_COMPAT_INCLUDE} -I${PS3_PPU_INCLUDE} -I${PS3_PPU_INCLUDE}/simdmath")
 
 # --- linker flags ----------------------------------------------------------
 set(CMAKE_EXE_LINKER_FLAGS_INIT

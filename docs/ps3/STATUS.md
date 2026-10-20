@@ -83,4 +83,84 @@ Progress after the `XRAY_PS3` gate patch (pending approval):
 - `BUILD_SHARED_LIBS` defaults to ON; a PS3 build almost certainly wants
   static libraries (`-DBUILD_SHARED_LIBS=OFF`), decision pending.
 
+## 2026-10-21 - Platform stubs; first real compile errors
+
+Works:
+- `openxray/` now *configures and generates* for PS3:
+  `cmake -S openxray -B build/ps3-openxray4 -G Ninja
+   -DCMAKE_TOOLCHAIN_FILE=<repo>/cmake/ps3-toolchain.cmake
+   -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF`
+- `ps3/ps3-platform.cmake` supplies the targets the host `find_package()`
+  block used to provide:
+  - `SDL2::SDL2` -> `ps3/sdl` (real implementations for the ~40 SDL symbols
+    xrCore uses: time via `sysGetCurrentTime()`, paths via `SYS_APP_HOME` /
+    `SYS_DEV_HDD0`, CPU feature query, log, assert; clipboard, message boxes,
+    `SDL_PumpEvents` and `SDL_LoadObject` are no-op/failing stubs)
+  - `LZO::LZO` -> `ps3/lzo` (all entry points fail with
+    `LZO_E_NOT_YET_IMPLEMENTED`)
+  - `OpenAL::OpenAL`, `Ogg::Ogg`, `Vorbis::Vorbis(VorbisFile)`,
+    `Theora::Theora` -> empty INTERFACE stubs, so CMake can generate
+- Prototypes were taken from the real headers (SDL2 2.32.74, LZO 2.10), not
+  invented: `dnf download SDL2-devel lzo-devel` + `rpm2cpio` into
+  `/tmp/opencode`, nothing installed.
+- `cmake/ps3-toolchain.cmake` sets `CMAKE_SYSTEM_PROCESSOR ppc`. Upstream only
+  matches `ppc`/`ppc64le` as PowerPC, so `ppc64` got `-msse3 -mfpmath=sse`
+  and ppu-gcc rejected it.
+
+Blocked (first real compile errors, from the xrCore PCH):
+- `src/Common/Platform.hpp:42`: `#error Unsupported platform` - no PS3 branch.
+  ppu-gcc predefines `__PPU__`, `__lv2ppu__`, `__powerpc64__`, so arch
+  detection already lands on `XR_ARCHITECTURE_PPC64`.
+- `Platform.hpp:91`: no `PlatformPS3.inl`.
+- `xrCore/FS.h:433`: `CVirtualFileRW` has no PS3 branch (POSIX branch uses
+  mmap, and `sys/mman.h` does not exist in the ppu newlib).
+- `xrCore/fastdelegate.h:54`: `#include <memory.h>` - newlib has no memory.h
+  (string.h only).
+- `xrCore/xr_types.h:64` is fine as-is: PATH_MAX = 4096 in the ppu limits.h.
+
+Facts gathered for the next step:
+- ppu newlib has `pthread.h`, `sched.h`, `utime.h`, `dirent.h`, `sys/param.h`,
+  `alloca.h`, `unistd.h`; `sys/mman.h` is missing, so `PlatformLinux.inl`
+  cannot be reused verbatim.
+
+## 2026-10-21 - PS3 platform header, libc shims; threading is the wall
+
+Done:
+- Upstream patch: `CMAKE_SYSTEM_PROCESSOR` now recognises `ppc64` as PowerPC
+  (`cmake/XRay.Compiler.GNULike.cmake`), so the toolchain file declares
+  `ppc64` honestly again instead of pretending to be 32-bit `ppc`.
+- Upstream patch: `src/Common/Platform.hpp` gained the PS3 platform branch
+  (`__PPU__ && __lv2ppu__` -> `XR_PLATFORM_PS3` + `XR_PLATFORM_POSIX`) and
+  includes the new `src/Common/PlatformPS3.inl`, which is `PlatformLinux.inl`
+  minus `_LINUX`, minus the Haiku conditionals, with a provenance note.
+- Upstream patch: `src/xrCore/xr_types.h` - `max_path` is 4096 for PS3 instead
+  of relying on `PATH_MAX` being included by luck.
+- `ps3/platform/include/memory.h` (newlib has no `memory.h`, fastdelegate.h
+  includes it) and `ps3/platform/include/sys/mman.h` +
+  `ps3/platform/src/mman_ps3_stub.c`: `mmap`/`munmap` emulated as
+  malloc + read + write-back, refusing windows above 32 MiB (PS3-STUB).
+- `ps3/sdl/include/SDL2/SDL_stdinc.h` + helpers (`SDL_itoa`, `SDL_strupr`,
+  `SDL_strlwr`, `SDL_strrev`): `PlatformPS3.inl` maps `itoa`/`strupr` onto
+  them when `<SDL_stdinc.h>` exists.
+- `SDL2::SDL2` is now an INTERFACE target that carries `ps3sdl`, `ps3compat`
+  and the compat include dir, so xrCore gets the libc shims by linking its
+  platform dependency (no extra upstream patch).
+- `xrMiscMath` compiles for the PS3; xrCore fails with exactly one remaining
+  error in its precompiled header.
+
+Blocked - no `std::thread`/`std::mutex` in the ps3dev libstdc++:
+- `xrCore/Threading/ThreadUtil.h:37: 'thread' in namespace 'std' does not
+  name a type`. `<thread>` exists, but the class is compiled out because the
+  ps3dev libstdc++ has no gthreads support.
+- Scope in the tree: `std::thread` in 8 files, `std::mutex` in 4,
+  `std::condition_variable` in 0. In xrCore: `ThreadUtil.h`,
+  `Threading/TaskManager.{hpp,cpp}`, `Threading/ParallelFor.hpp`, `_math.cpp`.
+- `std::atomic` (int, u64, atomic_flag) *does* work on the ppu - verified.
+- PSL1GHT pthreads work: a program using `pthread_create`, `pthread_join` and
+  `pthread_mutex_t` compiles and links against `$PS3DEV/ppu/lib/libpthread.a`.
+- So the threading primitives must be rebuilt on pthreads; how to do that is
+  the open decision (see the session notes / the user's choice).
+
+
+
 

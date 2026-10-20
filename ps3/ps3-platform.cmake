@@ -2,18 +2,79 @@
 # cmake/XRay.Compiler.GNULike.cmake when XRAY_PS3 is set.
 #
 # Replaces the host-only `find_package(SDL2/OpenAL/Ogg/Vorbis/Theora/LZO
-# REQUIRED)` block: on the PS3 nothing is installed for the ppu, and
-# $PS3DEV/portlibs is empty, so every one of those must be either ported or
-# stubbed here.
+# REQUIRED)` block: on the PS3 nothing is installed for the ppu and
+# $PS3DEV/portlibs is empty, so each library is either ported or stubbed here.
 #
-# Targets required so far (by src/xrCore/CMakeLists.txt):
-#   SDL2::SDL2   - used by 12 files in xrCore (~40 distinct SDL_* symbols)
-#   LZO::LZO     - Compression/lzo_compressor.cpp
-#   pthread, dl - linked by name from xrCore
+# Targets provided so far:
+#   SDL2::SDL2  - ps3/sdl  (PS3-STUB, the subset xrCore compiles against)
+#   LZO::LZO    - ps3/lzo  (PS3-STUB, always fails)
 #
-# Probes, not stubs, until xrCore compiles: each target added here must be
-# marked with `# PS3-STUB:` when it starts returning fake results.
+# Still missing (configure fails on them today):
+#   OpenAL::OpenAL          - needed by xrEngine and xrSound
+#
+# Every stub is marked "PS3-STUB:" in its source.
 
-# Nothing defines the libraries yet; configure will stop at the first missing
-# target so the next patch is driven by a real error instead of a guess.
-message(STATUS "PS3 platform libraries: none defined yet (see ps3/ps3-platform.cmake)")
+set(PS3_PLATFORM_DIR "${CMAKE_CURRENT_LIST_DIR}")
+set(PS3_COMPAT_INCLUDE "${PS3_PLATFORM_DIR}/platform/include")
+
+# --- PS3-STUB: libc gaps ---------------------------------------------------
+# memory.h  - ppu newlib has none; xrCore/fastdelegate.h includes it
+# sys/mman.h + mmap/munmap - no file mapping on the PS3; emulated in RAM
+add_library(ps3compat STATIC
+    "${PS3_PLATFORM_DIR}/platform/src/mman_ps3_stub.c"
+)
+target_include_directories(ps3compat PUBLIC
+    "${PS3_COMPAT_INCLUDE}"
+)
+target_compile_options(ps3compat PRIVATE -Wall)
+
+# --- SDL2 -----------------------------------------------------------------
+add_library(ps3sdl STATIC
+    "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_stub.c"
+)
+target_include_directories(ps3sdl PUBLIC
+    "${PS3_PLATFORM_DIR}/sdl/include/SDL2"
+)
+# gcc 7.2 does not know -Wno-attributes for the C++ specific warning set; keep
+# the stub warnings visible instead of inheriting OpenXRay's x86-oriented flags.
+target_compile_options(ps3sdl PRIVATE -Wall)
+
+# xrCore links SDL2::SDL2 as its platform dependency, so the libc gap
+# implementations travel with it rather than needing another upstream patch.
+add_library(ps3platform INTERFACE)
+target_link_libraries(ps3platform INTERFACE ps3sdl ps3compat)
+target_include_directories(ps3platform INTERFACE "${PS3_COMPAT_INCLUDE}")
+add_library(SDL2::SDL2 ALIAS ps3platform)
+
+# --- LZO ------------------------------------------------------------------
+add_library(ps3lzo STATIC
+    "${PS3_PLATFORM_DIR}/lzo/src/lzo_ps3_stub.c"
+)
+target_include_directories(ps3lzo PUBLIC
+    "${PS3_PLATFORM_DIR}/lzo/include"
+)
+target_compile_options(ps3lzo PRIVATE -Wall)
+add_library(LZO::LZO ALIAS ps3lzo)
+
+# --- OpenAL / Ogg / Vorbis / Theora ---------------------------------------
+# PS3-STUB: declared only so CMake can generate. xrSound and xrEngine will not
+# compile (let alone link) until these have real backends; nothing that depends
+# on them is part of the xrCore milestone.
+add_library(ps3openal INTERFACE)
+add_library(OpenAL::OpenAL ALIAS ps3openal)
+
+add_library(ps3ogg INTERFACE)
+add_library(Ogg::Ogg ALIAS ps3ogg)
+
+add_library(ps3vorbis INTERFACE)
+add_library(Vorbis::Vorbis ALIAS ps3vorbis)
+add_library(Vorbis::VorbisFile ALIAS ps3vorbis)
+
+
+add_library(ps3theora INTERFACE)
+add_library(Theora::Theora ALIAS ps3theora)
+
+message(STATUS "PS3 platform libraries: SDL2::SDL2, LZO::LZO (PS3-STUB); "
+               "OpenAL::OpenAL, Ogg::Ogg, Vorbis::Vorbis, Theora::Theora (empty stubs)")
+
+
