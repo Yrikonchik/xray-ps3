@@ -1,0 +1,3 @@
+[submodule "openxray"]
+	path = openxray
+	url = https://github.com/OpenXRay/xray-16.git

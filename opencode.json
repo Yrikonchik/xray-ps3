@@ -1,0 +1,49 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4-flash-free",
+  "small_model": "opencode/deepseek-v4-flash-free",
+  "instructions": ["docs/ps3/*.md"],
+  "permission": {
+    "edit": "allow",
+    "bash": {
+      "*": "ask",
+      "git status*": "allow",
+      "git diff*": "allow",
+      "git log*": "allow",
+      "make*": "allow",
+      "ninja*": "allow",
+      "cmake*": "allow",
+      "ppu-*": "allow",
+      "spu-*": "allow",
+      "git push*": "deny",
+      "git reset --hard*": "deny",
+      "git clean*": "deny",
+      "sudo*": "deny",
+      "rm -rf*": "deny"
+    }
+  },
+  "agent": {
+    "build": {
+      "mode": "primary",
+      "model": "opencode/deepseek-v4-flash-free"
+    },
+    "plan": {
+      "mode": "primary",
+      "model": "opencode/nemotron-3-ultra-free",
+      "permission": {
+        "edit": "deny",
+        "bash": "ask"
+      }
+    },
+    "ps3-reviewer": {
+      "description": "Read-only reviewer. Checks a diff against PS3 constraints: endianness, 32-bit pointers, memory budget, unsupported C++ features, invented PSL1GHT APIs.",
+      "mode": "subagent",
+      "model": "opencode/nemotron-3-ultra-free",
+      "prompt": "You review code changes for a PS3 (Cell PPU/SPU, RSX) port of OpenXRay. Be skeptical. Flag: little-endian assumptions in serialization, 64-bit pointer assumptions, allocations that threaten the 256 MB system / 256 MB video RAM budget, C++ features the installed ppu-g++ may not support, and any PSL1GHT/GCM/SPU function that does not exist in the headers under $PS3DEV. Verify API names by grepping the headers; never accept an API on memory alone. Report problems only, with file and line.",
+      "permission": {
+        "edit": "deny",
+        "bash": "deny"
+      }
+    }
+  }
+}
