@@ -223,6 +223,51 @@ Blocked / next:
   `Externals` subdirectories behind `XRAY_PS3` before building anything that
   needs them.
 
+## 2026-10-21 - xrCore links into a PS3 executable (milestone 1 closed)
+
+Works:
+- `cmake --build build/ps3-openxray5 --target ps3_xrcore_link_test` produces a
+  **statically linked PS3 executable**:
+  `openxray/bin/ppc64/Release/ps3_xrcore_link_test`, 1.8 MB,
+  `ELF 64-bit MSB PowerPC, EXEC, entry 0x10000000`.
+  The program builds an `xr_string` and calls `CPU::GetTicks()` (which goes
+  through `SDL_GetTicks()` in our SDL stub), so the xrCore archive and the
+  platform stubs resolve together.
+- New target lives in `ps3/xrlink/main.cpp` and is registered with
+  `cmake_language(DEFER CALL ...)` from `ps3/ps3-platform.cmake`, because
+  `xrCore` does not exist yet when that file is processed. No upstream CMake
+  patch needed.
+- `ps3/platform/src/posix_ps3_stub.c` - the ppu newlib *declares* these but
+  does not implement them (checked with `ppu-nm` over every library in
+  `$PS3DEV/ppu/lib`), which the link test exposed:
+  - `clock_gettime`: `CLOCK_MONOTONIC` from the PowerPC timebase
+    (`__builtin_ppc_get_timebase()` / `sysGetTimebaseFrequency()`),
+    `CLOCK_REALTIME` from `sysGetCurrentTime()`.
+  - `sysconf`: real page size (4096) and PPU hardware thread count (2).
+  - `symlink`: always fails with `EPERM` - the PS3 filesystem has none. Note:
+    `CLocatorAPI::setup_fs_path()` builds its resource tree out of symlinks, so
+    the whole pref-path layout needs a PS3-specific plan (milestone 4/5).
+  - `geteuid`/`getpwuid`: one fixed user ("ps3"), there are no accounts.
+- `add_library(dl INTERFACE)` in `ps3/ps3-platform.cmake`: xrCore links `dl` on
+  every non-Windows host and the PS3 has no libdl, so CMake was emitting
+  `-ldl` and failing.
+- `PlatformPS3.inl` no longer redefines `strcmpi` (the ppu newlib's `<string.h>`
+  already maps it to `strcasecmp`; this was the last warning in the build).
+
+Facts worth remembering:
+- `_POSIX_TIMERS` only makes the prototype visible; `clock_gettime` still has
+  to be implemented for the PS3 (done above).
+- `ppu-nm --defined-only <lib> | grep -w <sym>` is the quick way to check
+  whether a POSIX function actually exists on this target.
+
+Next:
+- Gate `Externals/` behind `XRAY_PS3` (LuaJIT prints
+  `TESTARCH_ERROR=lj_arch.h:320: #error "No support for PPC64"` on every
+  configure and would fail if built).
+- Milestone 2: packaging (`make_fself`/`.self`) and a boot test on hardware,
+  which needs the user's PS3 - the link test above is a candidate for it.
+- The xrCore threading shim is not exercised at runtime yet, only linked.
+
 
 
 

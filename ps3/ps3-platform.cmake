@@ -28,11 +28,18 @@ add_compile_definitions(_POSIX_TIMERS _POSIX_MONOTONIC_CLOCK)
 # sys/mman.h + mmap/munmap - no file mapping on the PS3; emulated in RAM
 add_library(ps3compat STATIC
     "${PS3_PLATFORM_DIR}/platform/src/mman_ps3_stub.c"
+    "${PS3_PLATFORM_DIR}/platform/src/posix_ps3_stub.c"
 )
 target_include_directories(ps3compat PUBLIC
     "${PS3_COMPAT_INCLUDE}"
 )
 target_compile_options(ps3compat PRIVATE -Wall)
+
+# --- PS3-STUB: libdl -------------------------------------------------------
+# xrCore links `dl` on every non-Windows host. The PS3 has no libdl (and no
+# dynamic loading for user code), so an empty interface target stops CMake from
+# emitting `-ldl`.
+add_library(dl INTERFACE)
 
 # --- SDL2 -----------------------------------------------------------------
 add_library(ps3sdl STATIC
@@ -82,5 +89,42 @@ add_library(Theora::Theora ALIAS ps3theora)
 
 message(STATUS "PS3 platform libraries: SDL2::SDL2, LZO::LZO (PS3-STUB); "
                "OpenAL::OpenAL, Ogg::Ogg, Vorbis::Vorbis, Theora::Theora (empty stubs)")
+
+# --- xrCore link test ------------------------------------------------------
+# The only executable upstream builds is the game itself (xr_3da), which is far
+# past the current milestone. This adds a tiny program that calls into xrCore so
+# `ps3_xrcore_link_test` answers one question: does the core static library
+# really link for the PS3, with the platform stubs supplying every symbol?
+# DEFER is required because this file is processed with the toolchain module,
+# long before src/xrCore exists.
+function(ps3_add_xrcore_link_test)
+    if (NOT TARGET xrCore OR NOT TARGET xrMiscMath)
+        return()
+    endif()
+
+    add_executable(ps3_xrcore_link_test "${PS3_PLATFORM_DIR}/xrlink/main.cpp")
+
+    target_include_directories(ps3_xrcore_link_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    # PSL1GHT runtime: lv2 for the syscalls (including the timer the
+    # clock_gettime stub uses), rt/m for libc extras, pthread for libpthread.
+    target_link_libraries(ps3_xrcore_link_test PRIVATE
+        xrCore
+        xrMiscMath
+        ps3sdl
+        ps3compat
+        ps3lzo
+        lv2
+        rt
+        m
+        pthread
+    )
+endfunction()
+
+cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 
 
