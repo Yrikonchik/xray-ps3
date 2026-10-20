@@ -1,0 +1,130 @@
+/*
+ * PS3-STUB: <mutex> for the PS3. See ps3/platform/include/thread for why this
+ * exists: the ps3dev libstdc++ has no gthreads, so std::mutex and friends are
+ * compiled out, while pthread mutexes work.
+ *
+ * Provided: std::mutex, std::recursive_mutex, std::lock_guard. OpenXRay does
+ * not use unique_lock, scoped_lock, timed_mutex, call_once or shared_mutex, so
+ * they are deliberately absent - add them only when some file needs them.
+ */
+#ifndef PS3_STUB_MUTEX
+#define PS3_STUB_MUTEX
+
+#include <pthread.h>
+
+#include <cerrno>
+#include <system_error>
+
+namespace std
+{
+class mutex
+{
+public:
+    mutex() noexcept = default;
+
+    ~mutex()
+    {
+        if (initialized_)
+            pthread_mutex_destroy(&handle_);
+    }
+
+    mutex(const mutex&) = delete;
+    mutex& operator=(const mutex&) = delete;
+
+    void lock()
+    {
+        ensureInitialized();
+        if (pthread_mutex_lock(&handle_) != 0)
+            throw system_error(error_code(errno, generic_category()), "std::mutex::lock");
+    }
+
+    bool try_lock()
+    {
+        ensureInitialized();
+        return pthread_mutex_trylock(&handle_) == 0;
+    }
+
+    void unlock()
+    {
+        if (pthread_mutex_unlock(&handle_) != 0)
+            throw system_error(error_code(errno, generic_category()), "std::mutex::unlock");
+    }
+
+    pthread_mutex_t* native_handle() noexcept { return &handle_; }
+
+private:
+    void ensureInitialized()
+    {
+        if (!initialized_)
+        {
+            pthread_mutex_init(&handle_, nullptr);
+            initialized_ = true;
+        }
+    }
+
+    pthread_mutex_t handle_{};
+    bool initialized_ = false;
+};
+
+class recursive_mutex
+{
+public:
+    recursive_mutex() noexcept
+    {
+        pthread_mutexattr_t attributes;
+        if (pthread_mutexattr_init(&attributes) != 0)
+            return;
+
+        pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE);
+        initialized_ = pthread_mutex_init(&handle_, &attributes) == 0;
+        pthread_mutexattr_destroy(&attributes);
+    }
+
+    ~recursive_mutex()
+    {
+        if (initialized_)
+            pthread_mutex_destroy(&handle_);
+    }
+
+    recursive_mutex(const recursive_mutex&) = delete;
+    recursive_mutex& operator=(const recursive_mutex&) = delete;
+
+    void lock()
+    {
+        if (pthread_mutex_lock(&handle_) != 0)
+            throw system_error(error_code(errno, generic_category()), "std::recursive_mutex::lock");
+    }
+
+    bool try_lock() { return pthread_mutex_trylock(&handle_) == 0; }
+
+    void unlock()
+    {
+        if (pthread_mutex_unlock(&handle_) != 0)
+            throw system_error(error_code(errno, generic_category()), "std::recursive_mutex::unlock");
+    }
+
+private:
+    pthread_mutex_t handle_{};
+    bool initialized_ = false;
+};
+
+template <typename Mutex>
+class lock_guard
+{
+public:
+    using mutex_type = Mutex;
+
+    explicit lock_guard(Mutex& mutex) : mutex_(mutex) { mutex_.lock(); }
+
+    ~lock_guard() { mutex_.unlock(); }
+
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+
+private:
+    Mutex& mutex_;
+};
+
+} // namespace std
+
+#endif /* PS3_STUB_MUTEX */

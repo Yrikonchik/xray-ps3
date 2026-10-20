@@ -1,30 +1,56 @@
 /*
  * PS3-STUB: subset of the LZO 2.10 public API (lzo/lzo1x.h + lzoconf.h) that
- * src/xrCore/Compression/lzo_compressor.cpp uses.
+ * src/xrCore/Compression/* uses.
  *
- * Names, prototypes and error codes are copied from the real LZO 2.10 headers
- * so this file can be deleted without touching xrCore once LZO is ported to
- * the PPU. Until then every entry point fails with
- * LZO_E_NOT_YET_IMPLEMENTED, which means .db archives cannot be read on the
- * PS3 yet (milestone 4).
+ * Names, prototypes and error codes are copied from the real LZO 2.10 headers,
+ * including the fact that lzo_bytep/lzo_voidp/lzo_uintp are *macros* rather
+ * than typedefs - that is what makes `const lzo_bytep` mean `const unsigned
+ * char*` (const pointee) and keeps xrCore's `(const lzo_byte*)` casts valid.
+ *
+ * Every entry point fails with LZO_E_NOT_YET_IMPLEMENTED, so nothing can be
+ * compressed or decompressed on the PS3 yet (.db archives, milestone 4).
+ * Delete this file once LZO 2.10 is ported (it is pure C, no assembly needed).
  */
 #ifndef PS3_STUB_LZO_LZO1X_H
 #define PS3_STUB_LZO_LZO1X_H
+
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* lzoconf.h types. The real LZO uses unsigned long for lzo_uint on LP64,
- * but xrCore casts a u32& to lzo_uintp, so the 32-bit definition is the one
- * that matches its call sites. */
-typedef unsigned char        lzo_byte;
-typedef lzo_byte*            lzo_bytep;
-typedef const lzo_byte*      lzo_bytecp;
-typedef unsigned int         lzo_uint;
-typedef lzo_uint*            lzo_uintp;
-typedef unsigned int         lzo_uint32_t;
-typedef void*                lzo_voidp;
+#ifndef __LZO_MMODEL
+#define __LZO_MMODEL /* empty */
+#endif
+
+typedef unsigned char       lzo_byte;
+typedef unsigned int        lzo_uint32_t;
+
+/* Real LZO uses unsigned long for lzo_uint on LP64, but xrCore casts a u32&
+ * to lzo_uintp and the engine's sizes are 32-bit, so 32 bits is both correct
+ * for its call sites and cheaper on the PPU. */
+typedef unsigned int        lzo_uint;
+
+#define lzo_bytep           unsigned char __LZO_MMODEL *
+#define lzo_charp           char __LZO_MMODEL *
+#define lzo_voidp           void __LZO_MMODEL *
+#define lzo_uintp           lzo_uint __LZO_MMODEL *
+#define lzo_voidpp          lzo_voidp __LZO_MMODEL *
+#define lzo_bytepp          lzo_bytep __LZO_MMODEL *
+
+/* Alignment type, as in lzoconf.h (LZO's HEAP_ALLOC macro depends on it). */
+typedef union
+{
+    lzo_voidp      a00;
+    lzo_bytep      a01;
+    lzo_uint       a02;
+    void*          a05;
+    unsigned char* a06;
+    unsigned long  a07;
+    size_t         a08;
+    ptrdiff_t      a09;
+} lzo_align_t;
 
 /* Error codes, verbatim from lzoconf.h. */
 #define LZO_E_OK                    0
@@ -42,9 +68,25 @@ typedef void*                lzo_voidp;
 #define LZO_E_OUTPUT_NOT_CONSUMED   (-12)
 #define LZO_E_INTERNAL_ERROR        (-99)
 
-/* Real value from lzo1x.h (LZO 2.10), kept so callers that size a work
- * buffer by it still over-allocate rather than under-allocate. */
-#define LZO1X_999_MEM_COMPRESS ((lzo_uint32_t)(14 * 16384L * sizeof(short)))
+/* Real values from lzo1x.h (LZO 2.10): lzo_sizeof_dict_t is
+ * sizeof(lzo_bytep), i.e. 8 on the PPU. Kept so callers that size a work
+ * buffer by them over-allocate rather than under-allocate. */
+#define lzo_sizeof_dict_t       ((unsigned)sizeof(lzo_bytep))
+#define LZO1X_1_MEM_COMPRESS    ((lzo_uint32_t)(16384L * lzo_sizeof_dict_t))
+#define LZO1X_MEM_COMPRESS      LZO1X_1_MEM_COMPRESS
+#define LZO1X_999_MEM_COMPRESS  ((lzo_uint32_t)(14 * 16384L * sizeof(short)))
+
+int lzo1x_1_compress(const lzo_bytep src, lzo_uint src_len,
+                     lzo_bytep dst, lzo_uintp dst_len,
+                     lzo_voidp wrkmem);
+
+int lzo1x_999_compress(const lzo_bytep src, lzo_uint src_len,
+                       lzo_bytep dst, lzo_uintp dst_len,
+                       lzo_voidp wrkmem);
+
+int lzo1x_decompress(const lzo_bytep src, lzo_uint src_len,
+                     lzo_bytep dst, lzo_uintp dst_len,
+                     lzo_voidp wrkmem /* NOT USED */);
 
 int lzo1x_999_compress_dict(const lzo_bytep src, lzo_uint src_len,
                             lzo_bytep dst, lzo_uintp dst_len,

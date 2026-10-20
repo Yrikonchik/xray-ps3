@@ -1,0 +1,240 @@
+/*
+ * PS3-STUB: <thread> for the PS3.
+ *
+ * The ps3dev libstdc++ was built without gthreads, so <thread> exists but
+ * std::thread is compiled out ("'thread' in namespace std does not name a
+ * type"). PSL1GHT does provide a working pthread implementation
+ * ($PS3DEV/ppu/lib/libpthread.a, verified), so this header supplies the
+ * handful of std::thread pieces OpenXRay uses on top of it.
+ *
+ * Caveat: this adds members to namespace std, which the standard forbids
+ * (undefined behaviour in theory). It is safe here because this libstdc++ does
+ * not declare any of these names. Delete this file together with
+ * ps3/platform/include/mutex once the toolchain ships a gthreads-enabled
+ * libstdc++.
+ *
+ * Provided: std::thread (start/join/detach/joinable/get_id,
+ * hardware_concurrency), std::thread::id + std::hash<thread::id>,
+ * std::this_thread::get_id/yield/sleep_for.
+ *
+ * Note: PSL1GHT's pthread_t is a struct (pte_handle_t {void* p; unsigned x;}),
+ * not an integer, so identities are compared through .p.
+ */
+#ifndef PS3_STUB_THREAD
+#define PS3_STUB_THREAD
+
+#include <pthread.h>
+#include <sched.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstddef>
+#include <functional>
+#include <ostream>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+namespace std
+{
+namespace ps3_thread_detail
+{
+    class task
+    {
+    public:
+        virtual ~task() = default;
+        virtual void invoke() = 0;
+
+        static void* run(void* payload)
+        {
+            task* const self = static_cast<task*>(payload);
+            self->invoke();
+            delete self;
+            return nullptr;
+        }
+    };
+
+    template <typename Callable, typename... Args>
+    class starter final : public task
+    {
+    public:
+        starter(Callable&& callable, Args&&... args)
+            : callable_(forward<Callable>(callable)), args_(forward<Args>(args)...)
+        {
+        }
+
+        /* The lambda RunThread() builds takes `Invocable&&, Args&&...`, so the
+         * stored tuple has to be moved into std::apply - elements of an lvalue
+         * tuple are lvalues and cannot bind to rvalue references. */
+        void invoke() override { apply(move(callable_), move(args_)); }
+
+    private:
+        Callable callable_;
+        tuple<Args...> args_;
+    };
+} // namespace ps3_thread_detail
+
+class thread
+{
+public:
+    class id
+    {
+    public:
+        id() noexcept = default;
+        explicit id(pthread_t handle) noexcept : handle_(handle) {}
+
+        friend bool operator==(id a, id b) noexcept
+        {
+            return pthread_equal(a.handle_, b.handle_) != 0;
+        }
+        friend bool operator!=(id a, id b) noexcept { return !(a == b); }
+
+        friend bool operator<(id a, id b) noexcept
+        {
+            return reinterpret_cast<unsigned long long>(a.handle_.p) <
+                   reinterpret_cast<unsigned long long>(b.handle_.p);
+        }
+        friend bool operator<=(id a, id b) noexcept { return !(b < a); }
+        friend bool operator>(id a, id b) noexcept { return b < a; }
+        friend bool operator>=(id a, id b) noexcept { return !(a < b); }
+
+        friend ostream& operator<<(ostream& out, id value)
+        {
+            return out << reinterpret_cast<unsigned long long>(value.handle_.p);
+        }
+
+        /* Not part of std::thread::id; used by std::hash below. */
+        size_t value() const noexcept { return reinterpret_cast<size_t>(handle_.p); }
+
+    private:
+        pthread_t handle_{};
+    };
+
+    thread() noexcept = default;
+
+    template <typename Callable, typename... Args,
+        typename = enable_if_t<!is_same<decay_t<Callable>, thread>::value>>
+    explicit thread(Callable&& callable, Args&&... args)
+    {
+        using starter_type = ps3_thread_detail::starter<decay_t<Callable>, decay_t<Args>...>;
+        starter_type* const payload = new starter_type(forward<Callable>(callable), forward<Args>(args)...);
+
+        pthread_attr_t attributes;
+        const bool haveAttributes = pthread_attr_init(&attributes) == 0;
+        if (haveAttributes)
+            pthread_attr_setstacksize(&attributes, kStackSize);
+
+        const int created = pthread_create(&handle_, haveAttributes ? &attributes : nullptr,
+            &starter_type::run, payload);
+
+        if (haveAttributes)
+            pthread_attr_destroy(&attributes);
+
+        if (created != 0)
+        {
+            delete payload;
+            handle_ = pthread_t{};
+            return;
+        }
+        joinable_ = true;
+    }
+
+    thread(thread&& other) noexcept : handle_(other.handle_), joinable_(other.joinable_)
+    {
+        other.handle_ = pthread_t{};
+        other.joinable_ = false;
+    }
+
+    thread& operator=(thread&& other) noexcept
+    {
+        if (this != &other)
+        {
+            if (joinable_)
+                join();
+            handle_ = other.handle_;
+            joinable_ = other.joinable_;
+            other.handle_ = pthread_t{};
+            other.joinable_ = false;
+        }
+        return *this;
+    }
+
+    ~thread()
+    {
+        /* The standard terminates here. On the PS3, detaching is the kinder
+         * option: a leaked thread beats a crashed engine while porting. */
+        if (joinable_)
+            detach();
+    }
+
+    thread(const thread&) = delete;
+    thread& operator=(const thread&) = delete;
+
+    bool joinable() const noexcept { return joinable_; }
+
+    void join()
+    {
+        if (!joinable_)
+            return;
+        pthread_join(handle_, nullptr);
+        handle_ = pthread_t{};
+        joinable_ = false;
+    }
+
+    void detach()
+    {
+        if (!joinable_)
+            return;
+        pthread_detach(handle_);
+        handle_ = pthread_t{};
+        joinable_ = false;
+    }
+
+    id get_id() const noexcept
+    {
+        return id(joinable_ ? handle_ : pthread_t{});
+    }
+
+    /* PS3-STUB: the Cell PPU has 2 hardware threads available to user code. */
+    static unsigned hardware_concurrency() noexcept { return 2; }
+
+    /* PS3-STUB: 256 KiB stacks for engine threads (xrCore runs file and level
+     * loading code on them and PSL1GHT's default is small). Counts against the
+     * 256 MB system RAM budget once many threads exist. */
+    static constexpr size_t kStackSize = 256u * 1024u;
+
+private:
+    pthread_t handle_{};
+    bool joinable_ = false;
+};
+
+template <>
+struct hash<thread::id>
+{
+    size_t operator()(thread::id value) const noexcept { return value.value(); }
+};
+
+namespace this_thread
+{
+    inline thread::id get_id() noexcept { return thread::id(pthread_self()); }
+
+    inline void yield() noexcept { sched_yield(); }
+
+    template <typename Rep, typename Period>
+    void sleep_for(const chrono::duration<Rep, Period>& duration)
+    {
+        const auto micros = chrono::duration_cast<chrono::microseconds>(duration).count();
+        if (micros > 0)
+            usleep(static_cast<unsigned int>(micros));
+    }
+
+    template <typename Clock, typename Duration>
+    void sleep_until(const chrono::time_point<Clock, Duration>& deadline)
+    {
+        sleep_for(deadline - Clock::now());
+    }
+}
+
+} // namespace std
+
+#endif /* PS3_STUB_THREAD */

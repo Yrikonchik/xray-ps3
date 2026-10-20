@@ -14,6 +14,48 @@ int ps3_lzo_init_stub(void)
     return LZO_E_OK;
 }
 
+int lzo1x_1_compress(const lzo_bytep src, lzo_uint src_len,
+                     lzo_bytep dst, lzo_uintp dst_len,
+                     lzo_voidp wrkmem)
+{
+    (void)src;
+    (void)src_len;
+    (void)dst;
+    (void)wrkmem;
+
+    if (dst_len)
+        *dst_len = 0;
+    return LZO_E_NOT_YET_IMPLEMENTED;
+}
+
+int lzo1x_999_compress(const lzo_bytep src, lzo_uint src_len,
+                       lzo_bytep dst, lzo_uintp dst_len,
+                       lzo_voidp wrkmem)
+{
+    (void)src;
+    (void)src_len;
+    (void)dst;
+    (void)wrkmem;
+
+    if (dst_len)
+        *dst_len = 0;
+    return LZO_E_NOT_YET_IMPLEMENTED;
+}
+
+int lzo1x_decompress(const lzo_bytep src, lzo_uint src_len,
+                     lzo_bytep dst, lzo_uintp dst_len,
+                     lzo_voidp wrkmem)
+{
+    (void)src;
+    (void)src_len;
+    (void)dst;
+    (void)wrkmem;
+
+    if (dst_len)
+        *dst_len = 0;
+    return LZO_E_NOT_YET_IMPLEMENTED;
+}
+
 int lzo1x_999_compress_dict(const lzo_bytep src, lzo_uint src_len,
                             lzo_bytep dst, lzo_uintp dst_len,
                             lzo_voidp wrkmem,

@@ -161,6 +161,68 @@ Blocked - no `std::thread`/`std::mutex` in the ps3dev libstdc++:
 - So the threading primitives must be rebuilt on pthreads; how to do that is
   the open decision (see the session notes / the user's choice).
 
+## 2026-10-21 - **xrCore builds for the PS3** (milestone 1 for the core lib)
+
+Decision taken: pthread-backed `<thread>`/`<mutex>` shims in our tree, no
+upstream threading patches.
+
+Works:
+- `xrCore.a` builds clean for the PS3: 68 objects, `ELF 64-bit MSB PowerPC`,
+  3.3 MB static archive (`build/ps3-openxray5/src/xrCore/xrCore.a`), together
+  with `libxrMiscMath.a`. Full clean rebuild, no warnings filtered out.
+- `ps3/platform/include/thread` + `.../mutex`: `std::thread`
+  (start/join/detach/joinable/get_id/hardware_concurrency), `std::thread::id`,
+  `std::hash<thread::id>`, `std::this_thread::get_id/yield/sleep_for/
+  sleep_until`, `std::mutex`, `std::recursive_mutex`, `std::lock_guard`, all on
+  PSL1GHT pthreads. Proven end to end: a test program using them compiles,
+  links against `libpthread.a` and produces a valid PS3 ELF.
+  Caveat documented in the header: adding members to `namespace std` is
+  formally UB; safe here only because this libstdc++ declares none of them.
+- `ps3/platform/include/pthread.h`: **PSL1GHT's pthread.h has no `extern "C"`
+  block** while `libpthread.a` exports plain C symbols, so any C++ caller got
+  `undefined reference to 'pthread_join(pte_handle_t, void**)'`. The shim
+  re-includes the real header inside `extern "C"` (`include_next`); C files are
+  unaffected. Keep this in mind for every other PSL1GHT C library.
+- PSL1GHT `pthread_t` is `pte_handle_t {void* p; unsigned x;}` - compare
+  identities through `.p`, never cast the struct.
+- `ps3/ps3-platform.cmake` now defines `_POSIX_TIMERS` and
+  `_POSIX_MONOTONIC_CLOCK` project-wide: the ppu newlib declares
+  `clock_gettime`/`CLOCK_MONOTONIC` only when the application asks for them
+  (`sys/features.h` has no non-Cygwin default), and `Threading/Event.cpp` needs
+  them. Verified compiling and linking.
+- `ps3/lzo` header rewritten to match real LZO 2.10 semantics: `lzo_bytep`,
+  `lzo_voidp`, `lzo_uintp` are *macros*, not typedefs, which is what makes
+  `const lzo_bytep` mean `const unsigned char*` and keeps xrCore's
+  `(const lzo_byte*)` casts valid (`lzo_align_t`, `LZO1X_*_MEM_COMPRESS`
+  included; `LZO1X_1_MEM_COMPRESS` is 128 KiB on the 64-bit PPU).
+- `ps3/sdl` gained `SDL_stdinc.h` (`SDL_itoa`, `SDL_strupr`, `SDL_strlwr`,
+  `SDL_strrev`), which is what `PlatformPS3.inl` maps `itoa`/`strupr` onto.
+
+Upstream patches in this step (all `XR_PLATFORM_PS3`-gated or additive):
+- `Platform.hpp` PS3 branch (`__PPU__ && __lv2ppu__`) + new
+  `src/Common/PlatformPS3.inl` (from `PlatformLinux.inl`), which also carries
+  PS3 stubs for `lstat` (== `stat`, no symlinks), `locale_t` (newlib has none)
+  and `gethostname` (newlib declares it only for Cygwin/RTEMS).
+- `xr_types.h`: `max_path = 4096` for PS3 (`PATH_MAX` is only in newlib's
+  `limits.h`, not guaranteed to be included first).
+- `Threading/TaskManager.cpp`: no `<xmmintrin.h>` on PS3 (the PPC64 branch was
+  for other PowerPC targets; this file uses no SIMD intrinsics).
+- `Threading/ThreadUtil.cpp`: PS3 skips the `pthread_setname_np` branch (not in
+  the ppu newlib; PSL1GHT only has `sysThreadRename` for a `sysThreadGetId`
+  value its pthread wrapper does not expose) - thread names are dropped.
+- `LocatorAPI.cpp`: PS3 uses `st_mtime`/`st_atime`/`st_ctime`, the ppu newlib
+  `struct stat` has no POSIX.1-2008 `st_mtim`-style fields (those are
+  `__rtems__`-only).
+
+Blocked / next:
+- No PS3 executable exists yet: the only exe in the project is `xr_3da` (the
+  game). Linking a tiny `xrCore.a` test ELF is the next validation step.
+- `Externals/` still configures LuaJIT/ODE/imgui/GameSpy for the PS3 build and
+  prints `TESTARCH_ERROR=lj_arch.h:320: #error "No support for PPC64"` during
+  configure (non-fatal, nothing on the xrCore path builds them yet). Gate the
+  `Externals` subdirectories behind `XRAY_PS3` before building anything that
+  needs them.
+
 
 
 

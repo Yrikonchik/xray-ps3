@@ -17,6 +17,12 @@
 set(PS3_PLATFORM_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(PS3_COMPAT_INCLUDE "${PS3_PLATFORM_DIR}/platform/include")
 
+# The ppu newlib only declares the POSIX timer API (clock_gettime,
+# CLOCK_MONOTONIC, ...) when the application asks for it - unlike Cygwin/RTEMS
+# nothing is defined by default - so xrCore's Threading/Event.cpp has no
+# clock_gettime() without this. Verified: ppu-g++ compiles and links with both.
+add_compile_definitions(_POSIX_TIMERS _POSIX_MONOTONIC_CLOCK)
+
 # --- PS3-STUB: libc gaps ---------------------------------------------------
 # memory.h  - ppu newlib has none; xrCore/fastdelegate.h includes it
 # sys/mman.h + mmap/munmap - no file mapping on the PS3; emulated in RAM
