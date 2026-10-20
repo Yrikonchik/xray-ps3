@@ -40,3 +40,47 @@ Notes:
   the real log).
 - Empty `ps3/`, `cmake/`, `tools/` are not tracked by git (git cannot store
   empty dirs); they will be tracked once they hold real files.
+
+## 2026-10-21 - CMake toolchain file + first configure attempt
+
+Works:
+- `cmake/ps3-toolchain.cmake` written: `ppu-gcc`/`ppu-g++`, `CMAKE_SYSTEM_NAME
+  Generic`, processor `ppc64`, flags taken from `$PS3DEV/ppu_rules`
+  (`-mcpu=cell -mhard-float -ffunction-sections -fdata-sections`,
+  `-I$PSL1GHT/ppu/include{/simdmath}`, `-D_GLIBCXX11_USE_C99_STDIO`,
+  `-L$PSL1GHT/ppu/lib`). Reads paths only from `$PS3DEV`/`$PSL1GHT`.
+- `ps3/smoke/` proves the toolchain file: `cmake` 4.3 + Ninja configures,
+  builds `libsmoke_lib.a` and `ps3_smoke`, result is
+  `ELF 64-bit MSB ... PowerPC ... statically linked`. Static asserts in
+  `ps3/smoke/smoke_lib.h` confirm big-endian, 64-bit pointers, LP64,
+  4-byte `wchar_t`. C++17 (`-std=gnu++1z`) works.
+- Note: `-DCMAKE_TOOLCHAIN_FILE` must be an absolute path; CMake resolves a
+  relative one against the build dir and fails.
+
+Blocked:
+- Configuring `openxray/` stops immediately in
+  `cmake/XRay.Compiler.GNULike.cmake:37`:
+  `Building with a gcc version less than 8.0 is not supported.`
+  (ppu-g++ is 7.2.0).
+- Next wall behind it: the same module runs, for every non-Windows host,
+  `find_package(SDL2 2.0.18 REQUIRED)`, `OpenAL`, `Ogg`, `Vorbis`, `Theora`
+  and `LZO` as `REQUIRED` - globally, not per target. None of them exist for
+  ppu (`$PS3DEV/portlibs` is empty), so no configure can succeed without a
+  decision on stubs vs ports.
+- `xrCore` itself uses SDL in 12 files (~40 distinct symbols: `SDL_GetTicks`,
+  `SDL_Thread`/mutex/cond, clipboard, message boxes, `SDL_Log*`,
+  `SDL_LoadObject`, `SDL_HasSSE*`, `SDL_GetPrefPath`), so SDL2 cannot simply
+  be dropped.
+
+Progress after the `XRAY_PS3` gate patch (pending approval):
+- Patch: `cmake/XRay.Compiler.GNULike.cmake` - GCC version gate and the
+  host-only `find_package(... REQUIRED)` block are now behind `if (XRAY_PS3)`;
+  the PS3 branch includes `XRAY_PS3_PLATFORM_FILE`, which
+  `cmake/ps3-toolchain.cmake` points at `ps3/ps3-platform.cmake`.
+- Configure now runs to completion ("Configuring done"); it fails at the
+  generate step because `ps3/ps3-platform.cmake` defines no targets yet:
+  `SDL2::SDL2` (xrCore), `OpenAL::OpenAL` (xrEngine, xrSound).
+- `BUILD_SHARED_LIBS` defaults to ON; a PS3 build almost certainly wants
+  static libraries (`-DBUILD_SHARED_LIBS=OFF`), decision pending.
+
+
