@@ -314,6 +314,46 @@ Blocked - no hardware access yet:
   It needs the official PS3 firmware (PS3UPDAT.PUP from Sony) installed into
   RPCS3 - nothing of that goes into the repo.
 
+## 2026-10-21 - Smoke runner, runtime thread test, hardware route
+
+Hardware situation (confirmed by the user):
+- Target console: **SuperSlim 4000 (eMMC) on 4.93 HFW with RusHEN**. So the
+  console *can* run homebrew; milestone 2 is possible, it just needs the right
+  delivery route (see below).
+
+Works:
+- `tools/ps3-smoke.sh` - runs a test executable under RPCS3 headless and checks
+  its output. Auto-detects a native `rpcs3` or the Flatpak
+  `net.rpcs3.RPCS3`, refuses to run without installed firmware
+  (`<config>/dev_flash`), deletes the old `RPCS3.log` so a marker can never
+  come from an earlier run, and greps for `[ps3] link test finished`.
+  `PS3_SMOKE_TIMEOUT` overrides the 90 s timeout. Not run yet: RPCS3 is not
+  installed on the dev machine.
+- `ps3/xrlink/main.cpp` now does two more things:
+  - it starts a `std::thread`, takes a `std::mutex` inside it, joins and prints
+    the result - the pthread-backed shims are exercised at runtime, which is
+    exactly what a wrong `pthread_t`/`extern "C"` would break;
+  - it writes every line to the first writable of
+    `/dev_hdd0/tmp/ps3_xrcore_link_test.log`, `/dev_usb000/...`,
+    `/dev_usb001/...`, `./...`, because reading the TTY of a retail console
+    running HEN is awkward - with a file manager the log can just be copied.
+- Rebuilt and repackaged: `ps3_xrcore_link_test`, `.self`, `.fake.self` all
+  regenerate (thread code links against `libpthread.a` with no extra flags).
+
+Delivery routes for the console (all tools present in `$PS3DEV/bin`):
+1. file manager (webMAN/multiMAN/ManagunZ): copy
+   `ps3_xrcore_link_test.fake.self` to `/dev_hdd0/tmp/` and launch it, then read
+   `/dev_hdd0/tmp/ps3_xrcore_link_test.log`. Fastest loop, no packaging.
+2. `.pkg`: `make_self_npdrm` (NPDRM, output name matters) -> `sfo` ->
+   `package_finalize` -> install through HEN's package manager. Proper XMB
+   entry, slower to iterate.
+3. `ps3load`: `$PS3DEV/bin/ps3load` with `PS3LOAD=tcp:<ps3-ip>` - needs the
+   ps3load listener running on the console.
+
+Next:
+- Get one of the three routes working, then boot the test: that closes
+  milestone 2 and proves the threading shim on real hardware.
+
 
 
 
