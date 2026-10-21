@@ -23,11 +23,12 @@
  *
  * Build and run (nothing in the repo is touched):
  *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/level-verify \
- *       tools/level-verify.cpp ps3/geom/level_format.cpp
+ *       tools/level-verify.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp
  *   /tmp/level-verify <logs>/dump/level \
  *                     <logs>/dump/level.geom
  */
 
+#include "../ps3/geom/endian_swap.h"
 #include "../ps3/geom/level_format.h"
 
 #include <algorithm>
@@ -136,8 +137,95 @@ bool vertex_bbox(Reader& source, const VertexBuffer& buffer, std::uint32_t base,
     return true;
 }
 
-/* Largest index in [first, first + count) of one index buffer. */
-bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t first, std::uint32_t count,
+/* What the RSX will actually fetch: every vertex payload is converted from the
+ * file's little-endian order to the big-endian order the GPU reads
+ * (ps3/geom/endian_swap.h), then the positions are decoded back on the host.
+ *
+ * This is the check for the demo's first hardware failure: the payloads were
+ * copied to RSX memory unchanged, so the GPU read file bytes as big-endian
+ * floats - 0x42C80000 stored as 00 00 C8 42 comes back as 1.1e-41 or 1.2e+38,
+ * never as a level coordinate - and the level rendered as a triangle soup. */
+struct PayloadStats
+{
+    unsigned long long positions = 0;
+    unsigned long long insane = 0;
+    float min[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+    float max[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+};
+
+/* Reads a float that is stored big-endian (the order the RSX fetches), which
+ * on a little-endian host means reversing the bytes first. */
+float read_big_endian_float(const unsigned char* at)
+{
+    const unsigned char reversed[4] = {at[3], at[2], at[1], at[0]};
+    float value = 0.0f;
+    std::memcpy(&value, reversed, sizeof(value));
+    return value;
+}
+
+bool vertex_payload_stats(Reader& source, const Geometry& geom, PayloadStats& stats)
+{
+    for (const VertexBuffer& buffer : geom.vertex_buffers)
+    {
+        unsigned int position_offset = 0;
+        bool have_position = false;
+        for (const DeclElement& element : buffer.decl)
+        {
+            if (element.stream == 0 && element.usage == VertexUsage::Position)
+            {
+                position_offset = element.offset;
+                have_position = true;
+                break;
+            }
+        }
+        if (!have_position || buffer.vertex_count == 0)
+            continue;
+
+        std::vector<unsigned char> payload(buffer.data_size);
+        if (!source.read(buffer.data_offset, payload.data(), payload.size()))
+            return false;
+
+        if (!swap_vertex_payload(payload.data(), buffer.vertex_count, buffer.stride, buffer.decl, 0))
+            return false;
+
+        for (std::uint32_t i = 0; i < buffer.vertex_count; ++i)
+        {
+            const unsigned char* at = payload.data() + std::size_t(i) * buffer.stride + position_offset;
+            float position[3];
+            for (int axis = 0; axis < 3; ++axis)
+                position[axis] = read_big_endian_float(at + axis * 4);
+            ++stats.positions;
+            if (&buffer == &geom.vertex_buffers.front() && i < 3)
+                std::printf("  note VB 0 vertex %u after the swap: (%.2f %.2f %.2f)\n", i, double(position[0]),
+                    double(position[1]), double(position[2]));
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                if (!std::isfinite(position[axis]) || std::fabs(position[axis]) > 1.0e5f)
+                {
+                    ++stats.insane;
+                    break;
+                }
+                stats.min[axis] = std::min(stats.min[axis], position[axis]);
+                stats.max[axis] = std::max(stats.max[axis], position[axis]);
+            }
+        }
+    }
+    return true;
+}
+
+/* One vertex position as the GPU would read it without the swap. */
+void print_unconverted_position(Reader& source, const VertexBuffer& buffer, unsigned int position_offset)
+{
+    unsigned char vertex[12];
+    if (!source.read(buffer.data_offset + position_offset, vertex, sizeof(vertex)))
+        return;
+    /* The raw file bytes read in the order the RSX fetches them. */
+    std::printf("  note VB 0 vertex 0 read big-endian without the swap: (%.2f %.2f %.2f)\n",
+        double(read_big_endian_float(vertex)), double(read_big_endian_float(vertex + 4)),
+        double(read_big_endian_float(vertex + 8)));
+}
+
+/* Largest index in [first, first + count) of one index buffer. */bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t first, std::uint32_t count,
     unsigned int& largest)
 {
     const std::size_t step = 128 * 1024;
@@ -245,6 +333,28 @@ int main(int argc, char** argv)
     std::printf("geom: %zu VBs (%llu verts), %zu IBs (%llu indices), %zu SWI items, %zu windows\n",
         geom.vertex_buffers.size(), (unsigned long long)geom.total_vertices, geom.index_buffers.size(),
         (unsigned long long)geom.total_indices, geom.swis.size(), geom.swi_windows.size());
+
+    /* The payload the GPU fetches, not just the header table. */
+    PayloadStats payload;
+    const bool payload_ok = vertex_payload_stats(geom_source, geom, payload);
+    std::printf("vertex payloads: %llu positions, range (%.1f %.1f %.1f) .. (%.1f %.1f %.1f)\n",
+        payload.positions, double(payload.min[0]), double(payload.min[1]), double(payload.min[2]),
+        double(payload.max[0]), double(payload.max[1]), double(payload.max[2]));
+    if (!geom.vertex_buffers.empty())
+    {
+        unsigned int position_offset = 0;
+        for (const DeclElement& element : geom.vertex_buffers.front().decl)
+        {
+            if (element.stream == 0 && element.usage == VertexUsage::Position)
+            {
+                position_offset = element.offset;
+                break;
+            }
+        }
+        print_unconverted_position(geom_source, geom.vertex_buffers.front(), position_offset);
+    }
+    check(payload_ok, "every vertex payload converts with its own declaration", 1, payload_ok ? 1 : 0);
+    check(payload.insane == 0, "every converted vertex position is a sane coordinate", (long long)payload.insane, 0);
 
     std::size_t out_of_buffer = 0;
     std::size_t bad_index_ranges = 0;
