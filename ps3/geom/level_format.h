@@ -214,6 +214,23 @@ struct Sector
 };
 
 // ogf_header (44 bytes), the first chunk of every visual in fsL_VISUALS.
+// OGF_GCONTAINER (when present) makes the visual a *reference* into the shared
+// vertex/index containers of level.geom instead of inline geometry:
+//   u32 vb_index, u32 v_base, u32 v_count, u32 ib_index, u32 i_base, u32 i_count
+// (FVisual.cpp:36-54, OGF_GCONTAINER = 21 in xrCore/FMesh.hpp).
+//
+// What the real l01_escape file shows (tools/level-verify.cpp re-checks all of
+// this on a dump):
+//  - Leaf visuals carry a container; MT1 hierrarhy (children links,
+//    OGF_CHILDREN_L) and MT6 LOD (OGF_LODDEF2) are nodes and do not.
+//  - MT0 (normal) and MT2 (progressive) vertices are baked world space: the
+//    OGF_HEADER bbox equals the bbox of the referenced vertex range.
+//  - MT7 (tree static) and MT11 (tree progressive) vertices are model space and
+//    instanced: one container is referenced by many visuals, and the OGF_HEADER
+//    bbox holds the instance position (world space). They need per-instance
+//    transforms (OGF_TREEDEF2) and are not drawable from a container alone.
+//  - Indices are u16 relative to v_base: every index of a visual is below its
+//    own v_count, so buffer i is *not* paired with buffer i (19 VBs vs 10 IBs).
 struct Visual
 {
     std::uint8_t format_version = 0;
@@ -223,6 +240,17 @@ struct Visual
     float bb_max[3] = {};
     float bs_center[3] = {};
     float bs_radius = 0.0f;
+
+    bool has_header = false;
+    bool has_container = false;
+    bool has_fastpath = false; // OGF_FASTPATH (22), ignored by the demo
+
+    std::uint32_t vb_index = 0;
+    std::uint32_t v_base = 0;
+    std::uint32_t v_count = 0;
+    std::uint32_t ib_index = 0;
+    std::uint32_t i_base = 0;
+    std::uint32_t i_count = 0;
 };
 
 struct Level

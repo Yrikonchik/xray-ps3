@@ -1,0 +1,377 @@
+/*
+ * Host-side check of a dumped level pair (level + level.geom).
+ *
+ * Everything here was established on hardware and against the real l01_escape
+ * files; the tool exists so the demo's assumptions can be re-checked on the PC
+ * without a console round trip:
+ *
+ *   1. Leaf visuals carry an OGF_GCONTAINER (a reference into level.geom's
+ *      shared buffers). MT1 (hierrarhy) and MT6 (LOD) are nodes: they have
+ *      OGF_CHILDREN_L / OGF_LODDEF2 instead, so they are not expected to have
+ *      one.
+ *   2. Every container range lies inside its buffer, and i_count is a multiple
+ *      of 3.
+ *   3. Every index in a visual's range is below that visual's v_count, i.e.
+ *      indices are relative to v_base. This is what proves the vertex/index
+ *      pairing: the buffer *counts* differ (19 VBs vs 10 IBs), so buffer i is
+ *      not paired with buffer i.
+ *   4. The vertices a visual references are in world space: the bounding box
+ *      computed from the vertex data equals the visual's OGF_HEADER bbox.
+ *      MT7/MT11 (trees) are the exception to "one bbox per container": they
+ *      reuse a model across many instances, so their placement must come from
+ *      elsewhere (OGF_TREEDEF2) - the demo draws MT0/MT2 only.
+ *
+ * Build and run (nothing in the repo is touched):
+ *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/level-verify \
+ *       tools/level-verify.cpp ps3/geom/level_format.cpp
+ *   /tmp/level-verify <logs>/dump/level \
+ *                     <logs>/dump/level.geom
+ */
+
+#include "../ps3/geom/level_format.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace ps3geom;
+
+namespace
+{
+int g_failures = 0;
+int g_checks = 0;
+
+void check(bool condition, const char* what, long long a = 0, long long b = 0)
+{
+    ++g_checks;
+    if (condition)
+    {
+        std::printf("  ok   %s\n", what);
+        return;
+    }
+    ++g_failures;
+    if (a == 0 && b == 0)
+        std::printf("  FAIL %s\n", what);
+    else
+        std::printf("  FAIL %s (%lld vs %lld)\n", what, a, b);
+}
+
+bool load_file(const char* path, std::vector<unsigned char>& out)
+{
+    std::FILE* file = std::fopen(path, "rb");
+    if (file == nullptr)
+        return false;
+
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fseek(file, 0, SEEK_SET);
+    if (size < 0)
+    {
+        std::fclose(file);
+        return false;
+    }
+
+    out.resize(static_cast<std::size_t>(size));
+    const bool ok = std::fread(out.data(), 1, out.size(), file) == out.size();
+    std::fclose(file);
+    return ok;
+}
+
+/* MT_* values that are references/nodes rather than geometry. */
+bool is_node_visual(unsigned int type)
+{
+    return type == 1 /* MT_HIERRARHY */ || type == 6 /* MT_LOD */;
+}
+
+/* Trees are stored in model space and instanced: MT_TREE_ST and MT_TREE_PM
+ * carry the instance position in the OGF_HEADER bbox (world space) while the
+ * vertices they reference are the shared model. They need per-instance
+ * transforms, so they are outside the world-space check. */
+bool is_tree_visual(unsigned int type)
+{
+    return type == 7 /* MT_TREE_ST */ || type == 11 /* MT_TREE_PM */;
+}
+
+/* Bounding box of `count` vertices of a buffer, starting at vertex `base`.
+ * Positions are the first three floats of each vertex. */
+bool vertex_bbox(Reader& source, const VertexBuffer& buffer, std::uint32_t base, std::uint32_t count, float out_min[3],
+    float out_max[3])
+{
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        out_min[axis] = 1.0e30f;
+        out_max[axis] = -1.0e30f;
+    }
+    if (count == 0)
+        return true;
+
+    const std::size_t scratch_vertices = 4096;
+    std::vector<unsigned char> scratch(scratch_vertices * buffer.stride);
+    std::uint32_t done = 0;
+    while (done < count)
+    {
+        const std::size_t want = std::min<std::size_t>(scratch_vertices, count - done);
+        if (!source.read(buffer.data_offset + std::uint64_t(base + done) * buffer.stride, scratch.data(),
+                want * buffer.stride))
+            return false;
+
+        for (std::size_t i = 0; i < want; ++i)
+        {
+            float position[3];
+            std::memcpy(position, scratch.data() + i * buffer.stride, sizeof(position));
+            /* The file is little-endian; so is every host this tool runs on. */
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                out_min[axis] = std::min(out_min[axis], position[axis]);
+                out_max[axis] = std::max(out_max[axis], position[axis]);
+            }
+        }
+        done += static_cast<std::uint32_t>(want);
+    }
+    return true;
+}
+
+/* Largest index in [first, first + count) of one index buffer. */
+bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t first, std::uint32_t count,
+    unsigned int& largest)
+{
+    const std::size_t step = 128 * 1024;
+    std::vector<unsigned char> chunk(step);
+
+    largest = 0;
+    std::uint64_t done = 0;
+    const std::uint64_t bytes = std::uint64_t(count) * 2;
+    while (done < bytes)
+    {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(step, bytes - done));
+        if (!source.read(buffer.data_offset + std::uint64_t(first) * 2 + done, chunk.data(), want))
+            return false;
+        for (std::size_t i = 0; i + 1 < want; i += 2)
+        {
+            const unsigned int value =
+                static_cast<unsigned int>(chunk[i]) | (static_cast<unsigned int>(chunk[i + 1]) << 8);
+            largest = std::max(largest, value);
+        }
+        done += want;
+    }
+    return true;
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        std::printf("usage: %s <level> [level.geom]\n", argv[0]);
+        return 2;
+    }
+
+    std::vector<unsigned char> level_bytes;
+    if (!load_file(argv[1], level_bytes))
+    {
+        std::printf("cannot read %s\n", argv[1]);
+        return 2;
+    }
+
+    MemoryReader level_source(level_bytes.data(), level_bytes.size());
+    Level level;
+    if (!parse_level(level_source, level))
+    {
+        std::printf("parse %s: FAILED: %s\n", argv[1], level.error.c_str());
+        return 1;
+    }
+
+    std::printf("level: %zu bytes, %zu chunks, %u shaders, %zu visuals, %zu portals, %zu sectors\n",
+        level_bytes.size(), level.chunks.size(), level.shader_count, level.visuals.size(), level.portals.size(),
+        level.sectors.size());
+    for (const std::string& warning : level.warnings)
+        std::printf("  warning: %s\n", warning.c_str());
+
+    std::size_t with_container = 0;
+    std::size_t with_fastpath = 0;
+    std::size_t nodes_without_container = 0;
+    std::size_t leaves_without_container = 0;
+    std::map<unsigned int, unsigned int> type_counts;
+    for (const Visual& visual : level.visuals)
+    {
+        if (visual.has_container)
+            ++with_container;
+        if (visual.has_fastpath)
+            ++with_fastpath;
+        ++type_counts[visual.type];
+        if (!visual.has_container)
+        {
+            if (is_node_visual(visual.type))
+                ++nodes_without_container;
+            else
+                ++leaves_without_container;
+        }
+    }
+
+    std::printf("visuals: %zu with OGF_GCONTAINER, %zu with OGF_FASTPATH\n", with_container, with_fastpath);
+    std::printf("visual types:");
+    for (const auto& entry : type_counts)
+        std::printf(" MT%u=%u", entry.first, entry.second);
+    std::printf("\n");
+
+    check(leaves_without_container == 0, "every leaf visual has an OGF_GCONTAINER", leaves_without_container, 0);
+    std::printf("  note %zu node visuals without a container (MT1 hierrarhy, MT6 LOD)\n", nodes_without_container);
+
+    if (argc < 3)
+        return g_failures != 0 ? 1 : 0;
+
+    std::vector<unsigned char> geom_bytes;
+    if (!load_file(argv[2], geom_bytes))
+    {
+        std::printf("cannot read %s\n", argv[2]);
+        return 2;
+    }
+
+    MemoryReader geom_source(geom_bytes.data(), geom_bytes.size());
+    Geometry geom;
+    if (!parse_level_geometry(geom_source, geom))
+    {
+        std::printf("parse %s: FAILED: %s\n", argv[2], geom.error.c_str());
+        return 1;
+    }
+    for (const std::string& warning : geom.warnings)
+        std::printf("  warning: %s\n", warning.c_str());
+
+    std::printf("geom: %zu VBs (%llu verts), %zu IBs (%llu indices), %zu SWI items, %zu windows\n",
+        geom.vertex_buffers.size(), (unsigned long long)geom.total_vertices, geom.index_buffers.size(),
+        (unsigned long long)geom.total_indices, geom.swis.size(), geom.swi_windows.size());
+
+    std::size_t out_of_buffer = 0;
+    std::size_t bad_index_ranges = 0;
+    std::size_t bad_index_values = 0;
+    std::size_t bbox_mismatch = 0;
+    std::size_t bbox_checked = 0;
+    std::size_t instanced_skipped = 0;
+    float worst_bbox_error = 0.0f;
+
+    /* How often each container tuple is referenced. A tuple used by one visual
+     * is baked world-space geometry; a tuple used by many is a model that is
+     * instanced (trees), so its vertex data cannot match every instance's
+     * header bbox and is excluded from the world-space check. */
+    std::map<std::uint64_t, unsigned int> tuple_uses;
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container)
+            continue;
+        ++tuple_uses[(std::uint64_t(visual.vb_index) << 48) | (std::uint64_t(visual.v_base) << 32) |
+            (std::uint64_t(visual.ib_index) << 16) | std::uint64_t(visual.i_base)];
+    }
+
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container)
+            continue;
+        if (visual.vb_index >= geom.vertex_buffers.size() || visual.ib_index >= geom.index_buffers.size())
+        {
+            ++out_of_buffer;
+            continue;
+        }
+
+        const VertexBuffer& vb = geom.vertex_buffers[visual.vb_index];
+        const IndexBuffer& ib = geom.index_buffers[visual.ib_index];
+
+        if (std::uint64_t(visual.v_base) + visual.v_count > vb.vertex_count)
+            ++out_of_buffer;
+        if (std::uint64_t(visual.i_base) + visual.i_count > ib.index_count)
+            ++out_of_buffer;
+        if (visual.i_count % 3 != 0)
+            ++bad_index_ranges;
+
+        unsigned int largest = 0;
+        if (!range_max_index(geom_source, ib, visual.i_base, visual.i_count, largest))
+            ++bad_index_values;
+        else if (largest >= visual.v_count)
+            ++bad_index_values;
+
+        if (visual.has_header)
+        {
+            const std::uint64_t key = (std::uint64_t(visual.vb_index) << 48) | (std::uint64_t(visual.v_base) << 32) |
+                (std::uint64_t(visual.ib_index) << 16) | std::uint64_t(visual.i_base);
+            if (is_tree_visual(visual.type) || tuple_uses[key] > 1)
+            {
+                ++instanced_skipped;
+                continue;
+            }
+
+            float data_min[3];
+            float data_max[3];
+            if (!vertex_bbox(geom_source, vb, visual.v_base, visual.v_count, data_min, data_max))
+            {
+                ++bbox_mismatch;
+                continue;
+            }
+            float error = 0.0f;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                error = std::max(error, std::fabs(data_min[axis] - visual.bb_min[axis]));
+                error = std::max(error, std::fabs(data_max[axis] - visual.bb_max[axis]));
+            }
+            worst_bbox_error = std::max(worst_bbox_error, error);
+            ++bbox_checked;
+            /* 0.01 m: the header bbox is stored as floats too, so only
+             * rounding differs. */
+            if (error > 0.01f)
+            {
+                ++bbox_mismatch;
+                if (bbox_mismatch <= 5)
+                {
+                    std::printf("  mismatch MT%u data=(%.2f %.2f %.2f)..(%.2f %.2f %.2f) "
+                                "header=(%.2f %.2f %.2f)..(%.2f %.2f %.2f)\n",
+                        unsigned(visual.type), double(data_min[0]), double(data_min[1]), double(data_min[2]),
+                        double(data_max[0]), double(data_max[1]), double(data_max[2]), double(visual.bb_min[0]),
+                        double(visual.bb_min[1]), double(visual.bb_min[2]), double(visual.bb_max[0]),
+                        double(visual.bb_max[1]), double(visual.bb_max[2]));
+                }
+            }
+        }
+    }
+
+    check(out_of_buffer == 0, "container ranges lie inside their buffers", out_of_buffer, 0);
+    check(bad_index_ranges == 0, "every i_count is a multiple of 3", bad_index_ranges, 0);
+    check(bad_index_values == 0, "every index is below its visual's v_count (v_base-relative)", bad_index_values, 0);
+    check(bbox_mismatch == 0, "MT0/MT2 vertex data matches the OGF_HEADER bbox (world space)", bbox_mismatch, 0);
+    std::printf("  note %zu visuals bbox-checked, worst error %.4f; %zu tree/instanced visuals skipped\n",
+        bbox_checked, double(worst_bbox_error), instanced_skipped);
+
+    /* How the buffers are shared. Unique tuples mean real geometry; repeated
+     * tuples mean instancing (trees), which needs per-instance transforms. */
+    struct TypeStats
+    {
+        unsigned int visuals = 0;
+        unsigned long long indices = 0;
+        std::set<std::uint64_t> tuples;
+    };
+    std::map<unsigned int, TypeStats> stats;
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container)
+            continue;
+        TypeStats& entry = stats[visual.type];
+        ++entry.visuals;
+        entry.indices += visual.i_count;
+        /* Pack the tuple: buffer ids are small enough for 16 bits each. */
+        entry.tuples.insert((std::uint64_t(visual.vb_index) << 48) | (std::uint64_t(visual.v_base) << 32) |
+            (std::uint64_t(visual.ib_index) << 16) | std::uint64_t(visual.i_base));
+    }
+
+    std::printf("per type:\n");
+    for (const auto& entry : stats)
+    {
+        std::printf("  MT%-2u %5u visuals, %9llu indices, %zu distinct container tuples%s\n", entry.first,
+            entry.second.visuals, entry.second.indices, entry.second.tuples.size(),
+            entry.second.tuples.size() < entry.second.visuals ? " (instanced)" : "");
+    }
+
+    std::printf("level-verify: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures != 0 ? 1 : 0;
+}

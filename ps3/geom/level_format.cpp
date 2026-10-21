@@ -36,9 +36,13 @@ constexpr std::uint32_t fsL_SWIS = 11;
 constexpr std::uint32_t fsP_Portals = 1;
 constexpr std::uint32_t fsP_Root = 2;
 constexpr std::uint32_t OGF_HEADER = 1;
+constexpr std::uint32_t OGF_GCONTAINER = 21;
+constexpr std::uint32_t OGF_FASTPATH = 22;
 
 // sizeof(ogf_header): u8 + u8 + u16 + ogf_bbox + ogf_bsphere.
 constexpr std::size_t kOgfHeaderSize = 44;
+// 6 x u32: vb_index, v_base, v_count, ib_index, i_base, i_count.
+constexpr std::size_t kOgfContainerSize = 24;
 // (MAXD3DDECLLENGTH + 1) elements are peeked to find the 0xFF terminator, the
 // same buffer size LoadBuffers() uses.
 constexpr std::size_t kMaxDeclElements = 65;
@@ -317,36 +321,64 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
         if (!next_chunk(c, visual))
             return fail(error, "fsL_VISUALS: truncated visual");
 
-        // Each visual is an OGF chunk stream; OGF_HEADER is the only chunk the
-        // probe needs. LoadVisuals() uses r_chunk_safe(OGF_HEADER, ..., 44).
+        // Each visual is an OGF chunk stream. The probe needs OGF_HEADER
+        // (types and bounding boxes) and OGF_GCONTAINER (the reference into
+        // level.geom's shared buffers); everything else is skipped.
         Cursor v = visual.payload;
-        bool found_header = false;
+        Visual info;
+        bool saw_any = false;
         while (v.pos < v.length)
         {
             RawChunk part;
             if (!next_chunk(v, part))
                 return fail(error, "fsL_VISUALS: truncated chunk inside a visual");
 
-            if (part.id != OGF_HEADER)
-                continue;
-            if (part.payload.length != kOgfHeaderSize)
-                return fail(error, "fsL_VISUALS: OGF_HEADER is not 44 bytes");
+            if (part.id == OGF_HEADER)
+            {
+                if (part.payload.length != kOgfHeaderSize)
+                    return fail(error, "fsL_VISUALS: OGF_HEADER is not 44 bytes");
 
-            Cursor h = part.payload;
-            Visual info;
-            info.format_version = h.u8();
-            info.type = h.u8();
-            info.shader_id = h.u16();
-            for (float& value : info.bb_min)
-                value = h.f32();
-            for (float& value : info.bb_max)
-                value = h.f32();
-            for (float& value : info.bs_center)
-                value = h.f32();
-            info.bs_radius = h.f32();
-            if (!h.ok)
-                return fail(error, "fsL_VISUALS: truncated OGF_HEADER");
+                Cursor h = part.payload;
+                info.format_version = h.u8();
+                info.type = h.u8();
+                info.shader_id = h.u16();
+                for (float& value : info.bb_min)
+                    value = h.f32();
+                for (float& value : info.bb_max)
+                    value = h.f32();
+                for (float& value : info.bs_center)
+                    value = h.f32();
+                info.bs_radius = h.f32();
+                if (!h.ok)
+                    return fail(error, "fsL_VISUALS: truncated OGF_HEADER");
+                info.has_header = true;
+                saw_any = true;
+            }
+            else if (part.id == OGF_GCONTAINER)
+            {
+                if (part.payload.length != kOgfContainerSize)
+                    return fail(error, "fsL_VISUALS: OGF_GCONTAINER is not 24 bytes");
 
+                Cursor g = part.payload;
+                info.vb_index = g.u32();
+                info.v_base = g.u32();
+                info.v_count = g.u32();
+                info.ib_index = g.u32();
+                info.i_base = g.u32();
+                info.i_count = g.u32();
+                if (!g.ok)
+                    return fail(error, "fsL_VISUALS: truncated OGF_GCONTAINER");
+                info.has_container = true;
+                saw_any = true;
+            }
+            else if (part.id == OGF_FASTPATH)
+            {
+                info.has_fastpath = true;
+            }
+        }
+
+        if (info.has_header)
+        {
             if (!out.has_bbox)
             {
                 for (int axis = 0; axis < 3; ++axis)
@@ -366,12 +398,14 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
                         out.bb_max[axis] = info.bb_max[axis];
                 }
             }
-            out.visuals.push_back(info);
-            found_header = true;
-            break;
         }
-        if (!found_header)
+        else
+        {
             out.warnings.push_back("fsL_VISUALS: visual without OGF_HEADER");
+        }
+
+        if (saw_any)
+            out.visuals.push_back(info);
     }
     return c.ok;
 }

@@ -319,6 +319,23 @@ std::vector<std::uint8_t> make_level()
         header.f32(0.0f);
         header.f32(40.0f);                     // bs radius
         ogf.chunk(1, header);
+
+        if (i == 0)
+        {
+            // OGF_GCONTAINER: vb_index, v_base, v_count, ib_index, i_base, i_count
+            Writer container;
+            container.u32(3);
+            container.u32(100);
+            container.u32(50);
+            container.u32(7);
+            container.u32(200);
+            container.u32(150);
+            ogf.chunk(21, container);
+        }
+        else
+        {
+            ogf.chunk(22, Writer{}); // OGF_FASTPATH, contents are not parsed
+        }
         visuals.chunk(static_cast<std::uint32_t>(i), ogf);
     }
     file.chunk(3, visuals);
@@ -384,6 +401,14 @@ void test_level()
         check(level.visuals[1].shader_id == 2, "visual 1 shader id");
         check(level.visuals[0].bb_min[0] == -10.0f && level.visuals[0].bb_max[2] == 30.0f, "visual 0 bbox");
         check(level.visuals[1].bs_radius == 40.0f, "visual 1 bounding sphere radius");
+        check(level.visuals[0].has_container, "visual 0 has an OGF_GCONTAINER");
+        check(!level.visuals[0].has_fastpath, "visual 0 has no OGF_FASTPATH");
+        check(level.visuals[0].vb_index == 3 && level.visuals[0].v_base == 100 && level.visuals[0].v_count == 50,
+            "visual 0 vertex container range");
+        check(level.visuals[0].ib_index == 7 && level.visuals[0].i_base == 200 && level.visuals[0].i_count == 150,
+            "visual 0 index container range");
+        check(!level.visuals[1].has_container, "visual 1 has no OGF_GCONTAINER");
+        check(level.visuals[1].has_fastpath, "visual 1 has an OGF_FASTPATH");
         check(level.has_bbox, "level bbox is present");
         check(level.bb_min[0] == -10.0f, "level bbox min x");
         check(level.bb_max[0] == 10.0f, "level bbox max x");
@@ -432,6 +457,22 @@ void test_level_errors()
     Level level;
     check(!parse_level(bad.bytes.data(), bad.bytes.size(), level), "odd portal chunk is rejected");
     check(!level.error.empty(), "odd portal chunk sets an error");
+
+    // OGF_GCONTAINER whose payload is not the six u32 it must be.
+    Writer bad_container;
+    Writer bad_visuals;
+    Writer bad_ogf;
+    Writer short_container;
+    short_container.u32(0);
+    short_container.u32(0);
+    short_container.u32(0);
+    short_container.u32(0);
+    short_container.u32(0); // five fields instead of six
+    bad_ogf.chunk(21, short_container);
+    bad_visuals.chunk(0, bad_ogf);
+    bad_container.chunk(3, bad_visuals);
+    check(!parse_level(bad_container.bytes.data(), bad_container.bytes.size(), level), "short OGF_GCONTAINER is rejected");
+    check(!level.error.empty(), "short OGF_GCONTAINER sets an error");
 }
 } // namespace
 

@@ -579,6 +579,33 @@ int main()
                 emit(" MT%d=%lu", type, static_cast<unsigned long>(type_counts[type]));
         }
         emit("\n");
+
+        // Container summary: what the demo can draw and what it cannot yet.
+        unsigned long leaves = 0;
+        unsigned long nodes = 0;
+        unsigned long trees = 0;
+        unsigned long missing_container = 0;
+        unsigned long long drawable_indices = 0;
+        for (const ps3geom::Visual& visual : level.visuals)
+        {
+            const bool tree = visual.type == 7 || visual.type == 11;
+            const bool node = visual.type == 1 || visual.type == 6;
+            if (tree)
+                ++trees;
+            else if (node)
+                ++nodes;
+            else
+                ++leaves;
+            if (!visual.has_container && !node)
+                ++missing_container;
+            if (visual.has_container && !tree)
+                drawable_indices += visual.i_count;
+        }
+        emit("[ps3] visuals: %lu leaves, %lu trees (model space), %lu nodes, %lu without a container\n", leaves,
+            trees, nodes, missing_container);
+        emit("[ps3] world-space geometry: %llu indices (%llu triangles) in %lu draws\n", drawable_indices,
+            drawable_indices / 3, leaves);
+
         emit("[ps3] portals with >=3 vertices: %lu\n", portals_with_vertices);
 
         if (level.has_bbox)
