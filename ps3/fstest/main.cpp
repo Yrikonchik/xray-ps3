@@ -41,6 +41,7 @@
 #include "xrCore.h"
 #include "LocatorAPI.h"
 #include "FS.h"
+#include "ps3_memory_info.h"
 
 /* Defined in xrCore/log.cpp, but upstream never declared it in a header. */
 extern pcstr log_name();
@@ -132,6 +133,25 @@ void open_log()
             return;
         }
     }
+}
+
+/* Prints LV2 user memory (syscall 352 through ps3GetUserMemorySize). Also
+ * proves on hardware that the struct layout assumed there is the right one:
+ * total must be a plausible console value (~200 MiB), not 0 or garbage. */
+void report_memory(const char* when)
+{
+    size_t total = 0;
+    size_t available = 0;
+    if (ps3GetUserMemorySize(&total, &available) != 0)
+    {
+        emit("[ps3] user memory (%s): query failed\n", when);
+        return;
+    }
+
+    const unsigned long mib = 1024ul * 1024ul;
+    emit("[ps3] user memory (%s): total %lu MiB, available %lu MiB, used %lu MiB\n",
+        when, (unsigned long)(total / mib), (unsigned long)(available / mib),
+        (unsigned long)((total - available) / mib));
 }
 
 bool ensure_dir(const char* path)
@@ -367,9 +387,11 @@ int main()
     }
 
     /* --- xrCore bring-up ------------------------------------------------- */
+    report_memory("before init");
     emit("[ps3] Core.Initialize(%s)\n", kCmdLine);
     Core.Initialize("xrFS test", kCmdLine, true, kFsLtx, false);
     emit("[ps3] Core.Initialize returned\n");
+    report_memory("after init");
 
     FS_Path* root = FS.get_path("$fs_root$");
     emit("[ps3] $fs_root$ = %s\n", root != nullptr ? root->m_Path : "(missing)");

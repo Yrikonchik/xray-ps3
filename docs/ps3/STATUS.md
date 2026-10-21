@@ -753,3 +753,52 @@ Next:
   geometry loader + RSX path, because `xrEngine` still links the unported
   externals (LuaJIT/luabind) and the whole D3D-era renderer abstraction.
 
+
+## 2026-10-21 - Consolidation 1: per-thread memory and real memory numbers
+
+Before milestone 5 (user's choice): shrink the fixed per-thread cost and make
+the memory counters real, so the level-geometry budget can be measured.
+
+Per-thread TLS: 0xa87d0 (690,128 B) -> 0x227d0 (141,264 B)
+(`readelf -l` on `ps3_fs_test` and `ps3_xrcore_link_test`; the RSX test never
+linked xrCore's threading and stays at 0x780):
+- `xrCore/Compression/rt_compressor.cpp` + `rt_compressor9.cpp`: the
+  `thread_local` LZO work-memory arrays (128 KiB and 448 KiB) are gated out on
+  PS3 and become `nullptr`. Compression is still a stub on this target and
+  `lzo1x_decompress()` ignores the work-memory pointer, so they were pure cost.
+  They must come back as lazily allocated buffers if savegame writing lands.
+- `xrCore/Threading/TaskManager.cpp`: `TASK_STORAGE_SIZE` 4096 -> 1024 on PS3.
+  `Task` is 128 bytes, so the per-thread `TaskAllocator` was 512 KiB and the
+  `TaskQueue` 32 KiB; now 128 KiB + 8 KiB. The engine never has more than a few
+  dozen tasks in flight (`ParallelFor` splits a range into ~worker-count
+  pieces, so ~4 tasks on a 2-thread console), which leaves a >100x margin.
+  This matters because `VERIFY2` is compiled out in release: the margin, not
+  the check, is what protects the ring buffer.
+  Net effect with the 3 threads the fs test creates: ~2.0 MB -> ~0.4 MB.
+
+Memory reporting (was `0Kb memory used` / all-zero `vminfo`):
+- New `ps3/platform/src/memory_info_ps3.c` + `ps3/platform/include/
+  ps3_memory_info.h`: `ps3GetUserMemorySize()` calls LV2 syscall 352
+  (`SYSCALL_MEMORY_GET_USER_MEMORY_SIZE`, see
+  `$PS3DEV/ppu/include/lv2/syscalls.h`) exactly the way PSL1GHT's own `sys`
+  wrappers do it (`lv2syscall1` + `return_to_user_prog` from `ppu-lv2.h`).
+  PSL1GHT has no wrapper and no output struct for it, so the struct (two u32,
+  LV2 ABI order) is ours - the fs test now prints total/available/used so the
+  layout is checked on hardware before anything depends on it (total must be
+  ~200 MiB, not 0 and not garbage).
+- `xrMemory::mem_usage()` = total - available user memory (was `return 0`).
+  `vminfo()` = free=available, reserved=0, committed=used (was all zeros).
+  That makes `FS: ... Kb memory used`, `* phase cmem: N K` and
+  `* MEMORY USAGE: N K` meaningful, and gives milestone 5 a budget meter.
+- `ps3/fstest` prints `user memory (before init)` and `(after init)`, so one
+  run shows both the syscall result and what xrCore init costs.
+
+Build: all three executables rebuild clean (`ps3compat` gained the new C file,
+`-Wall` clean). Packages: fs test 629,680 B (`USRDIR/EBOOT.BIN` 614,064),
+link test 627,568 B, RSX test 108,912 B.
+
+Not yet run on hardware - the smaller task storage and the memory numbers are
+unverified on the console.
+
+Next on the consolidation list: init time (3.29 s for 15 archives), then the
+remaining smaller gaps (.xdb, savegame compression).

@@ -27,6 +27,7 @@ add_compile_definitions(_POSIX_TIMERS _POSIX_MONOTONIC_CLOCK)
 # memory.h  - ppu newlib has none; xrCore/fastdelegate.h includes it
 # sys/mman.h + mmap/munmap - no file mapping on the PS3; emulated in RAM
 add_library(ps3compat STATIC
+    "${PS3_PLATFORM_DIR}/platform/src/memory_info_ps3.c"
     "${PS3_PLATFORM_DIR}/platform/src/mman_ps3_stub.c"
     "${PS3_PLATFORM_DIR}/platform/src/posix_ps3_stub.c"
 )
