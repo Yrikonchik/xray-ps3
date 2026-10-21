@@ -1,12 +1,17 @@
 /*
- * Host-side self-test for ps3/lzo/src/lzo1x_decompress.c.
+ * Host-side self-test for ps3/lzo/src/lzo1x_decompress.c and
+ * ps3/lzo/src/lzo1x_compress.c.
  *
- * The PS3 implementation is written from the LZO1X stream format, so it has to
- * be checked against the real thing: this program compresses a set of inputs
- * with liblzo2 (lzo1x_1_compress and lzo1x_999_compress), decompresses them
- * with our file and compares the bytes. It also feeds truncated streams and
- * too-small output buffers, which must fail with an error code rather than
- * write out of bounds (run it under -fsanitize=address to prove that).
+ * Both files are written from the LZO1X stream format, so they have to be
+ * checked against the real thing, in both directions:
+ *   - liblzo2 compresses (lzo1x_1_compress, lzo1x_999_compress), our
+ *     decompressor decompresses, the bytes are compared;
+ *   - our compressor compresses, liblzo2's lzo1x_decompress_safe decompresses,
+ *     the bytes are compared (also with a null work memory, which is the
+ *     literals-only fallback).
+ * It also feeds truncated streams and too-small output buffers, which must
+ * fail with an error code rather than write out of bounds (run it under
+ * -fsanitize=address to prove that).
  *
  * Build (liblzo2.so.2 is present on the host, no -devel package needed; the
  * reference prototypes are declared by hand because the host lib uses
@@ -14,7 +19,9 @@
  *
  *   cc -O2 -Wall -Wextra -Ips3/lzo/include \
  *      -Dlzo1x_decompress=ps3_lzo1x_decompress \
+ *      -Dlzo1x_1_compress=ps3_lzo1x_1_compress \
  *      tools/lzo-selftest.c ps3/lzo/src/lzo1x_decompress.c \
+ *      ps3/lzo/src/lzo1x_compress.c \
  *      -Wl,-l:liblzo2.so.2 -o /tmp/opencode/lzo-selftest
  *   /tmp/opencode/lzo-selftest
  */
@@ -22,10 +29,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Our implementation (PS3 header types: lzo_uint is unsigned int). Declared by
- * hand instead of including the PS3 header, whose compress prototypes use
+/* Our implementations (PS3 header types: lzo_uint is unsigned int). Declared
+ * by hand instead of including the PS3 header, whose compress prototypes use
  * unsigned int and would clash with the host liblzo2 ones below. */
 extern int ps3_lzo1x_decompress(const unsigned char* src, unsigned int src_len,
+                                unsigned char* dst, unsigned int* dst_len, void* wrkmem);
+extern int ps3_lzo1x_1_compress(const unsigned char* src, unsigned int src_len,
                                 unsigned char* dst, unsigned int* dst_len, void* wrkmem);
 
 /* Reference implementation (host liblzo2, LP64 types). */
@@ -33,6 +42,8 @@ extern int lzo1x_1_compress(const unsigned char* src, unsigned long src_len,
                             unsigned char* dst, unsigned long* dst_len, void* wrkmem);
 extern int lzo1x_999_compress(const unsigned char* src, unsigned long src_len,
                               unsigned char* dst, unsigned long* dst_len, void* wrkmem);
+extern int lzo1x_decompress_safe(const unsigned char* src, unsigned long src_len,
+                                 unsigned char* dst, unsigned long* dst_len, void* wrkmem);
 
 #define LZO_E_OK 0
 
@@ -197,6 +208,113 @@ static void roundtrip(const char* pattern, const unsigned char* data, size_t siz
     free(out);
 }
 
+/* Compress with ours, decompress with the reference (and with ours), compare.
+ * Returns the compressed size, or 0 when the case failed before producing one. */
+static unsigned int roundtrip_ours(const char* pattern, const unsigned char* data, size_t size,
+                                   void* wrkmem)
+{
+    const size_t cap = size + size / 16 + 64 + 3;
+    const size_t guard = 32;
+    unsigned char* compressed = (unsigned char*)malloc(cap + guard);
+    unsigned char* out = (unsigned char*)malloc(size);
+    if (!compressed || !out)
+    {
+        printf("FAIL out of memory\n");
+        ++g_failures;
+        free(compressed);
+        free(out);
+        return 0;
+    }
+    memset(compressed + cap, 0xA5, guard);
+
+    unsigned int clen = (unsigned int)cap;
+    const int rc = ps3_lzo1x_1_compress(data, (unsigned int)size, compressed, &clen, wrkmem);
+    ++g_cases;
+    if (rc != LZO_E_OK)
+    {
+        char detail[64];
+        snprintf(detail, sizeof detail, "our compressor returned %d", rc);
+        fail("ours: compress", pattern, size, detail);
+        free(compressed);
+        free(out);
+        return 0;
+    }
+
+    /* The engine sizes its buffers with rtc_csize(): n + n/64 + 16 + 3. */
+    if (clen > size + size / 64 + 16 + 3)
+        fail("ours: too big", pattern, size, "exceeds the rtc_csize() bound");
+
+    /* ASan is not installed on every host, so keep a canary after the buffer:
+     * a compressor that writes past *dst_len is caught here either way. */
+    for (size_t i = 0; i < guard; ++i)
+    {
+        if (compressed[cap + i] != 0xA5)
+        {
+            fail("ours: overflow", pattern, size, "wrote past the output buffer");
+            break;
+        }
+    }
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const char* who = pass == 0 ? "ref" : "ours";
+        int r;
+        unsigned long produced;
+
+        if (pass == 0)
+        {
+            unsigned long ref_len = (unsigned long)size;
+            r = lzo1x_decompress_safe(compressed, (unsigned long)clen, out, &ref_len, NULL);
+            produced = ref_len;
+        }
+        else
+        {
+            unsigned int our_len = (unsigned int)size;
+            r = lzo1x_decompress(compressed, clen, out, &our_len, NULL);
+            produced = our_len;
+        }
+
+        if (r != LZO_E_OK)
+        {
+            char detail[64];
+            snprintf(detail, sizeof detail, "%s decompressor returned %d", who, r);
+            fail("ours: decompress", pattern, size, detail);
+        }
+        else if (produced != size)
+        {
+            char detail[64];
+            snprintf(detail, sizeof detail, "%s produced %lu of %lu bytes", who,
+                produced, (unsigned long)size);
+            fail("ours: length", pattern, size, detail);
+        }
+        else if (memcmp(out, data, size) != 0)
+        {
+            fail("ours: content", pattern, size, "bytes differ");
+        }
+    }
+
+    free(compressed);
+    free(out);
+    return clen;
+}
+
+/* Compressible patterns must actually shrink - a compressor that emitted only
+ * literals would pass every round trip above. */
+static void check_ratio(const char* pattern, size_t size, unsigned int compressed)
+{
+    if (size < 4096 || compressed == 0)
+        return;
+
+    ++g_cases;
+    if (compressed >= size / 4)
+    {
+        char detail[64];
+        snprintf(detail, sizeof detail, "%lu of %lu bytes", (unsigned long)compressed,
+            (unsigned long)size);
+        fail("ours: ratio", pattern, size, detail);
+    }
+}
+
 int main(void)
 {
     static const size_t sizes[] =
@@ -235,6 +353,7 @@ int main(void)
             return 1;
         }
 
+        /* Reference -> ours. */
         fill_zeros(data, size);
         roundtrip("zeros", data, size, wrkmem, 0);
         roundtrip("zeros", data, size, wrkmem, 1);
@@ -258,6 +377,28 @@ int main(void)
         roundtrip("mixed", data, size, wrkmem, 0);
         if (size <= (1u << 20))
             roundtrip("mixed", data, size, wrkmem, 1);
+
+        /* Ours -> reference (and ours). Twice: with work memory and with the
+         * literals-only fallback the engine hits when it passes NULL. */
+        fill_zeros(data, size);
+        check_ratio("zeros", size, roundtrip_ours("zeros", data, size, wrkmem));
+        roundtrip_ours("zeros", data, size, NULL);
+
+        fill_random(data, size);
+        roundtrip_ours("random", data, size, wrkmem);
+        roundtrip_ours("random", data, size, NULL);
+
+        fill_repeat(data, size);
+        check_ratio("repeat", size, roundtrip_ours("repeat", data, size, wrkmem));
+        roundtrip_ours("repeat", data, size, NULL);
+
+        fill_text(data, size);
+        check_ratio("text", size, roundtrip_ours("text", data, size, wrkmem));
+        roundtrip_ours("text", data, size, NULL);
+
+        fill_mixed(data, size);
+        roundtrip_ours("mixed", data, size, wrkmem);
+        roundtrip_ours("mixed", data, size, NULL);
 
         free(data);
     }

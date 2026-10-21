@@ -802,3 +802,105 @@ unverified on the console.
 
 Next on the consolidation list: init time (3.29 s for 15 archives), then the
 remaining smaller gaps (.xdb, savegame compression).
+
+## 2026-10-21 - Consolidation 2: init time measured and attacked, LZO1X-1 compressor
+
+Hardware measurement (per-archive timings added to `LoadArchive`, per-alias
+`Recurse` timings and `setup_fs_ltx` timing added to `_initialize`, all
+`XR_PLATFORM_PS3`-gated):
+
+    Init FileSystem 3.292252 sec, 33,747 entries in 15 archives
+    decode (read + decrypt + LzHuf of the file table): 0.375 s   11 %
+    Register() per entry:                              2.018 s   61 %
+    rest (setup_fs_ltx + the other Recurse calls):     ~0.9 s    27 %
+
+- The assumption that LzHuf decoding dominated was **wrong**. Decoding 15 file
+  tables costs less than 0.4 s; `Register()` costs ~60 µs per entry, and the
+  slowest archive is simply the biggest one (`db4`, 14,934 entries, 0.999 s).
+- Where the 60 µs goes: `Register()` walks the whole parent-folder chain and
+  calls `exist()` (a `std::set` descent with string compares) for every path
+  component. Files in an archive are registered in sorted order, so ~87 % of
+  those descents hit the same folder the previous entry just ensured.
+- Fix (upstream, PS3-gated): `CLocatorAPI` remembers the last ensured folder
+  (`m_register_last_folder`) and `Register()` skips the chain when the new
+  entry's parent is the same one. Only active while `flReady` is false, i.e.
+  during `_initialize`, when nothing is removed; `rescan_path()` invalidates it.
+
+**Verified on hardware: `Init FileSystem 3.292252 -> 2.036941 sec` (-38 %).**
+- `Register()`: 2.018 s -> 0.808 s across the 15 archives (-60 %). The effect
+  is biggest where it should be: `db4` (14,934 entries) 0.999 -> 0.301 s,
+  `dbu` 0.313 -> 0.123 s. Small archives are now dominated by their own file
+  opens, not by registration (`db1..db3`, `db6`, `dbc`, `dbd` are ~2-5 ms).
+- The per-alias timing finally explains the rest of the old 3.29 s: the
+  archives are scanned under `$arch_dir$` (**1.856 s**), everything else is
+  noise (`$app_data_root$` 0.039 s, `$game_arch_mp$` 0.016 s, `$game_data$`
+  0.012 s, 20 other aliases 0.000 s each), and `setup_fs_ltx` is 0.001 s.
+- Remaining ~0.85 s = `$arch_dir$` (1.856) minus decode+register (1.183 s).
+  It is **not** logging: the old run had ~35 fewer log lines and the same
+  0.90 s, and `Msg()` through `OutputDebugString` was the first suspect. It is
+  the per-archive `open()`/`stat()` on `/dev_hdd0` (~57 ms each); `stat` on a
+  ~300 MB file appears to be what costs (the PS3 filesystem is encrypted and
+  the file is fragmented). Not worth chasing - the real game touches the same
+  15 files. If it ever matters, `archive::open()` could reuse the size and
+  mtime that `Recurse()` already got from its own `stat`.
+
+LZO1X-1 compression (`ps3/lzo/src/lzo1x_compress.c`, new):
+- Written from the LZO1X stream format like the decompressor: initial literal
+  run (`17+len`, extended above 238 - checked against real liblzo2, which
+  encodes 600 random bytes as `00 00 00 48 ...`), post-match runs through the
+  low two bits of the match's second byte, M3 (3..8 bytes, 11-bit offset) and
+  M4 (3..33, extended longer, 14-bit offset), `11 00 00` end marker.
+- Single-slot 3-byte hash over 16384 entries (64 KiB of the caller's work
+  memory), greedy, 16 KiB window (the largest the plain M4 form can express).
+  Null work memory falls back to a literals-only stream, which is valid and
+  still fits the `rtc_csize()` bound.
+- The first lookup bug was a hash hit used as a match without comparing the
+  bytes; the host selftest caught it on random data.
+- `tools/lzo-selftest.c` now runs both directions: liblzo2 -> ours and
+  ours -> `lzo1x_decompress_safe`, plus ours -> ours, with and without work
+  memory. **519 round trips, 0 failures**; a canary after the output buffer
+  catches overwrites (ASan cannot be used here: the libasan/libubsan runtime
+  packages are not installed on this host, and installing them needs root).
+- `rt_compressor.cpp` (PS3): the work memory is no longer null - it is a
+  `thread_local` pointer allocated on first `rtc_compress()`, so threads that
+  never write a savegame still pay only 4 bytes of TLS instead of 128 KiB.
+- The fs test runs a `rtc_compress()`/`rtc_decompress()` round trip on the
+  console. **On hardware: `lzo round trip: 4096 -> 32 bytes (capacity 4179),
+  matches`** - the 4 KiB of repeating savegame-like text collapses to one
+  8-byte literal run plus a single long match, which is the expected shape,
+  and the whole path (lazily allocated work memory, hash, M4 extended length,
+  decompression) works on the big-endian PPU.
+
+Level-size probe: the first version returned 0 files because `file_list()`
+matches the mask against the whole relative path (`l01_escape\level.geom`),
+not the file name - fixed to `*level.geom` / `*level`. The corrected numbers
+are the milestone-5 memory budget, and they are big:
+
+    level.geom : 30 files, 1,197,985,466 bytes total, biggest 109,722,202
+                 l01_escape 56,995,500  l02_garbage 45,446,506
+                 l03_agroprom 43,253,290  l07_military 83,360,112
+                 l11_pripyat 77,565,754  l12_stancia_2 109,722,202
+    level      : 30 files,    55,573,447 bytes total, biggest   4,439,619
+                 l01_escape 4,094,604   l11_pripyat 4,439,619
+
+- A single level's visual geometry is 54 MB (l01_escape) and the level header
+  4 MB. That is 27 % of the console's RAM for geometry alone, so milestone 5
+  must stream it, not load it whole - and the second number says the *header*
+  (sectors, portals, object table) is 4 MB on its own.
+- It also collides with a known limit: `file_from_archive` maps entries with
+  `mmap`, and the PS3 stub copies into RAM and refuses windows above 32 MiB.
+  Every `level.geom` is above that (the smallest is 3.5 MB but the story
+  levels are all 21-110 MB), so loading any real level needs the mmap policy
+  revisited before milestone 5 can show geometry. The `level` header fits.
+
+LZO sign-off for the rest of the plan: `.xdb` is a code path that already
+exists (`ProcessOne` accepts it, `LoadArchive` skips decryption for it) but
+there is no CS/CoP data on this console to verify it against, so it stays
+"unverified" rather than "done".
+
+Consolidation is therefore finished: memory numbers are real, init is 2.04 s,
+TLS is 141 KB, and the engine can compress as well as decompress on the PPU.
+Next is milestone 5, and its first decision is already forced by the level
+numbers above: how `file_from_archive` should deliver a 54 MB entry that the
+32 MiB `mmap` stub refuses. The branch for demo work (`ps3-demo`, see
+`docs/ps3/BRANCHES.md`) starts there.

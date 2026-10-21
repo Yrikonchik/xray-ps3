@@ -41,6 +41,7 @@
 #include "xrCore.h"
 #include "LocatorAPI.h"
 #include "FS.h"
+#include "Compression/rt_compressor.h"
 #include "ps3_memory_info.h"
 
 /* Defined in xrCore/log.cpp, but upstream never declared it in a header. */
@@ -330,6 +331,70 @@ void read_one_from_alias(pcstr alias)
 
     FS.file_list_close(entries);
 }
+
+/* Sizes of the level files, straight from the archive file table (nothing is
+ * decompressed). This is the input for the milestone-5 / demo memory budget:
+ * level.geom is the visual geometry, level is the header (sectors, portals,
+ * object table) and level.geomx/level.cform etc. are the rest of the level. */
+void report_level_sizes()
+{
+    const char* const masks[] = { "*level.geom", "*level" };
+
+    for (const char* mask : masks)
+    {
+        FS_FileSet files;
+        FS.file_list(files, "$game_levels$", FS_ListFiles, mask);
+
+        unsigned long total = 0;
+        unsigned long biggest = 0;
+        for (const FS_File& f : files)
+        {
+            const unsigned long size = static_cast<unsigned long>(f.size);
+            total += size;
+            if (size > biggest)
+                biggest = size;
+        }
+
+        emit("[ps3] levels %s: %lu files, %lu bytes total, biggest %lu\n", mask,
+            static_cast<unsigned long>(files.size()), total, biggest);
+
+        int shown = 0;
+        for (const FS_File& f : files)
+        {
+            if (++shown > 40)
+            {
+                emit(" ...");
+                break;
+            }
+            emit(" %s=%ld", f.name.c_str(), f.size);
+        }
+        emit("\n");
+    }
+}
+
+/* Savegame writing goes through rtc_compress()/rtc_decompress(), which is
+ * lzo1x_1_compress()/lzo1x_decompress() with the engine's buffer sizing. The
+ * PS3 compressor is verified against real liblzo2 on the host by
+ * tools/lzo-selftest.c; this checks the same code on the real PPU, including
+ * the lazily allocated work memory. */
+void report_compression()
+{
+    char src[4096];
+    for (size_t i = 0; i < sizeof src; ++i)
+        src[i] = static_cast<char>("savegame"[i % 8]);
+
+    const u32 cap = rtc_csize(static_cast<u32>(sizeof src));
+    xr_vector<char> packed(cap);
+    xr_vector<char> unpacked(sizeof src);
+
+    const size_t packed_len = rtc_compress(packed.data(), cap, src, sizeof src);
+    const size_t back_len = rtc_decompress(unpacked.data(), unpacked.size(), packed.data(), packed_len);
+    const bool same = back_len == sizeof src && std::memcmp(unpacked.data(), src, sizeof src) == 0;
+
+    emit("[ps3] lzo round trip: %lu -> %lu bytes (capacity %lu), %s\n",
+        static_cast<unsigned long>(sizeof src), static_cast<unsigned long>(packed_len),
+        static_cast<unsigned long>(cap), same ? "matches" : "DIFFERS");
+}
 } // namespace
 
 int main()
@@ -420,6 +485,10 @@ int main()
     list_alias("$fs_root$");
     /* And one file read back out of the archive, if the archives parsed. */
     read_one_from_alias("$game_data$");
+    /* Level file sizes, for the milestone-5 / demo memory budget. */
+    report_level_sizes();
+    /* Compression: the savegame path (lzo1x_1_compress on the real PPU). */
+    report_compression();
 
     /* --- the engine's own log file --------------------------------------- */
     pcstr engine_log = log_name();
