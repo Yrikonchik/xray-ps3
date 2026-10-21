@@ -354,6 +354,54 @@ Next:
 - Get one of the three routes working, then boot the test: that closes
   milestone 2 and proves the threading shim on real hardware.
 
+## 2026-10-21 - First hardware attempt (failed, route problem), .pkg target
+
+Hardware result (SuperSlim, 4.93 HFW + RusHEN):
+- `ps3_xrcore_link_test.fake.self`, launched from webMAN's file manager,
+  sat on "Wait" for minutes and then raised **80710723**, and no
+  `/dev_hdd0/tmp/ps3_xrcore_link_test.log` was created. So the program never
+  started: this is the launch route failing, not a crash inside the binary.
+- 80710723 is a PS3 **network** error code (port/connection). webMAN's file
+  manager is a page served by its own web server, so a failed launch request
+  surfaces as a network error in the browser. webMAN's README lists the
+  supported ways to start a bare SELF as the "PKG/ROM Launcher" or the
+  `★ app_home/PS3_GAME` icon - not a generic "run this .self" in the file
+  manager.
+- Control test prepared: PSL1GHT's own `threadtest` sample built for the PS3
+  (`build/ps3-openxray5/threadtest.fake.self`). If it also fails the same way,
+  the route is at fault; if it runs, our binary is.
+
+Works - `.pkg` is now a build output:
+- `ps3/ps3-platform.cmake` runs the PSL1GHT `%.pkg` sequence after linking:
+  `make_self_npdrm` (ELF -> `USRDIR/EBOOT.BIN`) -> `sfo` (PARAM.SFO) ->
+  `pkg` -> `package_finalize`. Staging dir is `${CMAKE_BINARY_DIR}/ps3_pkg`,
+  wiped before each run so a stale file can never end up in the package.
+- Outputs next to the ELF:
+  - `ps3_xrcore_link_test.pkg` - 624 KB, contents verified with `pkg -l`:
+    `ICON0.PNG`, `PARAM.SFO`, `USRDIR/EBOOT.BIN` (609 KB NPDRM self)
+  - `ps3_xrcore_link_test.gnpdrm.pkg` - same size, finalized copy (the one to
+    install; `pkg -l` cannot read it any more, which is expected)
+- Title id `XRCORE001`, content id `UP0001-XRCORE001_00-0000000000000000`,
+  title "xrCore link test". Nothing is signed against them.
+- Gotcha: `pkg` happily builds a 15 KB package containing only ICON0/PARAM.SFO
+  when `make_self_npdrm` fails, and it exits 0. Check that
+  `ps3_pkg/USRDIR/EBOOT.BIN` exists (the first manual attempt was empty because
+  the source ELF had been deleted by /tmp cleanup and the error was masked by a
+  pipe).
+
+Observation for later (memory budget):
+- The ELF's TLS segment is 0xa87d0 (~690 KB), because `rt_compressor.cpp` and
+  `rt_compressor9.cpp` declare `thread_local` LZO work-memory arrays
+  (`LZO1X_1_MEM_COMPRESS` 128 KB + `LZO1X_999_MEM_COMPRESS` 448 KB). Every
+  thread therefore gets ~690 KB of TLS. Not a problem for one thread, but it
+  must become lazily allocated before milestone 5.
+
+Next:
+- Install `ps3_xrcore_link_test.gnpdrm.pkg` through HEN's Package Manager
+  (USB root or `/dev_hdd0/packages`, HEN enabled) and launch the XMB icon.
+- If that fails too, run the `threadtest` control the same way to separate
+  "our binary" from "the launch route".
+
 
 
 
