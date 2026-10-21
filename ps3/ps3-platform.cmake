@@ -220,5 +220,39 @@ function(ps3_add_rsx_clear_test)
     ps3_package_executable(ps3_rsx_clear_test "xrCore RSX test" "RSXTEST01")
 endfunction()
 
+# --- filesystem bring-up test (milestone 4a) --------------------------------
+# Links the real xrCore: xrCore::Initialize() brings up the memory manager, the
+# task scheduler, the LZO thread-locals and CLocatorAPI, after which the test
+# reads, writes and lists files through the locator on a tree it creates itself
+# under /dev_hdd0/tmp/xrtest.
+function(ps3_add_fs_test)
+    if (NOT TARGET xrCore OR NOT TARGET xrMiscMath)
+        return()
+    endif()
+
+    add_executable(ps3_fs_test "${PS3_PLATFORM_DIR}/fstest/main.cpp")
+
+    target_include_directories(ps3_fs_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_fs_test PRIVATE
+        xrCore
+        xrMiscMath
+        ps3sdl
+        ps3compat
+        ps3lzo
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_fs_test "xrCore FS test" "FSTEST001")
+endfunction()
+
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
+cmake_language(DEFER CALL ps3_add_fs_test)

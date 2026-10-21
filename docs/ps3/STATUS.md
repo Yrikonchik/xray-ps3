@@ -521,6 +521,128 @@ Next:
   directory on `/dev_hdd0` (write a minimal `fsgame.ltx`, list, read, write);
   4b = open a real game `.db` archive from the user's own copy.
 
+## 2026-10-21 - Milestone 4a: PS3 filesystem bring-up (built, not yet run)
+
+Decisions taken (user: "do everything as you wish"):
+- `$fs_root$` on the PS3 is the directory of the `fsgame.ltx` that
+  `xrCore::Initialize(..., fs_fname)` was given (the game passes `-fsltx
+  <path>`, see `xrEngine/x_ray.cpp:248`), or `XR_PS3_APP_HOME` (`/app_home`)
+  when none is given. No `realpath`, no symlinks, no install tree.
+- In the default case the working directory is moved to `$fs_root$` so that
+  relative lookups (`fsgame.ltx` itself, first of all) resolve inside the
+  application directory, as they do on Windows.
+
+Works (host side only so far):
+- Upstream patch `xrCore/LocatorAPI.cpp::setup_fs_path()`: a new
+  `#if defined(XR_PLATFORM_PS3)` branch placed before the Windows/POSIX ones.
+  The POSIX branch it replaces calls `realpath()`, then `SDL_GetPrefPath()`
+  plus a `symlink()` farm into `CMAKE_INSTALL_FULL_DATAROOTDIR` - none of that
+  exists on a PS3 (`symlink` is stubbed to EPERM).
+- Upstream patch `src/Common/PlatformPS3.inl`: includes PSL1GHT's
+  `<sys/paths.h>` and defines `XR_PS3_APP_HOME` from its `SYS_APP_HOME`, so the
+  value is taken from the toolchain, not invented here.
+- New test `ps3/fstest/main.cpp`, target `ps3_fs_test`, packaged like the
+  others: `.self`, `.fake.self`, `.pkg`, `.gnpdrm.pkg` (TITLE "xrCore FS
+  test", TITLE_ID `FSTEST001`, content id `UP0001-FSTEST001_00-...`). ELF
+  1.84 MB; `pkg -l` shows `USRDIR/EBOOT.BIN` 609,008 bytes.
+- The test probes the console before touching xrCore: `getcwd`,
+  `SDL_GetBasePath()`, `stat` of `/app_home`, `/dev_hdd0`, `/dev_bdvd`, write
+  access to `/dev_hdd0`, and short `opendir` listings. That output decides the
+  permanent layout, because `/app_home` is what the real game will use.
+- It then builds its own tree under `/dev_hdd0/tmp/xrtest/`
+  (`fsgame.ltx` = verbatim copy of `openxray/res/fsgame.ltx`,
+  `gamedata/hello.txt`, `_appdata_/logs/`) - nothing has to be copied to the
+  console - and runs the full engine bring-up:
+  `Core.Initialize("xrFS test", "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx",
+  true, <same path>, false)`. That exercises the memory manager, the task
+  scheduler threads, the LZO thread-locals and `CLocatorAPI::_initialize`
+  (fsgame.ltx parse, `Recurse`/`glob`, `CreateLog`).
+- Checks after init: `$fs_root$` value, `r_open("$game_data$", "hello.txt")`
+  content, `w_open`/`w_close`/re-read under `$app_data_root$`,
+  `file_list_open("$game_data$")`, the engine's own log file, then
+  `Core._destroy()`.
+- Builds clean with no warnings; all three PS3 executables still link.
+- Facts gathered: `glob()` (what `Recurse` uses on POSIX) resolves for ppu
+  from `libsysbase.a`, together with `opendir`/`readdir`. A full
+  `cmake --build` still fails in `xrEngine`/`xrScriptEngine` - expected, they
+  need the unported externals (LuaJIT/luabind) and the rest of the SDL2 input
+  surface.
+
+Blocked / next:
+- Install `ps3_fs_test.gnpdrm.pkg` and read `/dev_hdd0/tmp/ps3_fstest.log`.
+- Milestone 4b (`.db` archives) has a known wall: the archive format is
+  little-endian and `open_chunk()` / `archive_file_header` read it with
+  `IReader::r_u16/r_u32`, which are raw `memcpy`-style reads (`FS.h:221-232`).
+  On the big-endian PPU every chunk size and file header comes out
+  byte-swapped, so 4b needs an endianness decision first (swap inside
+  `IReader`/`IWriter` for PS3 - every on-disk format in this engine is LE - or
+  add explicit LE readers and use them only in the archive code).
+- `file_from_archive` maps entries with `mmap`; the PS3 stub copies into RAM
+  and refuses windows above 32 MiB, which is fine for small entries and needs
+  a plan before loading large ones.
 
 
+
+
+## 2026-10-21 - Milestone 4a on hardware: engine comes up, scan found nothing (fixed)
+
+Ran `ps3_fs_test.gnpdrm.pkg` on the console. Logs in the user's
+`<logs>/` folder.
+
+Works on hardware:
+- `Core.Initialize("xrFS test", "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx", ...)`
+  returns: memory manager, task scheduler (2 PPU threads), LZO thread-locals and
+  `CLocatorAPI::_initialize` all come up. `Init FileSystem 0.003389 sec`.
+- `$fs_root$ = /dev_hdd0/tmp/xrtest/` - the PS3 `setup_fs_path()` branch works
+  (the engine log prints it with forward slashes, the test with the internal
+  backslashes, both correct).
+- `w_open`/`w_close` + re-read through the locator: 23 bytes, content matches.
+- The engine's own log file is created at
+  `_appdata_/logs/xrfs test_playstation 3 user.log`.
+- `Core._destroy()` returns cleanly.
+
+Failure, and its cause:
+- `r_open($game_data$, hello.txt)` failed and `file_list_open($game_data$)`
+  returned 0 entries.
+- Cause: **`glob()` is a stub on this toolchain**. `libsysbase.a`'s `glob.o` is
+  100 bytes of code: it calls `errfunc(NULL, 88)` (ENOSYS) when an errfunc is
+  given and then returns 0 *without touching `glob_t`*. `Recurse()` therefore
+  saw "success", read an untouched `gl_pathc` and registered only the directory
+  itself. (`ppu-objdump` on the extracted object; `libc.a` has no glob at all.)
+- Fix: PS3 now uses the `opendir`/`readdir` path that already existed for
+  Android in `CLocatorAPI::Recurse()` (all three branches: listing, per-entry
+  stat, cleanup), with the PS3 `st_atime`/`st_ctime`/`st_mtime` fields. Full
+  paths are built by hand, so nested recursion works. Not yet re-run on
+  hardware.
+
+Also fixed in the same step:
+- `%zu` in logs: the ppu newlib prints the literal "zu" (seen last step).
+  New `XR_FMT_SIZE_T` in `xrCore/xr_types.h` (`"%lu"` on PS3, `"%zu"`
+  elsewhere), used in the five xrCore sites (LocatorAPI, xrDebug twice,
+  xrMemory, SkeletonMotions). No casts, so nothing truncates.
+- `vminfo()` had no PS3 branch and left its out-params uninitialized
+  (`-Wuninitialized` in `log_vminfo`). PS3-STUB: reports zeros - PSL1GHT has no
+  `sysMemoryInfo` wrapper in `<sys/memory.h>`.
+- `ProcessOne()`: PS3-STUB guard so a `.db`/`.xdb` found by the scan is logged
+  and registered but not parsed. Without it the first run that actually sees
+  the user's archives would parse little-endian headers as big-endian and
+  crash. Removed when 4b lands.
+
+Hardware finding that changes a decision:
+- `/app_home` on this console (SuperSlim, HEN) is **not** the application's
+  USRDIR: it lists the three `.gnpdrm.pkg` files. So the `/app_home` default
+  for `$fs_root$` is only a last resort; the real game must be started with
+  `-fsltx <path>` (which it does). The test now probes
+  `/app_home/USRDIR/EBOOT.BIN`, `/dev_hdd0/game` and `/dev_hdd0/packages` to
+  pin down what the loader mounts.
+
+Next:
+- Re-run `ps3_fs_test.gnpdrm.pkg`. Expected: `r_open($game_data$, hello.txt)`
+  matches, `file_list_open($game_data$)` non-zero, and `$fs_root$` listing
+  shows the user's `gamedata.db*` files (which the PS3-STUB guard will log as
+  found but not parsed).
+- Then 4b: endianness. The archive format is little-endian and `IReader` reads
+  raw; the plan is to byte-swap inside `IReader`/`IWriter` under
+  `XR_PLATFORM_PS3` (every on-disk format in this engine is LE), which is a
+  decision to confirm before touching those headers.
 
