@@ -1076,3 +1076,37 @@ Next iteration (built, not yet run):
   are available, so the console dump is the cheap route for now.
 - `ps3/geom` is xrCore-free, so once `level.geom` is on the PC a one-file
   `MemoryReader` tool reproduces every future format question on the host.
+
+## 2026-10-21 - Milestone 5, step 4: level.geom format confirmed on hardware
+
+Second hardware run (18:28) of the same probe:
+
+    dump -> .../dump/level.geom: ok, 10413 ms
+    parse level.geom: ok
+    level.geom warning: vertex and index buffer counts differ
+    geom: 4 chunks: 1(4) 9(37295312) 10(19330928) 11(369224)
+    geom: 19 vertex buffers, 1165444 vertices, 37294208 bytes
+    geom: 10 index buffers, 9665442 indices (3221814 triangles), 19330884 bytes
+    geom: 97 SWI items, 45910 windows
+    index/vertex pairing: ok
+
+- Every size reconciles: VB chunk 37,295,312 = 37,294,208 of vertex data + 19
+  declarations/counts; IB chunk 19,330,928 = 19,330,884 + 40 + 4.
+- Every VB is 32 bytes/vertex and packs ~65,532 vertices (D3D9 16-bit index
+  limit); every IB packs ~1,048,575 indices (2 MB). Declarations are
+  `position0:float3@0 normal0:d3dcolor@12 tangent0:d3dcolor@16
+  binormal0:d3dcolor@20` plus either `color0:d3dcolor@24 texcoord0:short2@28`
+  or `texcoord0:short2@24 texcoord1:short2@28`.
+- 19 VBs vs 10 IBs is legal and index pairing is *not* the real mapping:
+  visuals reference these as shared containers (`OGF_GCONTAINER` in an OGF
+  gives `ID, vBase, vCount` for the VB and `ID, iBase, iCount` for the IB -
+  `FVisual.cpp:36-54`). So the demo must read the per-visual container
+  references from `level`'s `fsL_VISUALS`, not pair VB[i] with IB[i]. That the
+  first 10 pairs happened to validate is a bonus, not the model.
+- Cost: 57 MB streamed in 1 MiB windows took 10.4 s (~5.5 MB/s effective,
+  ~2x read amplification from `CStreamReader::r` remapping once more at the end
+  of a full-window read) and the header-only parse is ~1 s. The demo upload
+  will need a wider window before it feels acceptable.
+- The dump is on the console at `/dev_hdd0/tmp/xrtest/dump/{level,level.geom}`
+  so the PC can work on the same bytes; the 4 MB `level` is the one that
+  matters for the visual->buffer mapping.

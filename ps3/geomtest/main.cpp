@@ -483,7 +483,7 @@ int main()
         emit("[ps3] dump -> %s: %s, %lu ms\n", kDumpGeom, dumped ? "ok" : "FAILED",
             static_cast<unsigned long>(SDL_GetTicks() - dump_start));
 
-        parse_and_inspect(source, geom_opened);
+        parse_and_inspect(source, SDL_GetTicks());
 
         report_memory("with level.geom parsed");
     }
@@ -500,7 +500,7 @@ int main()
         emit("[ps3] dump -> %s: %s, %lu ms\n", kDumpGeom, dumped ? "ok" : "FAILED",
             static_cast<unsigned long>(SDL_GetTicks() - dump_start));
 
-        parse_and_inspect(source, geom_opened);
+        parse_and_inspect(source, SDL_GetTicks());
 
         report_memory("with level.geom parsed");
     }
