@@ -7,9 +7,10 @@ namespace ps3geom
 {
 namespace
 {
-/* At most this many elements per stream; the real buffers use five and
- * MAXD3DDECLLENGTH is 64, so the limit only guards the stack array. */
-constexpr std::size_t kMaxSwapElements = 16;
+/* D3D9 allows up to MAXD3DDECLLENGTH (64) declaration entries for one stream;
+ * the level files use five. Keeping the whole maximum here costs 768 bytes of
+ * stack in a conversion that runs a few dozen times per level. */
+constexpr std::size_t kMaxSwapElements = 64;
 
 struct SwapElement
 {
