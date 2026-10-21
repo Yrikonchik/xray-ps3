@@ -4,6 +4,22 @@
 
 namespace ps3geom
 {
+MemoryReader::MemoryReader(const void* data, std::uint64_t size)
+    : m_data(static_cast<const std::uint8_t*>(data)), m_size(m_data != nullptr ? size : 0)
+{
+}
+
+std::uint64_t MemoryReader::size() const { return m_size; }
+
+bool MemoryReader::read(std::uint64_t offset, void* destination, std::size_t count)
+{
+    if (m_data == nullptr || offset > m_size || count > m_size - offset)
+        return false;
+    if (count != 0)
+        std::memcpy(destination, m_data + offset, count);
+    return true;
+}
+
 namespace
 {
 // IWriter::w_chunk() sets this on the chunk id when the payload is compressed.
@@ -27,19 +43,21 @@ constexpr std::size_t kOgfHeaderSize = 44;
 // same buffer size LoadBuffers() uses.
 constexpr std::size_t kMaxDeclElements = 65;
 
-// Bounds-checked little-endian cursor. pos <= size is an invariant.
+// Bounds-checked little-endian cursor over a Reader. `pos` is relative to the
+// window [base, base + length); pos <= length is an invariant.
 struct Cursor
 {
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-    std::size_t pos = 0;
+    Reader* source = nullptr;
+    std::uint64_t base = 0;
+    std::uint64_t length = 0;
+    std::uint64_t pos = 0;
     bool ok = true;
 
-    bool need(std::size_t n)
+    bool need(std::uint64_t n)
     {
         if (!ok)
             return false;
-        if (n > size - pos)
+        if (n > length - pos)
         {
             ok = false;
             return false;
@@ -47,30 +65,46 @@ struct Cursor
         return true;
     }
 
+    bool read_at(std::uint64_t at, void* destination, std::size_t n)
+    {
+        return source->read(base + at, destination, n);
+    }
+
     std::uint16_t u16()
     {
-        if (!need(2))
+        std::uint8_t bytes[2];
+        if (!need(2) || !read_at(pos, bytes, sizeof(bytes)))
+        {
+            ok = false;
             return 0;
-        const std::uint16_t value = static_cast<std::uint16_t>(data[pos] | (data[pos + 1] << 8));
+        }
         pos += 2;
-        return value;
+        return static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8));
     }
 
     std::uint8_t u8()
     {
-        if (!need(1))
+        std::uint8_t byte = 0;
+        if (!need(1) || !read_at(pos, &byte, 1))
+        {
+            ok = false;
             return 0;
-        return data[pos++];
+        }
+        ++pos;
+        return byte;
     }
 
     std::uint32_t u32()
     {
-        if (!need(4))
+        std::uint8_t bytes[4];
+        if (!need(4) || !read_at(pos, bytes, sizeof(bytes)))
+        {
+            ok = false;
             return 0;
-        const std::uint32_t value = static_cast<std::uint32_t>(data[pos]) | (static_cast<std::uint32_t>(data[pos + 1]) << 8)
-            | (static_cast<std::uint32_t>(data[pos + 2]) << 16) | (static_cast<std::uint32_t>(data[pos + 3]) << 24);
+        }
         pos += 4;
-        return value;
+        return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8)
+            | (static_cast<std::uint32_t>(bytes[2]) << 16) | (static_cast<std::uint32_t>(bytes[3]) << 24);
     }
 
     float f32()
@@ -81,7 +115,7 @@ struct Cursor
         return value;
     }
 
-    void skip(std::size_t n)
+    void skip(std::uint64_t n)
     {
         if (need(n))
             pos += n;
@@ -105,21 +139,25 @@ bool next_chunk(Cursor& c, RawChunk& chunk)
     const std::uint32_t raw_id = c.u32();
     const std::uint32_t chunk_size = c.u32();
 
-    if (!c.need(chunk_size))
+    if (!c.ok || !c.need(chunk_size))
         return false;
 
     chunk.id = raw_id & ~kCompressMark;
     chunk.compressed = (raw_id & kCompressMark) != 0;
-    chunk.payload = Cursor{ c.data + c.pos, chunk_size, 0, true };
+    chunk.payload = Cursor{ c.source, c.base + c.pos, chunk_size, 0, true };
     c.pos += chunk_size;
     return true;
 }
 
-std::uint32_t read_decl_element_peek(const Cursor& c, std::size_t index)
+// Reads the `stream` field of declaration element `index`, which starts at the
+// cursor position. Only that u16 is needed to find the 0xFF terminator.
+bool peek_decl_stream(const Cursor& c, std::size_t index, std::uint32_t& value)
 {
-    // Only the stream field is needed to find the terminator.
-    const std::size_t at = c.pos + index * 8;
-    return static_cast<std::uint32_t>(c.data[at] | (c.data[at + 1] << 8));
+    std::uint8_t bytes[2];
+    if (!c.source->read(c.base + c.pos + index * 8, bytes, sizeof(bytes)))
+        return false;
+    value = static_cast<std::uint32_t>(bytes[0] | (bytes[1] << 8));
+    return true;
 }
 
 bool fail(std::string& error, const char* message)
@@ -129,7 +167,7 @@ bool fail(std::string& error, const char* message)
     return false;
 }
 
-bool parse_vb(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out, std::string& error)
+bool parse_vb(const Cursor& chunk, Geometry& out, std::string& error)
 {
     Cursor c = chunk;
     const std::uint32_t count = c.u32();
@@ -148,7 +186,10 @@ bool parse_vb(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out,
         {
             if (!c.need((elements + 1) * 8))
                 return fail(error, "fsL_VB: vertex declaration runs past the chunk");
-            if (read_decl_element_peek(c, elements) == 0xFF)
+            std::uint32_t stream_field = 0;
+            if (!peek_decl_stream(c, elements, stream_field))
+                return fail(error, "fsL_VB: vertex declaration is unreadable");
+            if (stream_field == 0xFF)
             {
                 ++elements;
                 break;
@@ -178,7 +219,7 @@ bool parse_vb(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out,
 
         buffer.vertex_count = c.u32();
         buffer.stride = decl_stream_stride(buffer.decl, 0);
-        buffer.data_offset = static_cast<std::size_t>((c.data + c.pos) - file_base);
+        buffer.data_offset = static_cast<std::size_t>(c.base + c.pos);
         buffer.data_size = static_cast<std::size_t>(buffer.vertex_count) * buffer.stride;
 
         if (buffer.vertex_count != 0 && buffer.stride == 0)
@@ -195,12 +236,12 @@ bool parse_vb(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out,
 
     if (!c.ok)
         return fail(error, "fsL_VB: truncated");
-    if (c.pos != c.size)
+    if (c.pos != c.length)
         out.warnings.push_back("fsL_VB: trailing bytes after the last buffer");
     return true;
 }
 
-bool parse_ib(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out, std::string& error)
+bool parse_ib(const Cursor& chunk, Geometry& out, std::string& error)
 {
     Cursor c = chunk;
     const std::uint32_t count = c.u32();
@@ -212,7 +253,7 @@ bool parse_ib(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out,
     {
         IndexBuffer buffer;
         buffer.index_count = c.u32();
-        buffer.data_offset = static_cast<std::size_t>((c.data + c.pos) - file_base);
+        buffer.data_offset = static_cast<std::size_t>(c.base + c.pos);
         buffer.data_size = static_cast<std::size_t>(buffer.index_count) * 2;
 
         if (!c.need(buffer.data_size))
@@ -270,7 +311,7 @@ bool parse_swis(const Cursor& chunk, Geometry& out, std::string& error)
 bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
 {
     Cursor c = chunk;
-    while (c.pos < c.size)
+    while (c.pos < c.length)
     {
         RawChunk visual;
         if (!next_chunk(c, visual))
@@ -280,7 +321,7 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
         // probe needs. LoadVisuals() uses r_chunk_safe(OGF_HEADER, ..., 44).
         Cursor v = visual.payload;
         bool found_header = false;
-        while (v.pos < v.size)
+        while (v.pos < v.length)
         {
             RawChunk part;
             if (!next_chunk(v, part))
@@ -288,7 +329,7 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
 
             if (part.id != OGF_HEADER)
                 continue;
-            if (part.payload.size != kOgfHeaderSize)
+            if (part.payload.length != kOgfHeaderSize)
                 return fail(error, "fsL_VISUALS: OGF_HEADER is not 44 bytes");
 
             Cursor h = part.payload;
@@ -337,10 +378,10 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
 
 bool parse_portals(const Cursor& chunk, Level& out, std::string& error)
 {
-    if (chunk.size % kPortalRecordSize != 0)
+    if (chunk.length % kPortalRecordSize != 0)
         return fail(error, "fsL_PORTALS: size is not a multiple of 80");
 
-    const std::size_t count = chunk.size / kPortalRecordSize;
+    const std::size_t count = static_cast<std::size_t>(chunk.length / kPortalRecordSize);
     out.portals.reserve(count);
     Cursor c = chunk;
     for (std::size_t i = 0; i < count; ++i)
@@ -364,7 +405,7 @@ bool parse_portals(const Cursor& chunk, Level& out, std::string& error)
 bool parse_sectors(const Cursor& chunk, Level& out, std::string& error)
 {
     Cursor c = chunk;
-    while (c.pos < c.size)
+    while (c.pos < c.length)
     {
         RawChunk sector_chunk;
         if (!next_chunk(c, sector_chunk))
@@ -373,7 +414,7 @@ bool parse_sectors(const Cursor& chunk, Level& out, std::string& error)
         Sector sector;
         Cursor s = sector_chunk.payload;
         bool have_root = false;
-        while (s.pos < s.size)
+        while (s.pos < s.length)
         {
             RawChunk part;
             if (!next_chunk(s, part))
@@ -381,18 +422,18 @@ bool parse_sectors(const Cursor& chunk, Level& out, std::string& error)
 
             if (part.id == fsP_Portals)
             {
-                if (part.payload.size % 2 != 0)
+                if (part.payload.length % 2 != 0)
                     return fail(error, "fsP_Portals: odd size");
                 Cursor p = part.payload;
-                sector.portals.reserve(part.payload.size / 2);
-                while (p.pos < p.size)
+                sector.portals.reserve(static_cast<std::size_t>(part.payload.length / 2));
+                while (p.pos < p.length)
                     sector.portals.push_back(p.u16());
                 if (!p.ok)
                     return fail(error, "fsP_Portals: truncated");
             }
             else if (part.id == fsP_Root)
             {
-                if (part.payload.size != 4)
+                if (part.payload.length != 4)
                     return fail(error, "fsP_Root: not 4 bytes");
                 Cursor r = part.payload;
                 sector.root_visual = r.u32();
@@ -519,18 +560,18 @@ std::uint32_t decl_stream_elements(const std::vector<DeclElement>& decl, std::ui
     return count;
 }
 
-bool parse_level_geometry(const void* data, std::size_t size, Geometry& out)
+bool parse_level_geometry(Reader& reader, Geometry& out)
 {
     out = Geometry{};
-    if (data == nullptr || size < 8)
+    const std::uint64_t size = reader.size();
+    if (size < 8)
     {
         out.error = "level.geom: empty file";
         return false;
     }
 
-    const auto* file_base = static_cast<const std::uint8_t*>(data);
-    Cursor c{ file_base, size, 0, true };
-    while (c.pos < c.size)
+    Cursor c{ &reader, 0, size, 0, true };
+    while (c.pos < c.length)
     {
         RawChunk chunk;
         if (!next_chunk(c, chunk))
@@ -538,7 +579,7 @@ bool parse_level_geometry(const void* data, std::size_t size, Geometry& out)
             fail(out.error, "level.geom: truncated top-level chunk");
             return false;
         }
-        out.chunks.push_back({ chunk.id, chunk.payload.size });
+        out.chunks.push_back({ chunk.id, static_cast<std::size_t>(chunk.payload.length) });
 
         if (chunk.compressed)
         {
@@ -549,11 +590,11 @@ bool parse_level_geometry(const void* data, std::size_t size, Geometry& out)
         switch (chunk.id)
         {
         case fsL_VB:
-            if (!parse_vb(chunk.payload, file_base, out, out.error))
+            if (!parse_vb(chunk.payload, out, out.error))
                 return false;
             break;
         case fsL_IB:
-            if (!parse_ib(chunk.payload, file_base, out, out.error))
+            if (!parse_ib(chunk.payload, out, out.error))
                 return false;
             break;
         case fsL_SWIS:
@@ -583,17 +624,18 @@ bool parse_level_geometry(const void* data, std::size_t size, Geometry& out)
     return true;
 }
 
-bool parse_level(const void* data, std::size_t size, Level& out)
+bool parse_level(Reader& reader, Level& out)
 {
     out = Level{};
-    if (data == nullptr || size < 8)
+    const std::uint64_t size = reader.size();
+    if (size < 8)
     {
         out.error = "level: empty file";
         return false;
     }
 
-    Cursor c{ static_cast<const std::uint8_t*>(data), size, 0, true };
-    while (c.pos < c.size)
+    Cursor c{ &reader, 0, size, 0, true };
+    while (c.pos < c.length)
     {
         RawChunk chunk;
         if (!next_chunk(c, chunk))
@@ -601,7 +643,7 @@ bool parse_level(const void* data, std::size_t size, Level& out)
             fail(out.error, "level: truncated top-level chunk");
             return false;
         }
-        out.chunks.push_back({ chunk.id, chunk.payload.size });
+        out.chunks.push_back({ chunk.id, static_cast<std::size_t>(chunk.payload.length) });
 
         if (chunk.compressed)
         {

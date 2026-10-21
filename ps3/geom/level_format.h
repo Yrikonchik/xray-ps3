@@ -6,7 +6,13 @@
  *
  * Everything on disk is little-endian and the PS3 PPU is big-endian, so every
  * field is swapped while parsing. The parsers never copy vertex or index data:
- * they return offsets into the caller's buffer.
+ * they return offsets into the file.
+ *
+ * The parsers read through the Reader interface instead of a raw buffer, so a
+ * 57 MB level.geom can be walked straight out of the archive through the
+ * engine's paging CStreamReader (1 MiB windows) without materializing it. Only
+ * headers and declarations are actually read; vertex and index payloads are
+ * skipped by offset, and MaxIndex-style scans are done by the caller in bulk.
  *
  * Sources, all in openxray/src (the readers are authoritative, not the docs):
  *   Common/LevelStructure.hpp       fsL_* / fsP_* chunk ids, hdrLEVEL
@@ -32,6 +38,30 @@
 
 namespace ps3geom
 {
+// Random-access byte source. read() must return false when the requested range
+// is not fully available; nothing else may fail silently.
+class Reader
+{
+public:
+    virtual ~Reader() = default;
+    virtual std::uint64_t size() const = 0;
+    virtual bool read(std::uint64_t offset, void* destination, std::size_t count) = 0;
+};
+
+// Reader over a buffer that is already in memory (the host selftests, the
+// level file, an archive entry small enough to materialize).
+class MemoryReader final : public Reader
+{
+public:
+    MemoryReader(const void* data, std::uint64_t size);
+    std::uint64_t size() const override;
+    bool read(std::uint64_t offset, void* destination, std::size_t count) override;
+
+private:
+    const std::uint8_t* m_data = nullptr;
+    std::uint64_t m_size = 0;
+};
+
 // D3DDECLTYPE, in the order the D3D9 enum uses.
 enum class VertexType : std::uint8_t
 {
@@ -102,7 +132,7 @@ struct VertexBuffer
     std::vector<DeclElement> decl; // without the 0xFF terminator
     std::uint32_t stride = 0;      // decl_stream_stride(decl, 0)
     std::uint32_t vertex_count = 0;
-    std::size_t data_offset = 0; // relative to the file buffer
+    std::size_t data_offset = 0; // absolute offset in the file
     std::size_t data_size = 0;   // vertex_count * stride
 };
 
@@ -156,7 +186,12 @@ struct Geometry
 };
 
 // level.geom: fsL_VB (9), fsL_IB (10), fsL_SWIS (11).
-bool parse_level_geometry(const void* data, std::size_t size, Geometry& out);
+bool parse_level_geometry(Reader& reader, Geometry& out);
+inline bool parse_level_geometry(const void* data, std::size_t size, Geometry& out)
+{
+    MemoryReader reader(data, size);
+    return parse_level_geometry(reader, out);
+}
 
 // CPortal::level_portal_data_t, written as one raw struct by xrLC:
 //   u16 sector_front, u16 sector_back, Fvector[6] vertices, u32 count
@@ -211,5 +246,10 @@ struct Level
 
 // level: fsL_SHADERS (2), fsL_VISUALS (3), fsL_PORTALS (4), fsL_SECTORS (8).
 // fsL_HEADER (1), fsL_LIGHT_DYNAMIC (6) and fsL_GLOWS (7) are only logged.
-bool parse_level(const void* data, std::size_t size, Level& out);
+bool parse_level(Reader& reader, Level& out);
+inline bool parse_level(const void* data, std::size_t size, Level& out)
+{
+    MemoryReader reader(data, size);
+    return parse_level(reader, out);
+}
 } // namespace ps3geom

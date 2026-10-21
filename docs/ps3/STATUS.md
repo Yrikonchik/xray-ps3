@@ -971,3 +971,67 @@ Next:
   indices (to be confirmed), the SWI count, and the level bbox. The probe also
   answers the open question from the consolidation log: whether the compressed
   span of `level.geom` fits the 32 MiB `mmap` stub.
+
+## 2026-10-21 - Milestone 5, step 2: the crash explained, level.geom now pages
+
+The step-1 probe ran on hardware and stopped right after
+`user memory (with level.geom open)`. It was not a hang: the process died inside
+`parse_level_geometry()` and nothing was left to write a line.
+
+Cause, from the log itself:
+- `r_open(level.geom): ok, 0 ms` and `used 14 MiB` before and after the open.
+  A compressed 57 MB entry would have allocated 57 MB and taken hundreds of ms,
+  so **level.geom is stored uncompressed** in this copy of the archives and
+  `file_from_archive()` took the `CPackReader` path.
+- That path needs `mmap()` of the whole ~57 MB entry. The PS3 stub refuses
+  anything above 32 MiB (`PS3_MMAN_STUB_MAX_BYTES`) and returned `MAP_FAILED`,
+  but the guard was `VERIFY3(...)`, which is `do {} while (false)` in release
+  (`xrDebug_macros.h:198-200`). The reader was built on address `-1 + offset`,
+  `begin()` returned it, and the first byte the parser read faulted. Hence no
+  "FATAL" text anywhere.
+
+Decision (user): **page big entries, do not materialize them.** The engine
+already ships that reader - `CStreamReader`, used by the engine's own loader
+(`r2_loader.cpp` opens `level.geom` with `FS.rs_open`, not `r_open`), 1 MiB
+windows via `BIG_FILE_READER_WINDOW_SIZE`. A second pager would have duplicated
+tested code. What was missing was a parser that can read *through* it.
+
+Works:
+- `ps3/geom/level_format.{h,cpp}` now parses through a `Reader` interface
+  (`uint64 size()`, `bool read(offset, dst, count)`) instead of a raw buffer,
+  with `MemoryReader` for tests and materialized files. The old pointer
+  signatures remain as inline overloads, so `tools/geom-selftest.cpp` compiles
+  unchanged. Offsets reported are still absolute file offsets; no vertex or
+  index byte is ever read by the parser itself (payloads are skipped by offset).
+  Host selftest: all checks pass. Standalone PPU compile of the module with
+  `-Wall -Wextra`: clean.
+- `ps3/fstest`-style probe (`ps3/geomtest`) now opens `level.geom` with
+  `FS.rs_open` and adapts `CStreamReader` to `ps3geom::Reader` (seek + read),
+  so the 57 MB file is never in RAM; `level` (4 MB) still goes through
+  `r_open`, exactly like the engine. The index scan and the "first vertices"
+  read now go through the same interface (index scan in 64 KiB chunks).
+- Upstream, `XR_PLATFORM_PS3`-gated: `file_from_archive(IReader*&)` checks the
+  `mmap` result explicitly and returns `nullptr` with a log line instead of
+  building a reader over `MAP_FAILED`; `file_from_archive(CStreamReader*&)`
+  reports a compressed entry and returns `nullptr` instead of raising the
+  release-mode `R_ASSERT2` dialog (on a console that dialog is
+  indistinguishable from a hang). Callers already handle a null reader.
+- Why `rs_open` and not a paging `IReader`: `IReader`'s contract is a
+  contiguous buffer (`pointer()`, `begin()`, and `open_chunk()` which builds a
+  view into it), so it cannot page without upstream surgery. `CStreamReader` is
+  the engine's answer to that and is what the renderer's loader uses.
+- Rebuilt: `ps3_geom_test` ELF 1,908,768 B;
+  `ps3_geom_test.gnpdrm.pkg` 648,624 B with `USRDIR/EBOOT.BIN` 633,008 B;
+  `ps3_fs_test` and `ps3_xrcore_link_test` still build clean after the xrCore
+  change.
+
+Not yet run on hardware. Expected log this time:
+`level.geom: 56995500 bytes, streamed in 1 MiB windows, N ms`, then the chunk
+table, ~30 VB/IB pairs, the SWI count, first vertices as metres inside the
+level, and `index/vertex pairing: ok`. Memory should stay at 14 MiB used while
+the geometry is parsed. If `rs_open` returns null the log says so and falls
+back to `r_open`, which now fails cleanly instead of crashing.
+
+Next:
+- Read the hardware log, then move to the presentation step on `ps3-demo`
+  (`docs/ps3/BRANCHES.md`): VB/IB into RSX memory, one MVP, flat shading.

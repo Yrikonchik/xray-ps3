@@ -23,10 +23,13 @@
  */
 #include "Common/Platform.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -37,6 +40,7 @@
 #include "LocatorAPI.h"
 #include "FS.h"
 #include "ps3_memory_info.h"
+#include "stream_reader.h"
 
 #include "level_format.h"
 
@@ -194,18 +198,58 @@ void print_decl(const ps3geom::VertexBuffer& buffer)
     emit("\n");
 }
 
-/* Largest index in one index buffer, to prove the buffer pairs up with a
- * vertex buffer of the same number. Returns 0 when the buffer is empty. */
-unsigned int max_index(const unsigned char* data, std::size_t index_count)
+/* ps3geom::Reader over the engine's paging stream reader. level.geom is 57 MB,
+ * so it is never materialized: each read is a seek plus a memcpy out of a 1 MiB
+ * window of the archive (CStreamReader, BIG_FILE_READER_WINDOW_SIZE). */
+class StreamReaderSource final : public ps3geom::Reader
 {
-    unsigned int largest = 0;
-    for (std::size_t i = 0; i < index_count; ++i)
+public:
+    explicit StreamReaderSource(CStreamReader& stream) : m_stream(stream) {}
+
+    std::uint64_t size() const override { return m_stream.length(); }
+
+    bool read(std::uint64_t offset, void* destination, std::size_t count) override
     {
-        const unsigned int value = read_le_u16(data + i * 2);
-        if (value > largest)
-            largest = value;
+        const std::uint64_t length = m_stream.length();
+        if (offset > length || count > length - offset)
+            return false;
+        if (count == 0)
+            return true;
+        m_stream.seek(static_cast<int>(offset));
+        m_stream.r(destination, count);
+        return true;
     }
-    return largest;
+
+private:
+    CStreamReader& m_stream;
+};
+
+/* Largest index in one index buffer, to prove the buffer pairs up with a
+ * vertex buffer of the same number. Read in chunks, so the file is never
+ * materialized; false means the source could not deliver the data. */
+bool max_index(ps3geom::Reader& source, const ps3geom::IndexBuffer& buffer, unsigned int& largest)
+{
+    const std::size_t chunk_bytes = 64 * 1024;
+    std::vector<unsigned char> chunk(chunk_bytes);
+
+    largest = 0;
+    std::uint64_t done = 0;
+    while (done < buffer.data_size)
+    {
+        const std::size_t want =
+            static_cast<std::size_t>(std::min<std::uint64_t>(chunk_bytes, buffer.data_size - done));
+        if (!source.read(buffer.data_offset + done, chunk.data(), want))
+            return false;
+
+        for (std::size_t i = 0; i + 1 < want; i += 2)
+        {
+            const unsigned int value = read_le_u16(chunk.data() + i);
+            if (value > largest)
+                largest = value;
+        }
+        done += want;
+    }
+    return true;
 }
 
 void report_geometry(const ps3geom::Geometry& geometry)
@@ -248,6 +292,100 @@ void report_geometry(const ps3geom::Geometry& geometry)
     }
 }
 
+/* First few world coordinates of the first buffer that has a position element
+ * in stream 0: if the stride or the declaration is wrong these are garbage
+ * instead of metres inside the level. */
+void report_first_vertices(ps3geom::Reader& source, const ps3geom::Geometry& geometry)
+{
+    for (const ps3geom::VertexBuffer& buffer : geometry.vertex_buffers)
+    {
+        unsigned int position_offset = 0;
+        bool have_position = false;
+        for (const ps3geom::DeclElement& element : buffer.decl)
+        {
+            if (element.stream == 0 && element.usage == ps3geom::VertexUsage::Position)
+            {
+                position_offset = element.offset;
+                have_position = true;
+                break;
+            }
+        }
+        if (!have_position || buffer.vertex_count == 0)
+            continue;
+
+        if (position_offset + 12 > buffer.stride)
+        {
+            emit("[ps3] first vertices: position element does not fit the stride (%u + 12 > %lu)\n", position_offset,
+                static_cast<unsigned long>(buffer.stride));
+            return;
+        }
+
+        const unsigned int shown = buffer.vertex_count < 6 ? buffer.vertex_count : 6;
+        emit("[ps3] first %u vertices:", shown);
+        for (unsigned int i = 0; i < shown; ++i)
+        {
+            unsigned char vertex[12];
+            const std::uint64_t at = buffer.data_offset
+                + static_cast<std::uint64_t>(i) * buffer.stride + position_offset;
+            if (!source.read(at, vertex, sizeof(vertex)))
+            {
+                emit(" <unreadable>");
+                break;
+            }
+            emit(" (%.2f %.2f %.2f)", read_le_float(vertex), read_le_float(vertex + 4), read_le_float(vertex + 8));
+        }
+        emit("\n");
+        return;
+    }
+}
+
+/* Index/vertex pairing: the largest index of IB i must be smaller than the
+ * vertex count of VB i. */
+void report_pairing(ps3geom::Reader& source, const ps3geom::Geometry& geometry)
+{
+    bool pairing_ok = true;
+    for (std::size_t i = 0; i < geometry.index_buffers.size() && i < geometry.vertex_buffers.size(); ++i)
+    {
+        const ps3geom::IndexBuffer& ib = geometry.index_buffers[i];
+        const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[i];
+
+        unsigned int largest = 0;
+        if (!max_index(source, ib, largest))
+        {
+            emit("[ps3] PAIRING FAILURE IB %lu: index data is unreadable\n", static_cast<unsigned long>(i));
+            pairing_ok = false;
+            continue;
+        }
+        if (largest >= vb.vertex_count)
+        {
+            emit("[ps3] PAIRING FAILURE IB %lu: max index %lu, VB has %lu vertices\n", static_cast<unsigned long>(i),
+                static_cast<unsigned long>(largest), static_cast<unsigned long>(vb.vertex_count));
+            pairing_ok = false;
+        }
+    }
+    emit("[ps3] index/vertex pairing: %s\n", pairing_ok ? "ok" : "FAILED");
+}
+
+void parse_and_inspect(ps3geom::Reader& source, unsigned int started)
+{
+    ps3geom::Geometry geometry;
+    const bool ok = ps3geom::parse_level_geometry(source, geometry);
+    const unsigned int parsed = SDL_GetTicks();
+    emit("[ps3] parse level.geom: %s, %lu ms\n", ok ? "ok" : "FAILED", static_cast<unsigned long>(parsed - started));
+    if (!ok)
+    {
+        emit("[ps3] level.geom error: %s\n", geometry.error.c_str());
+        return;
+    }
+
+    for (const std::string& warning : geometry.warnings)
+        emit("[ps3] level.geom warning: %s\n", warning.c_str());
+
+    report_geometry(geometry);
+    report_first_vertices(source, geometry);
+    report_pairing(source, geometry);
+}
+
 } // namespace
 
 int main()
@@ -282,80 +420,52 @@ int main()
         emit("[ps3] level.geom name: %s\n", geom_name.c_str());
 
     const unsigned int geom_start = SDL_GetTicks();
-    emit("[ps3] r_open(level.geom) ...\n");
-    IReader* geom_reader = geom_name.empty() ? nullptr : FS.r_open("$game_levels$", geom_name.c_str());
-    const unsigned int geom_opened = SDL_GetTicks();
-    emit("[ps3] r_open(level.geom): %s, %lu ms\n", geom_reader ? "ok" : "FAILED", static_cast<unsigned long>(geom_opened - geom_start));
-    if (geom_reader != nullptr)
+    emit("[ps3] rs_open(level.geom) ...\n");
+    CStreamReader* geom_stream = geom_name.empty() ? nullptr : FS.rs_open("$game_levels$", geom_name.c_str());
+    IReader* geom_reader = nullptr;
+    if (geom_stream == nullptr)
     {
-        emit("[ps3] level.geom: %lu bytes in RAM\n", static_cast<unsigned long>(geom_reader->length()));
+        /* rs_open streams uncompressed entries only. level.geom is stored
+         * uncompressed in these archives, but fall back to the materializing
+         * r_open so the probe still reports something if it ever is not. */
+        emit("[ps3] rs_open(level.geom) failed, trying r_open ...\n");
+        geom_reader = geom_name.empty() ? nullptr : FS.r_open("$game_levels$", geom_name.c_str());
+    }
+    const unsigned int geom_opened = SDL_GetTicks();
+
+    if (geom_stream != nullptr)
+    {
+        emit("[ps3] level.geom: %lu bytes, streamed in 1 MiB windows, %lu ms\n",
+            static_cast<unsigned long>(geom_stream->length()), static_cast<unsigned long>(geom_opened - geom_start));
         report_memory("with level.geom open");
 
-        ps3geom::Geometry geometry;
-        const bool ok = ps3geom::parse_level_geometry(geom_reader->begin(), geom_reader->length(), geometry);
-        const unsigned int geom_parsed = SDL_GetTicks();
-        emit("[ps3] parse level.geom: %s, %lu ms\n", ok ? "ok" : "FAILED", static_cast<unsigned long>(geom_parsed - geom_opened));
-        if (!ok)
-            emit("[ps3] level.geom error: %s\n", geometry.error.c_str());
+        StreamReaderSource source(*geom_stream);
+        parse_and_inspect(source, geom_opened);
 
-        for (const std::string& warning : geometry.warnings)
-            emit("[ps3] level.geom warning: %s\n", warning.c_str());
-
-        report_geometry(geometry);
-
-        /* First few world coordinates of the first buffer that has a
-         * position element in stream 0: if the stride or the declaration is
-         * wrong these are garbage instead of metres inside the level. */
-        for (const ps3geom::VertexBuffer& buffer : geometry.vertex_buffers)
-        {
-            unsigned int position_offset = 0;
-            bool have_position = false;
-            for (const ps3geom::DeclElement& element : buffer.decl)
-            {
-                if (element.stream == 0 && element.usage == ps3geom::VertexUsage::Position)
-                {
-                    position_offset = element.offset;
-                    have_position = true;
-                    break;
-                }
-            }
-            if (!have_position || buffer.vertex_count == 0)
-                continue;
-
-            const auto* base = static_cast<const unsigned char*>(geom_reader->begin()) + buffer.data_offset + position_offset;
-            const unsigned int shown = buffer.vertex_count < 6 ? buffer.vertex_count : 6;
-            emit("[ps3] first %u vertices:", shown);
-            for (unsigned int i = 0; i < shown; ++i)
-            {
-                const unsigned char* vertex = base + static_cast<std::size_t>(i) * buffer.stride;
-                emit(" (%.2f %.2f %.2f)", read_le_float(vertex), read_le_float(vertex + 4), read_le_float(vertex + 8));
-            }
-            emit("\n");
-            break;
-        }
-
-        /* Index/vertex pairing: the largest index of IB i must be smaller
-         * than the vertex count of VB i. */
-        bool pairing_ok = true;
-        for (std::size_t i = 0; i < geometry.index_buffers.size() && i < geometry.vertex_buffers.size(); ++i)
-        {
-            const ps3geom::IndexBuffer& ib = geometry.index_buffers[i];
-            const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[i];
-            const auto* data = static_cast<const unsigned char*>(geom_reader->begin()) + ib.data_offset;
-            const unsigned int largest = max_index(data, ib.index_count);
-            if (largest >= vb.vertex_count)
-            {
-                emit("[ps3] PAIRING FAILURE IB %lu: max index %lu, VB has %lu vertices\n", static_cast<unsigned long>(i),
-                    static_cast<unsigned long>(largest), static_cast<unsigned long>(vb.vertex_count));
-                pairing_ok = false;
-            }
-        }
-        emit("[ps3] index/vertex pairing: %s\n", pairing_ok ? "ok" : "FAILED");
+        report_memory("with level.geom parsed");
     }
+    else if (geom_reader != nullptr)
+    {
+        emit("[ps3] level.geom: %lu bytes in RAM (materialized), %lu ms\n",
+            static_cast<unsigned long>(geom_reader->length()), static_cast<unsigned long>(geom_opened - geom_start));
+        report_memory("with level.geom open");
+
+        ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
+        parse_and_inspect(source, geom_opened);
+
+        report_memory("with level.geom parsed");
+    }
+    else
+    {
+        emit("[ps3] level.geom: cannot open\n");
+    }
+
     report_memory("before closing level.geom");
 
     if (geom_reader != nullptr)
         FS.r_close(geom_reader);
+    if (geom_stream != nullptr)
+        FS.r_close(geom_stream);
     report_memory("after closing level.geom");
 
     /* --- level ------------------------------------------------------------ */
