@@ -123,6 +123,29 @@ function(ps3_add_xrcore_link_test)
         m
         pthread
     )
+
+    # --- PS3 packaging -----------------------------------------------------
+    # Same sequence PSL1GHT's ppu_rules uses for %.self: sprxlinker on the ELF,
+    # then make_self for the CEX .self and fself for the CFW-friendly
+    # .fake.self. The ELF is already stripped by -s in the release link flags.
+    find_program(PS3_SPRXLINKER NAMES sprxlinker HINTS "${PSL1GHT}/bin")
+    find_program(PS3_MAKE_SELF NAMES make_self HINTS "${PSL1GHT}/bin")
+    find_program(PS3_FSELF NAMES fself HINTS "${PSL1GHT}/bin")
+
+    if (NOT PS3_SPRXLINKER OR NOT PS3_MAKE_SELF OR NOT PS3_FSELF)
+        message(STATUS "PS3 packaging tools not found - skipping .self output")
+        return()
+    endif()
+
+    add_custom_command(TARGET ps3_xrcore_link_test POST_BUILD
+        COMMAND "${PS3_SPRXLINKER}" "$<TARGET_FILE:ps3_xrcore_link_test>"
+        COMMAND "${PS3_MAKE_SELF}" "$<TARGET_FILE:ps3_xrcore_link_test>"
+                "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.self"
+        COMMAND "${PS3_FSELF}" "$<TARGET_FILE:ps3_xrcore_link_test>"
+                "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.fake.self"
+        COMMENT "Packaging PS3 .self (sprxlinker, make_self, fself)"
+        VERBATIM
+    )
 endfunction()
 
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)

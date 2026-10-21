@@ -290,6 +290,30 @@ Next:
   all present in `$PS3DEV/bin`) and boot it on hardware: milestone 2.
 - Then re-enable the externals one at a time as their consumers are ported.
 
+## 2026-10-21 - `.self` packaging for the link test
+
+Works:
+- `ps3_xrcore_link_test` now packages itself after linking, using the same
+  sequence PSL1GHT's `ppu_rules` uses:
+  `sprxlinker` (ELF) -> `make_self` (CEX) -> `fself` (CFW-friendly).
+  Outputs in `openxray/bin/ppc64/Release/`:
+  - `ps3_xrcore_link_test` - 1.8 MB ELF (already stripped by `-s`)
+  - `ps3_xrcore_link_test.self` - 607 KB CEX self
+  - `ps3_xrcore_link_test.fake.self` - 1.8 MB fake self
+  Tool paths come from `find_program(... HINTS ${PSL1GHT}/bin)`, so a machine
+  without the packaging tools still configures (one status line, no packaging).
+- CMake quirk hit on the way: `BYPRODUCTS` may not use
+  `$<TARGET_FILE_DIR:ps3_xrcore_link_test>` for the target the command is
+  attached to ("No target ..." at generate time). The POST_BUILD command works
+  without BYPRODUCTS, so they are simply omitted.
+
+Blocked - no hardware access yet:
+- The target console is a SuperSlim, currently without HEN/CFW, so the `.self`
+  cannot be booted. Milestone 2 is therefore pending, not failed.
+- Interim runtime plan: RPCS3 (it runs PSL1GHT ELFs and logs `printf` output).
+  It needs the official PS3 firmware (PS3UPDAT.PUP from Sony) installed into
+  RPCS3 - nothing of that goes into the repo.
+
 
 
 
