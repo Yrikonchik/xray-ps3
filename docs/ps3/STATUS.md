@@ -478,6 +478,49 @@ Next:
   and the log. If `rsxInit` fails, the log says so and the host buffer size is
   the first suspect (PSL1GHT's sample uses 128 MiB; this uses 4 MiB).
 
+## 2026-10-21 - **Milestone 3 closed**: RSX clear-screen test runs on hardware
+
+Works:
+- `ps3_rsx_clear_test.gnpdrm.pkg` installed and launched on the SuperSlim. The
+  screen went red -> green -> blue -> white and the console returned to the
+  XMB. Log (`/dev_hdd0/tmp/ps3_rstest.log`, copied to the user's
+  `<logs>/` folder):
+
+      [ps3] log file: /dev_hdd0/tmp/ps3_rstest.log
+      [ps3] host buffer: 4 MiB at 0x50100000
+      [ps3] video: resolution id 2 availability 1
+      [ps3] video: 1280x720 16:9, pitch 5120
+      [ps3] rsx: colour 3686400 bytes each, depth 3686400 bytes, pitch 5120
+      [ps3] cleared red (0x00ff0000)
+      [ps3] cleared green (0x0000ff00)
+      [ps3] cleared blue (0x000000ff)
+      [ps3] cleared white (0x00ffffff)
+      [ps3] rsx test finished
+
+- The numbers confirm 1280x720 XRGB: pitch 5120 = 1280*4, colour buffer
+  3,686,400 = 1280*720*4. A 4 MiB host buffer was enough for `rsxInit`, so the
+  PSL1GHT sample's 128 MiB is just generous, not a requirement.
+- Milestone 3 therefore covers, on real hardware: video mode switch, RSX
+  context creation, RSX memory allocation, `rsxSetSurface`, `rsxClearSurface`,
+  vsync flip and a clean `rsxFinish` on exit.
+
+Logs: the user now collects every console log into `<logs>/` outside the
+repository, which is where the log excerpts above come from.
+
+Next:
+- Milestone 4 (filesystem + `.db` archives). The bring-up path is
+  `xrCore::Initialize(name, cmdline, init_fs=true, ...)` ->
+  `CLocatorAPI::_initialize` -> `setup_fs_ltx` -> `setup_fs_path`. The last one
+  is the blocker: on POSIX it calls `realpath()` and, with no `-fs`, falls back
+  to `SDL_GetPrefPath()` plus a symlink farm pointing at
+  `CMAKE_INSTALL_FULL_DATAROOTDIR` - none of which exists on a PS3.
+  `realpath`, `opendir`/`readdir`, `chdir`, `mkdir`, `stat` and `unlink` all do
+  resolve for ppu (checked with ppu-nm and by linking a test program), so the
+  file API itself is available.
+  Proposed split: 4a = bring up `xrCore::Initialize` + locator against a test
+  directory on `/dev_hdd0` (write a minimal `fsgame.ltx`, list, read, write);
+  4b = open a real game `.db` archive from the user's own copy.
+
 
 
 
