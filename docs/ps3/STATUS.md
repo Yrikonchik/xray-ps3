@@ -442,6 +442,42 @@ Next:
 - Milestone 3: a stub renderer - RSX init, clear the screen to a colour, flip -
   as its own small test program packaged the same way.
 
+## 2026-10-21 - Milestone 3, step 1: RSX clear-screen test (built, not yet run)
+
+Works (host side only so far):
+- `ps3/rstest/main.cpp`, target `ps3_rsx_clear_test`, packaged as `.self` and
+  `.pkg` like the link test. The packaging sequence now lives in one place:
+  `ps3_package_executable(target title app_id)` in `ps3/ps3-platform.cmake`,
+  used by both executables.
+- No Cg toolkit needed: the test does video configuration, RSX context setup,
+  surface setup and clears only, so the shader-dependent samples were not a
+  prerequisite.
+- Every call was taken from the PSL1GHT graphics sample flow and checked
+  against the headers first: `videoGetResolutionAvailability`,
+  `videoGetResolution`, `videoConfigure`, `videoGetState`
+  (`sysutil/video.h`); `rsxInit`, `rsxMemalign`, `rsxAddressToOffset`,
+  `rsxSetSurface`, `rsxSetClearColor`, `rsxSetClearDepthStencil`,
+  `rsxClearSurface`, `rsxFlushBuffer`, `rsxFinish`, `rsxSetWriteBackendLabel`,
+  `rsxSetWaitLabel` (`rsx/rsx.h`, `rsx/commands_inc.h`); `gcmSetDisplayBuffer`,
+  `gcmSetFlipMode`, `gcmSetFlip`, `gcmSetWaitFlip`, `gcmGetFlipStatus`,
+  `gcmResetFlipStatus`, `gcmGetLabelAddress` (`rsx/gcm_sys.h`);
+  `SYS_PROCESS_PARAM` (`sys/process.h`).
+- Video: prefers 720p, falls back to 480p then 576p, and logs the availability
+  result of each so a failure says which mode the console refused.
+- Memory (720p): 2 x 3.5 MiB colour + 3.5 MiB depth = 10.5 MiB of RSX memory,
+  plus a 4 MiB host command buffer in main RAM. The ELF's TLS is 0x780, i.e.
+  the LZO `thread_local` arrays are not linked into this program.
+- Build is clean with `-Wall`, no warnings. ELF 333,944 bytes; package
+  108,912 bytes, TITLE "xrCore RSX test", TITLE_ID RSXTEST01, CATEGORY HG,
+  `USRDIR/EBOOT.BIN` 93,296 bytes.
+- Behaviour: clears red, green, blue, white for 2 s each, then exits to the
+  XMB. Log at `/dev_hdd0/tmp/ps3_rstest.log`.
+
+Next:
+- Install `ps3_rsx_clear_test.gnpdrm.pkg` on the console and check the screen
+  and the log. If `rsxInit` fails, the log says so and the host buffer size is
+  the first suspect (PSL1GHT's sample uses 128 MiB; this uses 4 MiB).
+
 
 
 

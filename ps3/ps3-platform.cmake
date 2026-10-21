@@ -90,6 +90,76 @@ add_library(Theora::Theora ALIAS ps3theora)
 message(STATUS "PS3 platform libraries: SDL2::SDL2, LZO::LZO (PS3-STUB); "
                "OpenAL::OpenAL, Ogg::Ogg, Vorbis::Vorbis, Theora::Theora (empty stubs)")
 
+# --- PS3 packaging ---------------------------------------------------------
+# Packages a PS3 executable the way PSL1GHT's ppu_rules does:
+#   sprxlinker -> make_self (CEX .self) + fself (HEN/CFW .fake.self)
+#   make_self_npdrm -> sfo -> pkg -> package_finalize (installable .pkg)
+# The .pkg is the delivery route: a bare .self cannot be started from webMAN's
+# file manager on this HEN console (verified - a PSL1GHT sample fails the same
+# way), while the package installs and runs from the XMB. The .self files are
+# still produced for loaders that want them.
+# `app_id` must be 9 characters; nothing is signed against title/app id.
+function(ps3_package_executable target title app_id)
+    set(_pkg_stage "${CMAKE_BINARY_DIR}/ps3_pkg_${target}")
+    set(_content_id "UP0001-${app_id}_00-0000000000000000")
+
+    find_program(PS3_SPRXLINKER NAMES sprxlinker HINTS "${PSL1GHT}/bin")
+    find_program(PS3_MAKE_SELF NAMES make_self HINTS "${PSL1GHT}/bin")
+    find_program(PS3_FSELF NAMES fself HINTS "${PSL1GHT}/bin")
+
+    if (NOT PS3_SPRXLINKER OR NOT PS3_MAKE_SELF OR NOT PS3_FSELF)
+        message(STATUS "PS3 packaging tools not found - skipping .self for ${target}")
+    else()
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${PS3_SPRXLINKER}" "$<TARGET_FILE:${target}>"
+            COMMAND "${PS3_MAKE_SELF}" "$<TARGET_FILE:${target}>"
+                    "$<TARGET_FILE_DIR:${target}>/${target}.self"
+            COMMAND "${PS3_FSELF}" "$<TARGET_FILE:${target}>"
+                    "$<TARGET_FILE_DIR:${target}>/${target}.fake.self"
+            COMMENT "Packaging ${target} as .self (sprxlinker, make_self, fself)"
+            VERBATIM
+        )
+    endif()
+
+    find_program(PS3_MAKE_SELF_NPDRM NAMES make_self_npdrm HINTS "${PSL1GHT}/bin")
+    find_program(PS3_SFO NAMES sfo HINTS "${PSL1GHT}/bin")
+    find_program(PS3_PKG NAMES pkg HINTS "${PSL1GHT}/bin")
+    find_program(PS3_PACKAGE_FINALIZE NAMES package_finalize HINTS "${PSL1GHT}/bin")
+
+    if (NOT PS3_MAKE_SELF_NPDRM OR NOT PS3_SFO OR NOT PS3_PKG
+            OR NOT PS3_PACKAGE_FINALIZE)
+        message(STATUS "PS3 .pkg tools not found - skipping .pkg for ${target}")
+        return()
+    endif()
+
+    if (NOT EXISTS "${PSL1GHT}/bin/sfo.xml" OR NOT EXISTS "${PSL1GHT}/bin/ICON0.PNG")
+        message(STATUS "PSL1GHT sfo.xml/ICON0.PNG not found - skipping .pkg for ${target}")
+        return()
+    endif()
+
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E remove_directory "${_pkg_stage}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_pkg_stage}/USRDIR"
+        COMMAND "${CMAKE_COMMAND}" -E copy
+                "${PSL1GHT}/bin/ICON0.PNG" "${_pkg_stage}/ICON0.PNG"
+        COMMAND "${PS3_MAKE_SELF_NPDRM}" "$<TARGET_FILE:${target}>"
+                "${_pkg_stage}/USRDIR/EBOOT.BIN" "${_content_id}"
+        COMMAND "${PS3_SFO}" --title "${title}" --appid "${app_id}"
+                -f "${PSL1GHT}/bin/sfo.xml" "${_pkg_stage}/PARAM.SFO"
+        COMMAND "${PS3_PKG}" --contentid "${_content_id}" "${_pkg_stage}/"
+                "$<TARGET_FILE_DIR:${target}>/${target}.pkg"
+        # package_finalize rewrites the package in place; PSL1GHT keeps the
+        # unfinalized file and finalizes a copy, so do the same.
+        COMMAND "${CMAKE_COMMAND}" -E copy
+                "$<TARGET_FILE_DIR:${target}>/${target}.pkg"
+                "$<TARGET_FILE_DIR:${target}>/${target}.gnpdrm.pkg"
+        COMMAND "${PS3_PACKAGE_FINALIZE}"
+                "$<TARGET_FILE_DIR:${target}>/${target}.gnpdrm.pkg"
+        COMMENT "Packaging ${target} as .pkg (make_self_npdrm, sfo, pkg, package_finalize)"
+        VERBATIM
+    )
+endfunction()
+
 # --- xrCore link test ------------------------------------------------------
 # The only executable upstream builds is the game itself (xr_3da), which is far
 # past the current milestone. This adds a tiny program that calls into xrCore so
@@ -124,79 +194,31 @@ function(ps3_add_xrcore_link_test)
         pthread
     )
 
-    # --- PS3 packaging -----------------------------------------------------
-    # Same sequence PSL1GHT's ppu_rules uses for %.self: sprxlinker on the ELF,
-    # then make_self for the CEX .self and fself for the CFW-friendly
-    # .fake.self. The ELF is already stripped by -s in the release link flags.
-    find_program(PS3_SPRXLINKER NAMES sprxlinker HINTS "${PSL1GHT}/bin")
-    find_program(PS3_MAKE_SELF NAMES make_self HINTS "${PSL1GHT}/bin")
-    find_program(PS3_FSELF NAMES fself HINTS "${PSL1GHT}/bin")
+    ps3_package_executable(ps3_xrcore_link_test "xrCore link test" "XRCORE001")
+endfunction()
 
-    if (NOT PS3_SPRXLINKER OR NOT PS3_MAKE_SELF OR NOT PS3_FSELF)
-        message(STATUS "PS3 packaging tools not found - skipping .self output")
-        return()
-    endif()
+# --- RSX clear-screen test (milestone 3) -----------------------------------
+# Standalone on purpose: no xrCore, no shaders, no engine. It brings up a video
+# mode, clears the screen through the RSX four times and exits, so a failure
+# can only be in the video/RSX setup itself.
+function(ps3_add_rsx_clear_test)
+    add_executable(ps3_rsx_clear_test "${PS3_PLATFORM_DIR}/rstest/main.cpp")
 
-    add_custom_command(TARGET ps3_xrcore_link_test POST_BUILD
-        COMMAND "${PS3_SPRXLINKER}" "$<TARGET_FILE:ps3_xrcore_link_test>"
-        COMMAND "${PS3_MAKE_SELF}" "$<TARGET_FILE:ps3_xrcore_link_test>"
-                "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.self"
-        COMMAND "${PS3_FSELF}" "$<TARGET_FILE:ps3_xrcore_link_test>"
-                "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.fake.self"
-        COMMENT "Packaging PS3 .self (sprxlinker, make_self, fself)"
-        VERBATIM
+    # Same libraries the PSL1GHT graphics samples link (minus io/simdmath,
+    # which this program does not use).
+    target_link_libraries(ps3_rsx_clear_test PRIVATE
+        rsx
+        gcm_sys
+        sysutil
+        lv2
+        rt
+        m
     )
 
-    # --- PS3 .pkg ----------------------------------------------------------
-    # A bare .self is awkward to launch on a HEN console; an installable .pkg
-    # goes through the XMB package manager like any homebrew. This is the same
-    # sequence ppu_rules uses for %.pkg:
-    #   make_self_npdrm -> sfo -> pkg -> package_finalize
-    # The NPDRM self is what the package manager expects in USRDIR/EBOOT.BIN.
-    find_program(PS3_MAKE_SELF_NPDRM NAMES make_self_npdrm HINTS "${PSL1GHT}/bin")
-    find_program(PS3_SFO NAMES sfo HINTS "${PSL1GHT}/bin")
-    find_program(PS3_PKG NAMES pkg HINTS "${PSL1GHT}/bin")
-    find_program(PS3_PACKAGE_FINALIZE NAMES package_finalize HINTS "${PSL1GHT}/bin")
+    target_compile_options(ps3_rsx_clear_test PRIVATE -Wall)
 
-    # 9-character title id + content id; nothing is signed against them, they
-    # only have to be well-formed for the package manager to accept the file.
-    set(_app_id "XRCORE001")
-    set(_content_id "UP0001-XRCORE001_00-0000000000000000")
-    set(_pkg_stage "${CMAKE_BINARY_DIR}/ps3_pkg")
-    set(_pkg_out "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.pkg")
-
-    if (NOT PS3_MAKE_SELF_NPDRM OR NOT PS3_SFO OR NOT PS3_PKG
-            OR NOT PS3_PACKAGE_FINALIZE)
-        message(STATUS "PS3 .pkg tools not found - skipping .pkg output")
-        return()
-    endif()
-
-    if (NOT EXISTS "${PSL1GHT}/bin/sfo.xml" OR NOT EXISTS "${PSL1GHT}/bin/ICON0.PNG")
-        message(STATUS "PSL1GHT sfo.xml/ICON0.PNG not found - skipping .pkg output")
-        return()
-    endif()
-
-    add_custom_command(TARGET ps3_xrcore_link_test POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E remove_directory "${_pkg_stage}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_pkg_stage}/USRDIR"
-        COMMAND "${CMAKE_COMMAND}" -E copy
-                "${PSL1GHT}/bin/ICON0.PNG" "${_pkg_stage}/ICON0.PNG"
-        COMMAND "${PS3_MAKE_SELF_NPDRM}" "$<TARGET_FILE:ps3_xrcore_link_test>"
-                "${_pkg_stage}/USRDIR/EBOOT.BIN" "${_content_id}"
-        COMMAND "${PS3_SFO}" --title "xrCore link test" --appid "${_app_id}"
-                -f "${PSL1GHT}/bin/sfo.xml" "${_pkg_stage}/PARAM.SFO"
-        COMMAND "${PS3_PKG}" --contentid "${_content_id}" "${_pkg_stage}/" "${_pkg_out}"
-        # package_finalize rewrites the package in place; PSL1GHT keeps the
-        # unfinalized file and finalizes a copy, so do the same.
-        COMMAND "${CMAKE_COMMAND}" -E copy "${_pkg_out}"
-                "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.gnpdrm.pkg"
-        COMMAND "${PS3_PACKAGE_FINALIZE}"
-                "$<TARGET_FILE_DIR:ps3_xrcore_link_test>/ps3_xrcore_link_test.gnpdrm.pkg"
-        COMMENT "Packaging PS3 .pkg (make_self_npdrm, sfo, pkg, package_finalize)"
-        VERBATIM
-    )
+    ps3_package_executable(ps3_rsx_clear_test "xrCore RSX test" "RSXTEST01")
 endfunction()
 
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
-
-
+cmake_language(DEFER CALL ps3_add_rsx_clear_test)
