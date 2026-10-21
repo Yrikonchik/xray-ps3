@@ -1,0 +1,636 @@
+#include "level_format.h"
+
+#include <cstring>
+
+namespace ps3geom
+{
+namespace
+{
+// IWriter::w_chunk() sets this on the chunk id when the payload is compressed.
+constexpr std::uint32_t kCompressMark = 0x80000000u;
+
+// Chunk ids (Common/LevelStructure.hpp).
+constexpr std::uint32_t fsL_SHADERS = 2;
+constexpr std::uint32_t fsL_VISUALS = 3;
+constexpr std::uint32_t fsL_PORTALS = 4;
+constexpr std::uint32_t fsL_SECTORS = 8;
+constexpr std::uint32_t fsL_VB = 9;
+constexpr std::uint32_t fsL_IB = 10;
+constexpr std::uint32_t fsL_SWIS = 11;
+constexpr std::uint32_t fsP_Portals = 1;
+constexpr std::uint32_t fsP_Root = 2;
+constexpr std::uint32_t OGF_HEADER = 1;
+
+// sizeof(ogf_header): u8 + u8 + u16 + ogf_bbox + ogf_bsphere.
+constexpr std::size_t kOgfHeaderSize = 44;
+// (MAXD3DDECLLENGTH + 1) elements are peeked to find the 0xFF terminator, the
+// same buffer size LoadBuffers() uses.
+constexpr std::size_t kMaxDeclElements = 65;
+
+// Bounds-checked little-endian cursor. pos <= size is an invariant.
+struct Cursor
+{
+    const std::uint8_t* data = nullptr;
+    std::size_t size = 0;
+    std::size_t pos = 0;
+    bool ok = true;
+
+    bool need(std::size_t n)
+    {
+        if (!ok)
+            return false;
+        if (n > size - pos)
+        {
+            ok = false;
+            return false;
+        }
+        return true;
+    }
+
+    std::uint16_t u16()
+    {
+        if (!need(2))
+            return 0;
+        const std::uint16_t value = static_cast<std::uint16_t>(data[pos] | (data[pos + 1] << 8));
+        pos += 2;
+        return value;
+    }
+
+    std::uint8_t u8()
+    {
+        if (!need(1))
+            return 0;
+        return data[pos++];
+    }
+
+    std::uint32_t u32()
+    {
+        if (!need(4))
+            return 0;
+        const std::uint32_t value = static_cast<std::uint32_t>(data[pos]) | (static_cast<std::uint32_t>(data[pos + 1]) << 8)
+            | (static_cast<std::uint32_t>(data[pos + 2]) << 16) | (static_cast<std::uint32_t>(data[pos + 3]) << 24);
+        pos += 4;
+        return value;
+    }
+
+    float f32()
+    {
+        const std::uint32_t bits = u32();
+        float value = 0.0f;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    void skip(std::size_t n)
+    {
+        if (need(n))
+            pos += n;
+    }
+};
+
+struct RawChunk
+{
+    std::uint32_t id = 0;
+    bool compressed = false;
+    Cursor payload;
+};
+
+// Walks the chunk stream at c.pos. Returns false when the stream is truncated
+// (the cursor is then left in the failed state and `error` says why).
+bool next_chunk(Cursor& c, RawChunk& chunk)
+{
+    if (!c.need(8))
+        return false;
+
+    const std::uint32_t raw_id = c.u32();
+    const std::uint32_t chunk_size = c.u32();
+
+    if (!c.need(chunk_size))
+        return false;
+
+    chunk.id = raw_id & ~kCompressMark;
+    chunk.compressed = (raw_id & kCompressMark) != 0;
+    chunk.payload = Cursor{ c.data + c.pos, chunk_size, 0, true };
+    c.pos += chunk_size;
+    return true;
+}
+
+std::uint32_t read_decl_element_peek(const Cursor& c, std::size_t index)
+{
+    // Only the stream field is needed to find the terminator.
+    const std::size_t at = c.pos + index * 8;
+    return static_cast<std::uint32_t>(c.data[at] | (c.data[at + 1] << 8));
+}
+
+bool fail(std::string& error, const char* message)
+{
+    if (error.empty())
+        error = message;
+    return false;
+}
+
+bool parse_vb(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out, std::string& error)
+{
+    Cursor c = chunk;
+    const std::uint32_t count = c.u32();
+    if (!c.ok)
+        return fail(error, "fsL_VB: truncated buffer count");
+
+    out.vertex_buffers.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        // Peek up to (MAXD3DDECLLENGTH + 1) elements for the 0xFF terminator.
+        if (!c.need(8))
+            return fail(error, "fsL_VB: truncated vertex declaration");
+
+        std::size_t elements = 0; // includes the terminator
+        while (true)
+        {
+            if (!c.need((elements + 1) * 8))
+                return fail(error, "fsL_VB: vertex declaration runs past the chunk");
+            if (read_decl_element_peek(c, elements) == 0xFF)
+            {
+                ++elements;
+                break;
+            }
+            ++elements;
+            if (elements > kMaxDeclElements)
+                return fail(error, "fsL_VB: vertex declaration has no 0xFF terminator");
+        }
+
+        VertexBuffer buffer;
+        buffer.decl.reserve(elements - 1);
+        for (std::size_t e = 0; e + 1 < elements; ++e)
+        {
+            DeclElement element;
+            element.stream = c.u16();
+            element.offset = c.u16();
+            const std::uint8_t type = static_cast<std::uint8_t>(c.u8());
+            element.type = type < static_cast<std::uint8_t>(VertexType::Count) ? static_cast<VertexType>(type) : VertexType::Float1;
+            element.method = static_cast<std::uint8_t>(c.u8());
+            const std::uint8_t usage = static_cast<std::uint8_t>(c.u8());
+            element.usage = usage < static_cast<std::uint8_t>(VertexUsage::Count) ? static_cast<VertexUsage>(usage) : VertexUsage::Position;
+            element.usage_index = static_cast<std::uint8_t>(c.u8());
+            buffer.decl.push_back(element);
+        }
+        // Consume the terminator itself.
+        c.skip(8);
+
+        buffer.vertex_count = c.u32();
+        buffer.stride = decl_stream_stride(buffer.decl, 0);
+        buffer.data_offset = static_cast<std::size_t>((c.data + c.pos) - file_base);
+        buffer.data_size = static_cast<std::size_t>(buffer.vertex_count) * buffer.stride;
+
+        if (buffer.vertex_count != 0 && buffer.stride == 0)
+            return fail(error, "fsL_VB: buffer has vertices but no stream-0 elements");
+
+        if (!c.need(buffer.data_size))
+            return fail(error, "fsL_VB: vertex data runs past the chunk");
+        c.pos += buffer.data_size;
+
+        out.vertex_bytes += buffer.data_size;
+        out.total_vertices += buffer.vertex_count;
+        out.vertex_buffers.push_back(std::move(buffer));
+    }
+
+    if (!c.ok)
+        return fail(error, "fsL_VB: truncated");
+    if (c.pos != c.size)
+        out.warnings.push_back("fsL_VB: trailing bytes after the last buffer");
+    return true;
+}
+
+bool parse_ib(const Cursor& chunk, const std::uint8_t* file_base, Geometry& out, std::string& error)
+{
+    Cursor c = chunk;
+    const std::uint32_t count = c.u32();
+    if (!c.ok)
+        return fail(error, "fsL_IB: truncated buffer count");
+
+    out.index_buffers.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        IndexBuffer buffer;
+        buffer.index_count = c.u32();
+        buffer.data_offset = static_cast<std::size_t>((c.data + c.pos) - file_base);
+        buffer.data_size = static_cast<std::size_t>(buffer.index_count) * 2;
+
+        if (!c.need(buffer.data_size))
+            return fail(error, "fsL_IB: index data runs past the chunk");
+        c.pos += buffer.data_size;
+
+        out.index_bytes += buffer.data_size;
+        out.total_indices += buffer.index_count;
+        out.index_buffers.push_back(buffer);
+    }
+
+    if (!c.ok)
+        return fail(error, "fsL_IB: truncated");
+    return true;
+}
+
+bool parse_swis(const Cursor& chunk, Geometry& out, std::string& error)
+{
+    Cursor c = chunk;
+    const std::uint32_t item_count = c.u32();
+    if (!c.ok)
+        return fail(error, "fsL_SWIS: truncated item count");
+
+    out.swis.reserve(item_count);
+    for (std::uint32_t i = 0; i < item_count; ++i)
+    {
+        SwiItem item;
+        for (std::uint32_t& reserved : item.reserved)
+            reserved = c.u32();
+        const std::uint32_t window_count = c.u32();
+        if (!c.ok)
+            return fail(error, "fsL_SWIS: truncated item");
+
+        item.first_window = static_cast<std::uint32_t>(out.swi_windows.size());
+        item.window_count = window_count;
+        out.swi_windows.reserve(out.swi_windows.size() + window_count);
+        for (std::uint32_t w = 0; w < window_count; ++w)
+        {
+            SwiWindow window;
+            window.offset = c.u32();
+            window.num_tris = c.u16();
+            window.num_verts = c.u16();
+            if (!c.ok)
+                return fail(error, "fsL_SWIS: truncated window");
+            out.swi_windows.push_back(window);
+        }
+        out.swis.push_back(item);
+    }
+
+    if (!c.ok)
+        return fail(error, "fsL_SWIS: truncated");
+    return true;
+}
+
+bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
+{
+    Cursor c = chunk;
+    while (c.pos < c.size)
+    {
+        RawChunk visual;
+        if (!next_chunk(c, visual))
+            return fail(error, "fsL_VISUALS: truncated visual");
+
+        // Each visual is an OGF chunk stream; OGF_HEADER is the only chunk the
+        // probe needs. LoadVisuals() uses r_chunk_safe(OGF_HEADER, ..., 44).
+        Cursor v = visual.payload;
+        bool found_header = false;
+        while (v.pos < v.size)
+        {
+            RawChunk part;
+            if (!next_chunk(v, part))
+                return fail(error, "fsL_VISUALS: truncated chunk inside a visual");
+
+            if (part.id != OGF_HEADER)
+                continue;
+            if (part.payload.size != kOgfHeaderSize)
+                return fail(error, "fsL_VISUALS: OGF_HEADER is not 44 bytes");
+
+            Cursor h = part.payload;
+            Visual info;
+            info.format_version = h.u8();
+            info.type = h.u8();
+            info.shader_id = h.u16();
+            for (float& value : info.bb_min)
+                value = h.f32();
+            for (float& value : info.bb_max)
+                value = h.f32();
+            for (float& value : info.bs_center)
+                value = h.f32();
+            info.bs_radius = h.f32();
+            if (!h.ok)
+                return fail(error, "fsL_VISUALS: truncated OGF_HEADER");
+
+            if (!out.has_bbox)
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    out.bb_min[axis] = info.bb_min[axis];
+                    out.bb_max[axis] = info.bb_max[axis];
+                }
+                out.has_bbox = true;
+            }
+            else
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    if (info.bb_min[axis] < out.bb_min[axis])
+                        out.bb_min[axis] = info.bb_min[axis];
+                    if (info.bb_max[axis] > out.bb_max[axis])
+                        out.bb_max[axis] = info.bb_max[axis];
+                }
+            }
+            out.visuals.push_back(info);
+            found_header = true;
+            break;
+        }
+        if (!found_header)
+            out.warnings.push_back("fsL_VISUALS: visual without OGF_HEADER");
+    }
+    return c.ok;
+}
+
+bool parse_portals(const Cursor& chunk, Level& out, std::string& error)
+{
+    if (chunk.size % kPortalRecordSize != 0)
+        return fail(error, "fsL_PORTALS: size is not a multiple of 80");
+
+    const std::size_t count = chunk.size / kPortalRecordSize;
+    out.portals.reserve(count);
+    Cursor c = chunk;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Portal portal;
+        portal.sector_front = c.u16();
+        portal.sector_back = c.u16();
+        for (auto& vertex : portal.vertices)
+            for (float& value : vertex)
+                value = c.f32();
+        portal.vertex_count = c.u32();
+        if (!c.ok)
+            return fail(error, "fsL_PORTALS: truncated portal");
+        if (portal.vertex_count > 6)
+            return fail(error, "fsL_PORTALS: portal has more than 6 vertices");
+        out.portals.push_back(portal);
+    }
+    return true;
+}
+
+bool parse_sectors(const Cursor& chunk, Level& out, std::string& error)
+{
+    Cursor c = chunk;
+    while (c.pos < c.size)
+    {
+        RawChunk sector_chunk;
+        if (!next_chunk(c, sector_chunk))
+            return fail(error, "fsL_SECTORS: truncated sector");
+
+        Sector sector;
+        Cursor s = sector_chunk.payload;
+        bool have_root = false;
+        while (s.pos < s.size)
+        {
+            RawChunk part;
+            if (!next_chunk(s, part))
+                return fail(error, "fsL_SECTORS: truncated chunk inside a sector");
+
+            if (part.id == fsP_Portals)
+            {
+                if (part.payload.size % 2 != 0)
+                    return fail(error, "fsP_Portals: odd size");
+                Cursor p = part.payload;
+                sector.portals.reserve(part.payload.size / 2);
+                while (p.pos < p.size)
+                    sector.portals.push_back(p.u16());
+                if (!p.ok)
+                    return fail(error, "fsP_Portals: truncated");
+            }
+            else if (part.id == fsP_Root)
+            {
+                if (part.payload.size != 4)
+                    return fail(error, "fsP_Root: not 4 bytes");
+                Cursor r = part.payload;
+                sector.root_visual = r.u32();
+                have_root = r.ok;
+            }
+        }
+        if (!have_root)
+            return fail(error, "fsL_SECTORS: sector without fsP_Root");
+        out.sectors.push_back(std::move(sector));
+    }
+    return c.ok;
+}
+
+bool parse_shaders(const Cursor& chunk, Level& out, std::string& error)
+{
+    Cursor c = chunk;
+    out.shader_count = c.u32();
+    if (!c.ok)
+        return fail(error, "fsL_SHADERS: truncated");
+    // The names are not needed; just check that the count is plausible.
+    if (out.shader_count > 65536)
+        return fail(error, "fsL_SHADERS: implausible shader count");
+    return true;
+}
+} // namespace
+
+std::uint8_t vertex_type_size(VertexType type)
+{
+    switch (type)
+    {
+    case VertexType::Float1: return 4;
+    case VertexType::Float2: return 8;
+    case VertexType::Float3: return 12;
+    case VertexType::Float4: return 16;
+    case VertexType::D3DColor: return 4;
+    case VertexType::UByte4: return 4;
+    case VertexType::Short2: return 4;
+    case VertexType::Short4: return 8;
+    case VertexType::UByte4N: return 4;
+    case VertexType::Short2N: return 4;
+    case VertexType::Short4N: return 8;
+    case VertexType::UShort2N: return 4;
+    case VertexType::UShort4N: return 8;
+    case VertexType::UDec3: return 4;
+    case VertexType::Dec3N: return 4;
+    case VertexType::Float16_2: return 4;
+    case VertexType::Float16_4: return 8;
+    case VertexType::Count: break;
+    }
+    return 0;
+}
+
+const char* vertex_type_name(VertexType type)
+{
+    switch (type)
+    {
+    case VertexType::Float1: return "float1";
+    case VertexType::Float2: return "float2";
+    case VertexType::Float3: return "float3";
+    case VertexType::Float4: return "float4";
+    case VertexType::D3DColor: return "d3dcolor";
+    case VertexType::UByte4: return "ubyte4";
+    case VertexType::Short2: return "short2";
+    case VertexType::Short4: return "short4";
+    case VertexType::UByte4N: return "ubyte4n";
+    case VertexType::Short2N: return "short2n";
+    case VertexType::Short4N: return "short4n";
+    case VertexType::UShort2N: return "ushort2n";
+    case VertexType::UShort4N: return "ushort4n";
+    case VertexType::UDec3: return "udec3";
+    case VertexType::Dec3N: return "dec3n";
+    case VertexType::Float16_2: return "float16_2";
+    case VertexType::Float16_4: return "float16_4";
+    case VertexType::Count: break;
+    }
+    return "?";
+}
+
+const char* vertex_usage_name(VertexUsage usage)
+{
+    switch (usage)
+    {
+    case VertexUsage::Position: return "position";
+    case VertexUsage::BlendWeight: return "blendweight";
+    case VertexUsage::BlendIndices: return "blendindices";
+    case VertexUsage::Normal: return "normal";
+    case VertexUsage::PSize: return "psize";
+    case VertexUsage::TexCoord: return "texcoord";
+    case VertexUsage::Tangent: return "tangent";
+    case VertexUsage::Binormal: return "binormal";
+    case VertexUsage::TessFactor: return "tessfactor";
+    case VertexUsage::PositionT: return "positiont";
+    case VertexUsage::Color: return "color";
+    case VertexUsage::Fog: return "fog";
+    case VertexUsage::Depth: return "depth";
+    case VertexUsage::Sample: return "sample";
+    case VertexUsage::Count: break;
+    }
+    return "?";
+}
+
+std::uint32_t decl_stream_stride(const std::vector<DeclElement>& decl, std::uint16_t stream)
+{
+    std::uint32_t stride = 0;
+    for (const DeclElement& element : decl)
+    {
+        if (element.stream != stream)
+            continue;
+        const std::uint32_t end = static_cast<std::uint32_t>(element.offset) + vertex_type_size(element.type);
+        if (end > stride)
+            stride = end;
+    }
+    return stride;
+}
+
+std::uint32_t decl_stream_elements(const std::vector<DeclElement>& decl, std::uint16_t stream)
+{
+    std::uint32_t count = 0;
+    for (const DeclElement& element : decl)
+    {
+        if (element.stream == stream)
+            ++count;
+    }
+    return count;
+}
+
+bool parse_level_geometry(const void* data, std::size_t size, Geometry& out)
+{
+    out = Geometry{};
+    if (data == nullptr || size < 8)
+    {
+        out.error = "level.geom: empty file";
+        return false;
+    }
+
+    const auto* file_base = static_cast<const std::uint8_t*>(data);
+    Cursor c{ file_base, size, 0, true };
+    while (c.pos < c.size)
+    {
+        RawChunk chunk;
+        if (!next_chunk(c, chunk))
+        {
+            fail(out.error, "level.geom: truncated top-level chunk");
+            return false;
+        }
+        out.chunks.push_back({ chunk.id, chunk.payload.size });
+
+        if (chunk.compressed)
+        {
+            fail(out.error, "level.geom: compressed chunk, not supported");
+            return false;
+        }
+
+        switch (chunk.id)
+        {
+        case fsL_VB:
+            if (!parse_vb(chunk.payload, file_base, out, out.error))
+                return false;
+            break;
+        case fsL_IB:
+            if (!parse_ib(chunk.payload, file_base, out, out.error))
+                return false;
+            break;
+        case fsL_SWIS:
+            if (!parse_swis(chunk.payload, out, out.error))
+                return false;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (out.vertex_buffers.empty())
+    {
+        fail(out.error, "level.geom: no fsL_VB chunk");
+        return false;
+    }
+    if (out.index_buffers.empty())
+    {
+        fail(out.error, "level.geom: no fsL_IB chunk");
+        return false;
+    }
+    if (out.vertex_buffers.size() != out.index_buffers.size())
+    {
+        fail(out.error, "level.geom: vertex and index buffer counts differ");
+        return false;
+    }
+    return true;
+}
+
+bool parse_level(const void* data, std::size_t size, Level& out)
+{
+    out = Level{};
+    if (data == nullptr || size < 8)
+    {
+        out.error = "level: empty file";
+        return false;
+    }
+
+    Cursor c{ static_cast<const std::uint8_t*>(data), size, 0, true };
+    while (c.pos < c.size)
+    {
+        RawChunk chunk;
+        if (!next_chunk(c, chunk))
+        {
+            fail(out.error, "level: truncated top-level chunk");
+            return false;
+        }
+        out.chunks.push_back({ chunk.id, chunk.payload.size });
+
+        if (chunk.compressed)
+        {
+            fail(out.error, "level: compressed chunk, not supported");
+            return false;
+        }
+
+        switch (chunk.id)
+        {
+        case fsL_SHADERS:
+            if (!parse_shaders(chunk.payload, out, out.error))
+                return false;
+            break;
+        case fsL_VISUALS:
+            if (!parse_visuals(chunk.payload, out, out.error))
+                return false;
+            break;
+        case fsL_PORTALS:
+            if (!parse_portals(chunk.payload, out, out.error))
+                return false;
+            break;
+        case fsL_SECTORS:
+            if (!parse_sectors(chunk.payload, out, out.error))
+                return false;
+            break;
+        default:
+            break;
+        }
+    }
+    return true;
+}
+} // namespace ps3geom

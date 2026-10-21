@@ -1,0 +1,447 @@
+/*
+ * Milestone 5, step 1: level format probe.
+ *
+ * Reads l01_escape's `level` and `level.geom` through the engine's locator
+ * (so the archive container, LZO decompression and the PS3 mmap stub are all
+ * exercised) and parses them with ps3/geom/level_format.cpp. Nothing is
+ * rendered: the point is to prove the format understanding on real data and to
+ * measure what the files cost in RAM.
+ *
+ * Reported:
+ *   - the top-level chunk table of both files,
+ *   - every vertex buffer: vertex count, stride, declaration, byte size,
+ *   - every index buffer, and max index vs the paired vertex count,
+ *   - SWI items/windows, sectors, portals, visuals, the union bounding box,
+ *   - the first few vertices of the first buffer as plain world coordinates,
+ *   - user memory before/after each file, and the time each open+parse took.
+ *
+ * Test data lives in /dev_hdd0/tmp/xrtest (the same tree ps3_fstest builds):
+ * the 15 gamedata.db* archives of a legitimately owned copy of the game.
+ * Output goes to /dev_hdd0/tmp/ps3_geomtest.log.
+ *
+ * Build target: ps3_geom_test (added by ps3/ps3-platform.cmake).
+ */
+#include "Common/Platform.hpp"
+
+#include <cerrno>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <SDL.h>
+
+#include "xrCore.h"
+#include "LocatorAPI.h"
+#include "FS.h"
+#include "ps3_memory_info.h"
+
+#include "level_format.h"
+
+namespace
+{
+const char* const kLogCandidates[] =
+{
+    "/dev_hdd0/tmp/ps3_geomtest.log",
+    "/dev_usb000/ps3_geomtest.log",
+    "/dev_usb001/ps3_geomtest.log",
+    "ps3_geomtest.log",
+};
+
+const char* const kRoot = "/dev_hdd0/tmp/xrtest";
+const char* const kFsLtx = "/dev_hdd0/tmp/xrtest/fsgame.ltx";
+const char* const kCmdLine = "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx";
+const char* const kLevelDirName = "l01_escape";
+
+/* Minimal fsgame.ltx, only written when ps3_fstest has not created the full
+ * one already: the aliases this probe needs are $arch_dir$ (the archives),
+ * $game_data$ and $game_levels$. */
+const char* const kMinimalFsGameLtx =
+    "$app_data_root$         = true|  false| $fs_root$|            _appdata_\\\n"
+    "$arch_dir$              = false| false| $fs_root$\n"
+    "$game_data$             = false| true|  $fs_root$|            gamedata\\\n"
+    "$game_levels$           = true|  false| $game_data$|          levels\\\n";
+
+std::FILE* g_log = nullptr;
+
+void emit(const char* format, ...)
+{
+    char buffer[1024];
+
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+
+    std::printf("%s", buffer);
+    std::fflush(stdout);
+
+    if (g_log != nullptr)
+    {
+        std::fputs(buffer, g_log);
+        std::fflush(g_log);
+    }
+}
+
+void open_log()
+{
+    for (const char* path : kLogCandidates)
+    {
+        g_log = std::fopen(path, "w");
+        if (g_log != nullptr)
+        {
+            emit("[ps3] log file: %s\n", path);
+            return;
+        }
+    }
+}
+
+bool ensure_dir(const char* path)
+{
+    if (mkdir(path, 0777) == 0)
+        return true;
+    return errno == EEXIST;
+}
+
+bool file_exists(const char* path)
+{
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+
+bool write_text_file(const char* path, const char* text)
+{
+    std::FILE* file = std::fopen(path, "wb");
+    if (file == nullptr)
+        return false;
+
+    const size_t length = std::strlen(text);
+    const bool ok = std::fwrite(text, 1, length, file) == length;
+    std::fclose(file);
+    return ok;
+}
+
+/* Finds the l01_escape file whose name ends with `tail` ("level" or
+ * "level.geom") and returns it exactly as the locator registered it, so the
+ * probe does not have to guess the platform's path separator. */
+bool find_level_file(const char* tail, std::string& out)
+{
+    FS_FileSet files;
+    FS.file_list(files, "$game_levels$", FS_ListFiles, "*");
+
+    const size_t tail_length = std::strlen(tail);
+    for (const FS_File& file : files)
+    {
+        const char* const name = file.name.c_str();
+        if (std::strstr(name, kLevelDirName) == nullptr)
+            continue;
+
+        const size_t length = std::strlen(name);
+        if (length < tail_length)
+            continue;
+        if (0 == xr_stricmp(name + length - tail_length, tail))
+        {
+            out = name;
+            return true;
+        }
+    }
+    return false;
+}
+
+void report_memory(const char* when)
+{
+    size_t total = 0;
+    size_t available = 0;
+    if (ps3GetUserMemorySize(&total, &available) != 0)
+    {
+        emit("[ps3] user memory (%s): query failed\n", when);
+        return;
+    }
+
+    const unsigned long mib = 1024ul * 1024ul;
+    emit("[ps3] user memory (%s): total %lu MiB, available %lu MiB, used %lu MiB\n",
+        when, static_cast<unsigned long>(total / mib), static_cast<unsigned long>(available / mib),
+        static_cast<unsigned long>((total - available) / mib));
+}
+
+/* level files are little-endian; the PPU is not. */
+float read_le_float(const void* at)
+{
+    const auto* bytes = static_cast<const unsigned char*>(at);
+    const unsigned int bits = static_cast<unsigned int>(bytes[0]) | (static_cast<unsigned int>(bytes[1]) << 8)
+        | (static_cast<unsigned int>(bytes[2]) << 16) | (static_cast<unsigned int>(bytes[3]) << 24);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+unsigned int read_le_u16(const void* at)
+{
+    const auto* bytes = static_cast<const unsigned char*>(at);
+    return static_cast<unsigned int>(bytes[0]) | (static_cast<unsigned int>(bytes[1]) << 8);
+}
+
+void print_decl(const ps3geom::VertexBuffer& buffer)
+{
+    emit("      decl:");
+    for (const ps3geom::DeclElement& element : buffer.decl)
+    {
+        emit(" %s%d:%s@%u", ps3geom::vertex_usage_name(element.usage), element.usage_index,
+            ps3geom::vertex_type_name(element.type), static_cast<unsigned int>(element.offset));
+    }
+    emit("\n");
+}
+
+/* Largest index in one index buffer, to prove the buffer pairs up with a
+ * vertex buffer of the same number. Returns 0 when the buffer is empty. */
+unsigned int max_index(const unsigned char* data, std::size_t index_count)
+{
+    unsigned int largest = 0;
+    for (std::size_t i = 0; i < index_count; ++i)
+    {
+        const unsigned int value = read_le_u16(data + i * 2);
+        if (value > largest)
+            largest = value;
+    }
+    return largest;
+}
+
+void report_geometry(const ps3geom::Geometry& geometry)
+{
+    emit("[ps3] geom: %lu chunks:", static_cast<unsigned long>(geometry.chunks.size()));
+    for (const ps3geom::Geometry::Chunk& chunk : geometry.chunks)
+        emit(" %lu(%lu)", static_cast<unsigned long>(chunk.id), static_cast<unsigned long>(chunk.size));
+    emit("\n");
+
+    emit("[ps3] geom: %lu vertex buffers, %lu vertices, %lu bytes\n",
+        static_cast<unsigned long>(geometry.vertex_buffers.size()),
+        static_cast<unsigned long>(geometry.total_vertices),
+        static_cast<unsigned long>(geometry.vertex_bytes));
+    emit("[ps3] geom: %lu index buffers, %lu indices (%lu triangles), %lu bytes\n",
+        static_cast<unsigned long>(geometry.index_buffers.size()),
+        static_cast<unsigned long>(geometry.total_indices),
+        static_cast<unsigned long>(geometry.total_indices / 3),
+        static_cast<unsigned long>(geometry.index_bytes));
+
+    unsigned long swi_windows = 0;
+    for (const ps3geom::SwiItem& item : geometry.swis)
+        swi_windows += item.window_count;
+    emit("[ps3] geom: %lu SWI items, %lu windows\n", static_cast<unsigned long>(geometry.swis.size()), swi_windows);
+
+    for (std::size_t i = 0; i < geometry.vertex_buffers.size(); ++i)
+    {
+        const ps3geom::VertexBuffer& buffer = geometry.vertex_buffers[i];
+        emit("[ps3] geom VB %lu: %lu verts, stride %lu, %lu bytes, at %lu\n", static_cast<unsigned long>(i),
+            static_cast<unsigned long>(buffer.vertex_count), static_cast<unsigned long>(buffer.stride),
+            static_cast<unsigned long>(buffer.data_size), static_cast<unsigned long>(buffer.data_offset));
+        print_decl(buffer);
+    }
+
+    for (std::size_t i = 0; i < geometry.index_buffers.size(); ++i)
+    {
+        const ps3geom::IndexBuffer& buffer = geometry.index_buffers[i];
+        emit("[ps3] geom IB %lu: %lu indices, %lu bytes, at %lu\n", static_cast<unsigned long>(i),
+            static_cast<unsigned long>(buffer.index_count), static_cast<unsigned long>(buffer.data_size),
+            static_cast<unsigned long>(buffer.data_offset));
+    }
+}
+
+} // namespace
+
+int main()
+{
+    open_log();
+    emit("[ps3] geom test starting\n");
+
+    ensure_dir(kRoot);
+    if (!file_exists(kFsLtx))
+    {
+        const bool written = write_text_file(kFsLtx, kMinimalFsGameLtx);
+        emit("[ps3] wrote %s: %s\n", kFsLtx, written ? "ok" : "FAILED");
+    }
+    else
+    {
+        emit("[ps3] using existing %s\n", kFsLtx);
+    }
+
+    report_memory("before init");
+
+    emit("[ps3] Core.Initialize(%s)\n", kCmdLine);
+    Core.Initialize("xrGeom test", kCmdLine, true, kFsLtx, false);
+    emit("[ps3] Core.Initialize returned\n");
+
+    report_memory("after init");
+
+    /* --- level.geom ------------------------------------------------------- */
+    std::string geom_name;
+    if (!find_level_file("level.geom", geom_name))
+        emit("[ps3] $game_levels$ has no l01_escape level.geom\n");
+    else
+        emit("[ps3] level.geom name: %s\n", geom_name.c_str());
+
+    const unsigned int geom_start = SDL_GetTicks();
+    emit("[ps3] r_open(level.geom) ...\n");
+    IReader* geom_reader = geom_name.empty() ? nullptr : FS.r_open("$game_levels$", geom_name.c_str());
+    const unsigned int geom_opened = SDL_GetTicks();
+    emit("[ps3] r_open(level.geom): %s, %lu ms\n", geom_reader ? "ok" : "FAILED", static_cast<unsigned long>(geom_opened - geom_start));
+    if (geom_reader != nullptr)
+    {
+        emit("[ps3] level.geom: %lu bytes in RAM\n", static_cast<unsigned long>(geom_reader->length()));
+        report_memory("with level.geom open");
+
+        ps3geom::Geometry geometry;
+        const bool ok = ps3geom::parse_level_geometry(geom_reader->begin(), geom_reader->length(), geometry);
+        const unsigned int geom_parsed = SDL_GetTicks();
+        emit("[ps3] parse level.geom: %s, %lu ms\n", ok ? "ok" : "FAILED", static_cast<unsigned long>(geom_parsed - geom_opened));
+        if (!ok)
+            emit("[ps3] level.geom error: %s\n", geometry.error.c_str());
+
+        for (const std::string& warning : geometry.warnings)
+            emit("[ps3] level.geom warning: %s\n", warning.c_str());
+
+        report_geometry(geometry);
+
+        /* First few world coordinates of the first buffer that has a
+         * position element in stream 0: if the stride or the declaration is
+         * wrong these are garbage instead of metres inside the level. */
+        for (const ps3geom::VertexBuffer& buffer : geometry.vertex_buffers)
+        {
+            unsigned int position_offset = 0;
+            bool have_position = false;
+            for (const ps3geom::DeclElement& element : buffer.decl)
+            {
+                if (element.stream == 0 && element.usage == ps3geom::VertexUsage::Position)
+                {
+                    position_offset = element.offset;
+                    have_position = true;
+                    break;
+                }
+            }
+            if (!have_position || buffer.vertex_count == 0)
+                continue;
+
+            const auto* base = static_cast<const unsigned char*>(geom_reader->begin()) + buffer.data_offset + position_offset;
+            const unsigned int shown = buffer.vertex_count < 6 ? buffer.vertex_count : 6;
+            emit("[ps3] first %u vertices:", shown);
+            for (unsigned int i = 0; i < shown; ++i)
+            {
+                const unsigned char* vertex = base + static_cast<std::size_t>(i) * buffer.stride;
+                emit(" (%.2f %.2f %.2f)", read_le_float(vertex), read_le_float(vertex + 4), read_le_float(vertex + 8));
+            }
+            emit("\n");
+            break;
+        }
+
+        /* Index/vertex pairing: the largest index of IB i must be smaller
+         * than the vertex count of VB i. */
+        bool pairing_ok = true;
+        for (std::size_t i = 0; i < geometry.index_buffers.size() && i < geometry.vertex_buffers.size(); ++i)
+        {
+            const ps3geom::IndexBuffer& ib = geometry.index_buffers[i];
+            const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[i];
+            const auto* data = static_cast<const unsigned char*>(geom_reader->begin()) + ib.data_offset;
+            const unsigned int largest = max_index(data, ib.index_count);
+            if (largest >= vb.vertex_count)
+            {
+                emit("[ps3] PAIRING FAILURE IB %lu: max index %lu, VB has %lu vertices\n", static_cast<unsigned long>(i),
+                    static_cast<unsigned long>(largest), static_cast<unsigned long>(vb.vertex_count));
+                pairing_ok = false;
+            }
+        }
+        emit("[ps3] index/vertex pairing: %s\n", pairing_ok ? "ok" : "FAILED");
+    }
+    report_memory("before closing level.geom");
+
+    if (geom_reader != nullptr)
+        FS.r_close(geom_reader);
+    report_memory("after closing level.geom");
+
+    /* --- level ------------------------------------------------------------ */
+    std::string level_name;
+    if (!find_level_file("level", level_name))
+        emit("[ps3] $game_levels$ has no l01_escape level\n");
+    else
+        emit("[ps3] level name: %s\n", level_name.c_str());
+
+    const unsigned int level_start = SDL_GetTicks();
+    emit("[ps3] r_open(level) ...\n");
+    IReader* level_reader = level_name.empty() ? nullptr : FS.r_open("$game_levels$", level_name.c_str());
+    const unsigned int level_opened = SDL_GetTicks();
+    emit("[ps3] r_open(level): %s, %lu ms\n", level_reader ? "ok" : "FAILED", static_cast<unsigned long>(level_opened - level_start));
+    if (level_reader != nullptr)
+    {
+        emit("[ps3] level: %lu bytes in RAM\n", static_cast<unsigned long>(level_reader->length()));
+
+        ps3geom::Level level;
+        const bool ok = ps3geom::parse_level(level_reader->begin(), level_reader->length(), level);
+        const unsigned int level_parsed = SDL_GetTicks();
+        emit("[ps3] parse level: %s, %lu ms\n", ok ? "ok" : "FAILED", static_cast<unsigned long>(level_parsed - level_opened));
+        if (!ok)
+            emit("[ps3] level error: %s\n", level.error.c_str());
+
+        for (const std::string& warning : level.warnings)
+            emit("[ps3] level warning: %s\n", warning.c_str());
+
+        emit("[ps3] level: %lu chunks:", static_cast<unsigned long>(level.chunks.size()));
+        for (const ps3geom::Geometry::Chunk& chunk : level.chunks)
+            emit(" %lu(%lu)", static_cast<unsigned long>(chunk.id), static_cast<unsigned long>(chunk.size));
+        emit("\n");
+
+        emit("[ps3] level: %lu shaders, %lu visuals, %lu portals, %lu sectors\n",
+            static_cast<unsigned long>(level.shader_count), static_cast<unsigned long>(level.visuals.size()),
+            static_cast<unsigned long>(level.portals.size()), static_cast<unsigned long>(level.sectors.size()));
+
+        unsigned int type_counts[16] = {};
+        unsigned long portals_with_vertices = 0;
+        for (const ps3geom::Visual& visual : level.visuals)
+        {
+            if (visual.type < 16)
+                ++type_counts[visual.type];
+        }
+        for (const ps3geom::Portal& portal : level.portals)
+        {
+            if (portal.vertex_count >= 3)
+                ++portals_with_vertices;
+        }
+
+        emit("[ps3] visual types:");
+        for (unsigned int type = 0; type < 16; ++type)
+        {
+            if (type_counts[type] != 0)
+                emit(" MT%d=%lu", type, static_cast<unsigned long>(type_counts[type]));
+        }
+        emit("\n");
+        emit("[ps3] portals with >=3 vertices: %lu\n", portals_with_vertices);
+
+        if (level.has_bbox)
+        {
+            emit("[ps3] level bbox: (%.2f %.2f %.2f) .. (%.2f %.2f %.2f)\n", level.bb_min[0], level.bb_min[1],
+                level.bb_min[2], level.bb_max[0], level.bb_max[1], level.bb_max[2]);
+        }
+
+        const std::size_t shown = level.sectors.size() < 40 ? level.sectors.size() : 40;
+        for (std::size_t i = 0; i < shown; ++i)
+        {
+            const ps3geom::Sector& sector = level.sectors[i];
+            emit("[ps3] sector %lu: root visual %lu, %lu portals\n", static_cast<unsigned long>(i),
+                static_cast<unsigned long>(sector.root_visual), static_cast<unsigned long>(sector.portals.size()));
+        }
+        if (level.sectors.size() > shown)
+            emit("[ps3] ... %lu more sectors\n", static_cast<unsigned long>(level.sectors.size() - shown));
+    }
+
+    report_memory("before closing level");
+    if (level_reader != nullptr)
+        FS.r_close(level_reader);
+    report_memory("after closing level");
+
+    emit("[ps3] Core._destroy()\n");
+    Core._destroy();
+    emit("[ps3] geom test finished\n");
+
+    if (g_log != nullptr)
+        std::fclose(g_log);
+    return 0;
+}

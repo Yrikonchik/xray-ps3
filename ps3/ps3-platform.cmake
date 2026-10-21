@@ -72,6 +72,16 @@ target_include_directories(ps3lzo PUBLIC
 target_compile_options(ps3lzo PRIVATE -Wall)
 add_library(LZO::LZO ALIAS ps3lzo)
 
+# --- level format parsers (milestone 5) -----------------------------------
+# Parses the little-endian `level` / `level.geom` files written by xrLC.
+# Deliberately free of xrCore so that tools/geom-selftest.cpp can build and
+# check it with the host compiler.
+add_library(ps3geom STATIC
+    "${PS3_PLATFORM_DIR}/geom/level_format.cpp"
+)
+target_include_directories(ps3geom PUBLIC "${PS3_PLATFORM_DIR}/geom")
+target_compile_options(ps3geom PRIVATE -Wall -Wextra)
+
 # --- OpenAL / Ogg / Vorbis / Theora ---------------------------------------
 # PS3-STUB: declared only so CMake can generate. xrSound and xrEngine will not
 # compile (let alone link) until these have real backends; nothing that depends
@@ -256,6 +266,40 @@ function(ps3_add_fs_test)
     ps3_package_executable(ps3_fs_test "xrCore FS test" "FSTEST001")
 endfunction()
 
+# --- level format probe (milestone 5, step 1) ------------------------------
+# Parses l01_escape's level and level.geom through the real locator and prints
+# their structure. No rendering yet: the point is to prove the format and to
+# measure what the files cost in RAM on the console.
+function(ps3_add_geom_test)
+    if (NOT TARGET xrCore OR NOT TARGET xrMiscMath)
+        return()
+    endif()
+
+    add_executable(ps3_geom_test "${PS3_PLATFORM_DIR}/geomtest/main.cpp")
+
+    target_include_directories(ps3_geom_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_geom_test PRIVATE
+        xrCore
+        xrMiscMath
+        ps3geom
+        ps3sdl
+        ps3compat
+        ps3lzo
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_geom_test "xrGeom probe" "GEOMTEST1")
+endfunction()
+
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
+cmake_language(DEFER CALL ps3_add_geom_test)

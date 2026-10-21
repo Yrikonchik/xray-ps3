@@ -908,3 +908,66 @@ Next is milestone 5, and its first decision is already forced by the level
 numbers above: how `file_from_archive` should deliver a 54 MB entry that the
 32 MiB `mmap` stub refuses. The branch for demo work (`ps3-demo`, see
 `docs/ps3/BRANCHES.md`) starts there.
+
+## 2026-10-21 - Milestone 5, step 1: level format parser + probe (built, not yet run)
+
+Direction (user): the demo shows **untextured level geometry**, starting with
+**l01_escape**. Per `docs/ps3/BRANCHES.md` the format reader is master work, so
+it is built here; the demo branch only adds presentation later.
+
+Format facts, confirmed against the readers (not guessed):
+- `level.geom` holds the static geometry: `fsL_VB` (9), `fsL_IB` (10),
+  `fsL_SWIS` (11). `level` holds `fsL_SHADERS` (2), `fsL_VISUALS` (3),
+  `fsL_PORTALS` (4), `fsL_LIGHT_DYNAMIC` (6), `fsL_GLOWS` (7), `fsL_SECTORS`
+  (8), and the VB/IB chunks are *not* used from it
+  (`Layers/xrRender_R2/r2_loader.cpp:62-90`).
+- VB per buffer: a D3D9 declaration terminated by `Stream == 0xFF`
+  (`GetDeclLength() + 1` elements are stored, `MAXD3DDECLLENGTH + 1` are
+  peeked), then `u32 vCount`, then `vCount * GetDeclVertexSize(decl, 0)` bytes.
+- IB per buffer: `u32 iCount`, then `iCount * u16` little-endian indices.
+- SWIS per item: `u32 reserved[4]`, `u32 count`, then `FSlideWindow`
+  (`u32 offset; u16 num_tris; u16 num_verts;`) x count.
+- `level` sectors: sequential sub-chunks, each with `fsP_Portals` (u16 ids) and
+  `fsP_Root` (u32 visual id). Portals are one raw 80-byte record each:
+  `u16 front, u16 back, Fvector[6], u32 count` (`svector` is a plain array plus
+  a count, so there is no pointer in the file - the record is portable apart
+  from endianness).
+- Visuals are OGF chunk streams; `OGF_HEADER` (1) is 44 bytes and gives the
+  type, shader id, bbox and bounding sphere.
+- Every one of those fields is little-endian, and `IReader::r_u32()` is a raw
+  read, so **nothing in these files can be read through `IReader` on the PPU
+  without a swap**. The parser therefore walks the raw buffer itself instead of
+  using `IReader`'s chunk API, which also keeps the change local to `ps3/geom`.
+
+Works:
+- `ps3/geom/level_format.{h,cpp}` - self-contained parsers for `level` and
+  `level.geom` (no xrCore dependency, zero copies: they return offsets into the
+  caller's buffer). Bounds-checked on every read.
+- `tools/geom-selftest.cpp` - builds synthetic `level` / `level.geom` images
+  with the layouts above, parses them back and checks every field, then feeds
+  every mid-chunk truncation and two malformed files to prove the errors are
+  caught. **All checks pass**, and the module also compiles clean for the PPU
+  (`ppu-g++ -std=c++17 -O2 -Wall -Wextra`).
+- `ps3/geomtest` (target `ps3_geom_test`, package `ps3_geom_test.gnpdrm.pkg`,
+  TITLE_ID `GEOMTEST1`) - opens `l01_escape`'s `level` and `level.geom`
+  through the real locator and reports: chunk tables, per-buffer declaration /
+  stride / counts / byte offsets, SWI items and windows, sectors, portals,
+  visuals and their type histogram, the union bbox, the first world coordinates
+  of the first buffer, and index-vs-vertex pairing for every VB/IB pair. It
+  also prints user memory before/after each `r_open` and the time each open and
+  parse took, which is the first real measurement of what a 54 MB level costs
+  on the console.
+- The probe asks the locator for the file names instead of hardcoding them, so
+  it does not depend on which separator the PS3 registers archive entries with.
+
+Build gotcha worth remembering: the ps3dev libstdc++ has neither
+`std::to_string` nor `std::snprintf`/`snprintf` (newlib declares the latter only
+under a C99/POSIX visibility the C++ headers do not request here), so
+`ps3/geom` uses plain strings and no formatted output.
+
+Next:
+- Install and run the package; the expected output is ~30 vertex buffers and
+  index buffers for l01_escape, geometry totals near 1.2 M vertices and 2.3 M
+  indices (to be confirmed), the SWI count, and the level bbox. The probe also
+  answers the open question from the consolidation log: whether the compressed
+  span of `level.geom` fits the 32 MiB `mmap` stub.

@@ -1,0 +1,452 @@
+/*
+ * Host-side check for ps3/geom/level_format.cpp.
+ *
+ * The parsers in ps3/geom/ read the little-endian level files of Shadow of
+ * Chernobyl on a big-endian console, so they cannot be exercised by running the
+ * engine on the PC. This test builds synthetic level / level.geom images with
+ * the layouts documented in level_format.h, parses them back and checks every
+ * field, then feeds truncated and malformed images to confirm that errors are
+ * detected instead of being read out of bounds.
+ *
+ * Build and run (nothing in the repo is touched):
+ *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/geom-selftest \
+ *       tools/geom-selftest.cpp ps3/geom/level_format.cpp
+ *   /tmp/geom-selftest
+ */
+
+#include "../ps3/geom/level_format.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace ps3geom;
+
+namespace
+{
+int g_failures = 0;
+
+void check(bool condition, const char* what)
+{
+    if (!condition)
+    {
+        std::printf("FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+class Writer
+{
+public:
+    std::vector<std::uint8_t> bytes;
+
+    void u8(std::uint8_t value) { bytes.push_back(value); }
+    void u16(std::uint16_t value)
+    {
+        bytes.push_back(static_cast<std::uint8_t>(value & 0xFF));
+        bytes.push_back(static_cast<std::uint8_t>(value >> 8));
+    }
+    void u32(std::uint32_t value)
+    {
+        for (int i = 0; i < 4; ++i)
+            bytes.push_back(static_cast<std::uint8_t>((value >> (8 * i)) & 0xFF));
+    }
+    void f32(float value)
+    {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        u32(bits);
+    }
+    void zeros(std::size_t count)
+    {
+        bytes.insert(bytes.end(), count, 0);
+    }
+    void raw(const std::vector<std::uint8_t>& other) { bytes.insert(bytes.end(), other.begin(), other.end()); }
+
+    // Appends a chunk whose payload is `body`.
+    void chunk(std::uint32_t id, const Writer& body) { chunk(id, body.bytes); }
+    void chunk(std::uint32_t id, const std::vector<std::uint8_t>& body)
+    {
+        u32(id);
+        u32(static_cast<std::uint32_t>(body.size()));
+        raw(body);
+    }
+
+    // Patch for writers that must know the size before the payload.
+    std::size_t begin_chunk(std::uint32_t id)
+    {
+        u32(id);
+        u32(0);
+        return bytes.size() - 4;
+    }
+    void end_chunk(std::size_t size_pos)
+    {
+        const std::uint32_t size = static_cast<std::uint32_t>(bytes.size() - size_pos - 4);
+        bytes[size_pos + 0] = static_cast<std::uint8_t>(size & 0xFF);
+        bytes[size_pos + 1] = static_cast<std::uint8_t>((size >> 8) & 0xFF);
+        bytes[size_pos + 2] = static_cast<std::uint8_t>((size >> 16) & 0xFF);
+        bytes[size_pos + 3] = static_cast<std::uint8_t>((size >> 24) & 0xFF);
+    }
+};
+
+// One D3DVERTEXELEMENT9.
+void decl_element(Writer& w, std::uint16_t stream, std::uint16_t offset, VertexType type, VertexUsage usage, std::uint8_t index = 0)
+{
+    w.u16(stream);
+    w.u16(offset);
+    w.u8(static_cast<std::uint8_t>(type));
+    w.u8(0); // method
+    w.u8(static_cast<std::uint8_t>(usage));
+    w.u8(index);
+}
+
+void decl_terminator(Writer& w)
+{
+    w.u16(0xFF);
+    w.u16(0);
+    w.u8(0);
+    w.u8(0);
+    w.u8(0);
+    w.u8(0);
+}
+
+// level.geom: two vertex buffers, two index buffers, one SWI item.
+std::vector<std::uint8_t> make_geometry()
+{
+    Writer file;
+
+    Writer vb;
+    vb.u32(2);
+    {
+        decl_element(vb, 0, 0, VertexType::Float3, VertexUsage::Position);
+        decl_terminator(vb);
+        vb.u32(3); // vertices
+        vb.zeros(3 * 12);
+    }
+    {
+        decl_element(vb, 0, 0, VertexType::Float3, VertexUsage::Position);
+        decl_element(vb, 0, 12, VertexType::Short2, VertexUsage::TexCoord, 1);
+        decl_element(vb, 0, 16, VertexType::D3DColor, VertexUsage::Color);
+        decl_terminator(vb);
+        vb.u32(4);
+        vb.zeros(4 * 20);
+    }
+    file.chunk(9, vb);
+
+    Writer ib;
+    ib.u32(2);
+    ib.u32(3);
+    ib.zeros(3 * 2);
+    ib.u32(6);
+    ib.zeros(6 * 2);
+    file.chunk(10, ib);
+
+    Writer swis;
+    swis.u32(1);
+    swis.u32(0xDEADBEEF); // reserved[0]
+    swis.u32(1);
+    swis.u32(2);
+    swis.u32(3);
+    swis.u32(2); // window count
+    swis.u32(100); // offset
+    swis.u16(7);   // num_tris
+    swis.u16(11);  // num_verts
+    swis.u32(200);
+    swis.u16(8);
+    swis.u16(12);
+    file.chunk(11, swis);
+
+    return file.bytes;
+}
+
+void test_geometry()
+{
+    const std::vector<std::uint8_t> file = make_geometry();
+    Geometry g;
+    check(parse_level_geometry(file.data(), file.size(), g), "parse_geometry succeeds");
+    check(g.error.empty(), "parse_geometry has no error");
+    if (!g.error.empty())
+    {
+        std::printf("  error: %s\n", g.error.c_str());
+        return;
+    }
+
+    check(g.chunks.size() == 3, "geometry has 3 top-level chunks");
+    check(g.vertex_buffers.size() == 2, "2 vertex buffers");
+    check(g.index_buffers.size() == 2, "2 index buffers");
+    check(g.swis.size() == 1, "1 SWI item");
+    check(g.swi_windows.size() == 2, "2 SWI windows");
+
+    if (g.vertex_buffers.size() == 2)
+    {
+        const VertexBuffer& a = g.vertex_buffers[0];
+        check(a.decl.size() == 1, "vb0 has 1 declaration element");
+        check(a.stride == 12, "vb0 stride is 12");
+        check(a.vertex_count == 3, "vb0 has 3 vertices");
+        check(a.data_size == 36, "vb0 data is 36 bytes");
+
+        const VertexBuffer& b = g.vertex_buffers[1];
+        check(b.decl.size() == 3, "vb1 has 3 declaration elements");
+        check(b.stride == 20, "vb1 stride is 20 (max offset + size)");
+        check(b.vertex_count == 4, "vb1 has 4 vertices");
+        check(b.decl[1].usage == VertexUsage::TexCoord, "vb1 element 1 is texcoord");
+        check(b.decl[1].usage_index == 1, "vb1 element 1 is texcoord#1");
+        check(b.decl[2].type == VertexType::D3DColor, "vb1 element 2 is d3dcolor");
+
+        // Consecutive buffers must not overlap and must stay inside the file.
+        // Between vb0's data and vb1's data sit vb1's declaration (3 elements
+        // plus the terminator = 32 bytes) and its vertex count (4 bytes).
+        check(b.data_offset == a.data_offset + a.data_size + 4 * 8 + 4, "vb1 starts after vb0's decl and count");
+        check(b.data_offset + b.data_size <= file.size(), "vb1 ends inside the file");
+    }
+
+    check(g.total_vertices == 7, "7 vertices in total");
+    check(g.total_indices == 9, "9 indices in total");
+    check(g.index_bytes == 18, "18 bytes of indices");
+    check(g.vertex_bytes == 36 + 80, "116 bytes of vertices");
+    check(g.swi_windows[0].offset == 100 && g.swi_windows[0].num_tris == 7 && g.swi_windows[0].num_verts == 11,
+        "SWI window 0");
+    check(g.swi_windows[1].offset == 200 && g.swi_windows[1].num_tris == 8, "SWI window 1");
+    check(g.swis[0].first_window == 0 && g.swis[0].window_count == 2, "SWI item points at both windows");
+    check(g.swis[0].reserved[0] == 0xDEADBEEF, "SWI reserved word survives");
+    check(g.warnings.empty(), "geometry has no warnings");
+}
+
+std::uint32_t read_le32(const std::vector<std::uint8_t>& bytes, std::size_t pos)
+{
+    return static_cast<std::uint32_t>(bytes[pos]) | (static_cast<std::uint32_t>(bytes[pos + 1]) << 8)
+        | (static_cast<std::uint32_t>(bytes[pos + 2]) << 16) | (static_cast<std::uint32_t>(bytes[pos + 3]) << 24);
+}
+
+// Cut positions strictly inside the payload of every top-level chunk: the
+// chunk header then promises more bytes than the buffer holds, which must
+// always be an error. (Cutting on a chunk boundary can legitimately produce a
+// smaller but valid file.)
+std::vector<std::size_t> mid_payload_cuts(const std::vector<std::uint8_t>& file)
+{
+    std::vector<std::size_t> cuts;
+    std::size_t pos = 0;
+    while (pos + 8 <= file.size())
+    {
+        const std::uint32_t size = read_le32(file, pos + 4);
+        const std::size_t payload = pos + 8;
+        if (size == 0 || payload + size > file.size())
+            break;
+        cuts.push_back(payload);
+        cuts.push_back(payload + size / 2);
+        cuts.push_back(payload + size - 1);
+        pos = payload + size;
+    }
+    return cuts;
+}
+
+void test_geometry_errors()
+{
+    const std::vector<std::uint8_t> file = make_geometry();
+
+    // Every truncation inside a chunk must be reported, never read past the end.
+    for (const std::size_t cut : mid_payload_cuts(file))
+    {
+        Geometry g;
+        const bool parsed = parse_level_geometry(file.data(), cut, g);
+        if (parsed)
+        {
+            std::printf("FAIL: truncated geometry (%lu bytes) was accepted\n", static_cast<unsigned long>(cut));
+            ++g_failures;
+            break;
+        }
+    }
+
+    // A vertex buffer that claims more data than the chunk holds.
+    Writer bad;
+    Writer vb;
+    vb.u32(1);
+    decl_element(vb, 0, 0, VertexType::Float3, VertexUsage::Position);
+    decl_terminator(vb);
+    vb.u32(3);
+    vb.zeros(3 * 12 - 4);
+    bad.chunk(9, vb);
+    Writer ib;
+    ib.u32(1);
+    ib.u32(3);
+    ib.zeros(6);
+    bad.chunk(10, ib);
+
+    Geometry g;
+    check(!parse_level_geometry(bad.bytes.data(), bad.bytes.size(), g), "short vertex data is rejected");
+    check(!g.error.empty(), "short vertex data sets an error");
+
+    // A declaration without a terminator must not run off the chunk.
+    Writer bad_decl;
+    Writer vb2;
+    vb2.u32(1);
+    for (int i = 0; i < 80; ++i)
+        decl_element(vb2, 0, static_cast<std::uint16_t>(i * 4), VertexType::Float1, VertexUsage::Position);
+    bad_decl.chunk(9, vb2);
+    check(!parse_level_geometry(bad_decl.bytes.data(), bad_decl.bytes.size(), g), "unterminated declaration is rejected");
+}
+
+// level: shaders, two visuals, two portals, two sectors.
+std::vector<std::uint8_t> make_level()
+{
+    Writer file;
+
+    Writer shaders;
+    shaders.u32(2);
+    shaders.bytes.push_back('a');
+    shaders.bytes.push_back(0);
+    shaders.bytes.push_back('b');
+    shaders.bytes.push_back(0);
+    file.chunk(2, shaders);
+
+    Writer visuals;
+    for (int i = 0; i < 2; ++i)
+    {
+        Writer ogf;
+        Writer header;
+        header.u8(4);                          // format version
+        header.u8(i == 0 ? 0 : 10);            // MT_NORMAL, MT_SKELETON_RIGID
+        header.u16(static_cast<std::uint16_t>(i + 1)); // shader id
+        header.f32(i == 0 ? -10.0f : -1.0f);   // bb min
+        header.f32(-20.0f);
+        header.f32(-30.0f);
+        header.f32(i == 0 ? 10.0f : 1.0f);     // bb max
+        header.f32(20.0f);
+        header.f32(30.0f);
+        header.f32(0.0f);                      // bs center
+        header.f32(0.0f);
+        header.f32(0.0f);
+        header.f32(40.0f);                     // bs radius
+        ogf.chunk(1, header);
+        visuals.chunk(static_cast<std::uint32_t>(i), ogf);
+    }
+    file.chunk(3, visuals);
+
+    Writer portals;
+    for (int i = 0; i < 2; ++i)
+    {
+        portals.u16(static_cast<std::uint16_t>(i));     // sector_front
+        portals.u16(static_cast<std::uint16_t>(i + 1)); // sector_back
+        for (int v = 0; v < 6; ++v)
+        {
+            portals.f32(static_cast<float>(v));
+            portals.f32(static_cast<float>(v) + 0.5f);
+            portals.f32(static_cast<float>(v) + 0.25f);
+        }
+        portals.u32(i == 0 ? 3 : 4); // vertex count
+    }
+    file.chunk(4, portals);
+
+    Writer sectors;
+    for (int i = 0; i < 2; ++i)
+    {
+        Writer sector;
+        Writer portal_ids;
+        portal_ids.u16(0);
+        if (i == 0)
+            portal_ids.u16(1);
+        sector.chunk(1, portal_ids);
+
+        Writer root;
+        root.u32(static_cast<std::uint32_t>(i * 2));
+        sector.chunk(2, root);
+
+        sectors.chunk(static_cast<std::uint32_t>(i), sector);
+    }
+    file.chunk(8, sectors);
+
+    return file.bytes;
+}
+
+void test_level()
+{
+    const std::vector<std::uint8_t> file = make_level();
+    Level level;
+    check(parse_level(file.data(), file.size(), level), "parse_level succeeds");
+    if (!level.error.empty())
+    {
+        std::printf("  error: %s\n", level.error.c_str());
+        return;
+    }
+
+    check(level.shader_count == 2, "level has 2 shaders");
+    check(level.visuals.size() == 2, "level has 2 visuals");
+    check(level.portals.size() == 2, "level has 2 portals");
+    check(level.sectors.size() == 2, "level has 2 sectors");
+
+    if (level.visuals.size() == 2)
+    {
+        check(level.visuals[0].format_version == 4, "visual 0 format version");
+        check(level.visuals[0].type == 0, "visual 0 is MT_NORMAL");
+        check(level.visuals[1].type == 10, "visual 1 is MT_SKELETON_RIGID");
+        check(level.visuals[0].shader_id == 1, "visual 0 shader id");
+        check(level.visuals[1].shader_id == 2, "visual 1 shader id");
+        check(level.visuals[0].bb_min[0] == -10.0f && level.visuals[0].bb_max[2] == 30.0f, "visual 0 bbox");
+        check(level.visuals[1].bs_radius == 40.0f, "visual 1 bounding sphere radius");
+        check(level.has_bbox, "level bbox is present");
+        check(level.bb_min[0] == -10.0f, "level bbox min x");
+        check(level.bb_max[0] == 10.0f, "level bbox max x");
+    }
+
+    if (level.portals.size() == 2)
+    {
+        check(level.portals[0].sector_front == 0 && level.portals[0].sector_back == 1, "portal 0 sectors");
+        check(level.portals[0].vertex_count == 3, "portal 0 has 3 vertices");
+        check(level.portals[0].vertices[2][0] == 2.0f, "portal 0 vertex 2 x");
+        check(level.portals[1].vertex_count == 4, "portal 1 has 4 vertices");
+    }
+
+    if (level.sectors.size() == 2)
+    {
+        check(level.sectors[0].root_visual == 0, "sector 0 root visual");
+        check(level.sectors[1].root_visual == 2, "sector 1 root visual");
+        check(level.sectors[0].portals.size() == 2, "sector 0 has 2 portals");
+        check(level.sectors[1].portals.size() == 1, "sector 1 has 1 portal");
+        check(level.sectors[0].portals[1] == 1, "sector 0 portal 1 id");
+    }
+}
+
+void test_level_errors()
+{
+    const std::vector<std::uint8_t> file = make_level();
+    for (const std::size_t cut : mid_payload_cuts(file))
+    {
+        Level level;
+        if (parse_level(file.data(), cut, level))
+        {
+            std::printf("FAIL: truncated level (%lu bytes) was accepted\n", static_cast<unsigned long>(cut));
+            ++g_failures;
+            break;
+        }
+    }
+
+    // Portal chunk whose size is not a multiple of 80.
+    Writer bad;
+    Writer shaders;
+    shaders.u32(0);
+    bad.chunk(2, shaders);
+    Writer portals;
+    portals.zeros(80 + 4);
+    bad.chunk(4, portals);
+    Level level;
+    check(!parse_level(bad.bytes.data(), bad.bytes.size(), level), "odd portal chunk is rejected");
+    check(!level.error.empty(), "odd portal chunk sets an error");
+}
+} // namespace
+
+int main()
+{
+    test_geometry();
+    test_geometry_errors();
+    test_level();
+    test_level_errors();
+
+    if (g_failures == 0)
+    {
+        std::printf("geom selftest: all checks passed\n");
+        return 0;
+    }
+    std::printf("geom selftest: %d failure(s)\n", g_failures);
+    return 1;
+}
