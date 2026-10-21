@@ -887,11 +887,15 @@ are the milestone-5 memory budget, and they are big:
   4 MB. That is 27 % of the console's RAM for geometry alone, so milestone 5
   must stream it, not load it whole - and the second number says the *header*
   (sectors, portals, object table) is 4 MB on its own.
-- It also collides with a known limit: `file_from_archive` maps entries with
-  `mmap`, and the PS3 stub copies into RAM and refuses windows above 32 MiB.
-  Every `level.geom` is above that (the smallest is 3.5 MB but the story
-  levels are all 21-110 MB), so loading any real level needs the mmap policy
-  revisited before milestone 5 can show geometry. The `level` header fits.
+- The mmap stub's 32 MiB limit is *not* hit the way it first looked:
+  `file_from_archive` maps the **compressed** span (`desc.size_compressed`,
+  page-aligned), not `size_real`, and only then decompresses into an
+  `xr_alloc(size_real)` buffer. So the binding cost is the 54 MB allocation
+  plus the loader's own vertex/index copies, and only the largest levels
+  (`l12_stancia_2` is 110 MB raw) are likely to push a compressed span over
+  32 MiB. Neither number is measured - the fs test logs `size_real` only - so
+  the first milestone-5 probe is to print `size_compressed` for one
+  `level.geom` before designing around a limit that may not bite.
 
 LZO sign-off for the rest of the plan: `.xdb` is a code path that already
 exists (`ProcessOne` accepts it, `LoadArchive` skips decryption for it) but
