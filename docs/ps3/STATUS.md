@@ -402,6 +402,46 @@ Next:
 - If that fails too, run the `threadtest` control the same way to separate
   "our binary" from "the launch route".
 
+## 2026-10-21 - **Milestone 2 closed**: the link test runs on real hardware
+
+Works:
+- `ps3_xrcore_link_test.gnpdrm.pkg` installed through HEN's Package Manager on
+  the SuperSlim (4.93 HFW + RusHEN) and launched from the XMB. It ran and wrote
+  `/dev_hdd0/tmp/ps3_xrcore_link_test.log` (copied off the console):
+
+      [ps3] log file: /dev_hdd0/tmp/ps3_xrcore_link_test.log
+      [ps3] xrCore on PS3 (link test)
+      [ps3] SDL_GetTicks() through xrCore: 1564715451 ms
+      [ps3] std::thread ran, counter=42, join took 2 ms
+      [ps3] thread id (hash): zu
+      [ps3] link test finished
+
+  On hardware this means: static initialisers ran, `xr_string` works, the SDL
+  time stub answers, and the pthread-backed `std::thread`/`std::mutex` shim
+  really creates a thread, takes the lock, writes, and joins. Milestone 2 done.
+- The `.pkg` route is the working one. The bare `.fake.self` route is not: an
+  unmodified PSL1GHT `msgdialog` sample launched the same way from webMAN's
+  file manager also sat on "Wait" and raised 80710723. That proves the earlier
+  failure was the launch route, not our binary. Do not spend more time on
+  launching bare selfs; package them.
+
+Findings from the log:
+- **`%zu` is not supported by the ppu newlib printf** - the line printed the
+  literal `zu` instead of the number. `xrCore` uses `%zu` in five log messages
+  (`Animation/SkeletonMotions.cpp`, `LocatorAPI.cpp`, `xrDebug.cpp` twice,
+  `xrMemory.cpp`); cosmetic today, but it needs a PS3-gated fix before the
+  engine logs are worth reading. The link test now prints `%lu` (size_t is
+  `unsigned long` under LP64 here).
+- `SDL_GetTicks()` returns the lv2 system clock in ms (`sysGetCurrentTime`,
+  syscall 145). It read 1,564,715,451 ms, i.e. ~18 days of standby uptime, so
+  it counts from boot/standby rather than being a wall clock, and it is
+  truncated to u32 exactly like SDL2's own. Good enough for the timer users in
+  xrCore; the renderer should still use a PPU timebase read for frame timing.
+
+Next:
+- Milestone 3: a stub renderer - RSX init, clear the screen to a colour, flip -
+  as its own small test program packaged the same way.
+
 
 
 

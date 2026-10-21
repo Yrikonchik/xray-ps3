@@ -102,8 +102,10 @@ int main()
     const u32 elapsed = CPU::GetTicks() - before;
 
     emit("[ps3] std::thread ran, counter=%d, join took %u ms\n", g_counter, elapsed);
-    emit("[ps3] thread id (hash): %zu\n",
-        static_cast<size_t>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
+    /* %zu is NOT supported by the ppu newlib printf (it prints the literal
+     * "zu"), so size_t is printed as unsigned long - LP64 on this target. */
+    emit("[ps3] thread id (hash): %lu\n",
+        static_cast<unsigned long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
 
     emit("[ps3] link test finished\n");
 
