@@ -10,10 +10,11 @@
  *
  * Build and run (nothing in the repo is touched):
  *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/geom-selftest \
- *       tools/geom-selftest.cpp ps3/geom/level_format.cpp
+ *       tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp
  *   /tmp/geom-selftest
  */
 
+#include "../ps3/geom/endian_swap.h"
 #include "../ps3/geom/level_format.h"
 
 #include <cstdio>
@@ -474,6 +475,111 @@ void test_level_errors()
     check(!parse_level(bad_container.bytes.data(), bad_container.bytes.size(), level), "short OGF_GCONTAINER is rejected");
     check(!level.error.empty(), "short OGF_GCONTAINER sets an error");
 }
+void test_endian_swap()
+{
+    // The conversion works on units of 2 or 4 bytes; the table must agree with
+    // the D3D9 element size table for every type the enum can hold.
+    for (int type = 0; type < int(VertexType::Count); ++type)
+    {
+        std::uint32_t unit = 0;
+        std::uint32_t count = 0;
+        check(vertex_element_units(VertexType(type), unit, count), "every declaration type is convertible");
+        check(unit * count == vertex_type_size(VertexType(type)), "element units cover the whole element");
+    }
+
+    // The real SoC layout: position float3, three packed d3dcolors, short4.
+    std::vector<DeclElement> decl(5);
+    decl[0].offset = 0;
+    decl[0].type = VertexType::Float3;
+    decl[0].usage = VertexUsage::Position;
+    decl[1].offset = 12;
+    decl[1].type = VertexType::D3DColor;
+    decl[1].usage = VertexUsage::Normal;
+    decl[2].offset = 16;
+    decl[2].type = VertexType::D3DColor;
+    decl[2].usage = VertexUsage::Tangent;
+    decl[3].offset = 20;
+    decl[3].type = VertexType::D3DColor;
+    decl[3].usage = VertexUsage::Binormal;
+    decl[4].offset = 24;
+    decl[4].type = VertexType::Short4;
+    decl[4].usage = VertexUsage::TexCoord;
+
+    std::uint8_t vertex[2 * 32];
+    for (std::size_t i = 0; i < sizeof(vertex); ++i)
+        vertex[i] = static_cast<std::uint8_t>(i * 7 + 1);
+    std::uint8_t original[2 * 32];
+    std::memcpy(original, vertex, sizeof(vertex));
+
+    check(swap_vertex_payload(vertex, 2, 32, decl), "swap_vertex_payload accepts the SoC layout");
+    for (int v = 0; v < 2; ++v)
+    {
+        const std::uint8_t* before = original + v * 32;
+        const std::uint8_t* after = vertex + v * 32;
+        // position: three 32-bit words
+        for (int word = 0; word < 3; ++word)
+        {
+            check(after[word * 4 + 0] == before[word * 4 + 3] && after[word * 4 + 1] == before[word * 4 + 2]
+                    && after[word * 4 + 2] == before[word * 4 + 1] && after[word * 4 + 3] == before[word * 4 + 0],
+                "position word is byte reversed");
+        }
+        // normal/tangent/binormal: one 32-bit word each
+        for (int word = 3; word < 6; ++word)
+        {
+            check(after[word * 4 + 0] == before[word * 4 + 3] && after[word * 4 + 3] == before[word * 4 + 0],
+                "packed colour word is byte reversed");
+        }
+        // texcoord: four 16-bit units
+        for (int unit = 0; unit < 4; ++unit)
+        {
+            const int at = 24 + unit * 2;
+            check(after[at] == before[at + 1] && after[at + 1] == before[at], "texcoord unit is byte reversed");
+        }
+    }
+
+    check(swap_vertex_payload(vertex, 2, 32, decl), "the conversion is repeatable");
+    check(std::memcmp(vertex, original, sizeof(vertex)) == 0, "swapping twice restores the original bytes");
+
+    // Elements of another stream must be left alone.
+    std::vector<DeclElement> mixed(2);
+    mixed[0].offset = 0;
+    mixed[0].type = VertexType::Float3;
+    mixed[0].stream = 0;
+    mixed[1].offset = 16;
+    mixed[1].type = VertexType::Float2; // 8 bytes at 16 .. 23, stream 1
+    mixed[1].stream = 1;
+    for (std::size_t i = 0; i < sizeof(vertex); ++i)
+        vertex[i] = static_cast<std::uint8_t>(i);
+    std::memcpy(original, vertex, sizeof(vertex));
+    check(swap_vertex_payload(vertex, 2, 32, mixed), "a stream-1 element is ignored");
+    for (int v = 0; v < 2; ++v)
+    {
+        for (int i = 16; i < 24; ++i)
+            check(vertex[v * 32 + i] == original[v * 32 + i], "stream 1 bytes are untouched");
+    }
+
+    // Declaration mistakes are reported, not read out of bounds.
+    std::vector<DeclElement> too_far(1);
+    too_far[0].offset = 30;
+    too_far[0].type = VertexType::Float3;
+    check(!swap_vertex_payload(vertex, 1, 32, too_far), "an element beyond the stride is rejected");
+
+    std::vector<DeclElement> unknown(1);
+    unknown[0].offset = 0;
+    unknown[0].type = VertexType::Count;
+    check(!swap_vertex_payload(vertex, 1, 32, unknown), "an unknown element type is rejected");
+    check(!swap_vertex_payload(vertex, 1, 0, decl), "a zero stride is rejected");
+
+    // Index payloads are plain u16.
+    std::uint8_t indices[8] = {0x01, 0x02, 0x03, 0x04, 0xFF, 0x00, 0x10, 0x20};
+    const std::uint8_t index_original[8] = {0x01, 0x02, 0x03, 0x04, 0xFF, 0x00, 0x10, 0x20};
+    swap_index_payload(indices, 4);
+    for (int i = 0; i < 4; ++i)
+        check(indices[i * 2] == index_original[i * 2 + 1] && indices[i * 2 + 1] == index_original[i * 2],
+            "index is byte reversed");
+    swap_index_payload(indices, 4);
+    check(std::memcmp(indices, index_original, sizeof(indices)) == 0, "swapping indices twice restores them");
+}
 } // namespace
 
 int main()
@@ -482,6 +588,7 @@ int main()
     test_geometry_errors();
     test_level();
     test_level_errors();
+    test_endian_swap();
 
     if (g_failures == 0)
     {

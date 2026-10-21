@@ -1218,9 +1218,74 @@ the whole 26 s revolution, and the level centre projects to (0, 0) with
 Build: `ps3_demo` ELF 1,974,416 B, `ps3_demo.gnpdrm.pkg` 680,048 B,
 `USRDIR/EBOOT.BIN` 664,432 B. TLS is still 0x227d8.
 
-Not yet run on hardware. What the next log should say:
-`video: 1280x720`, `rsx: colour ...`, `Core.Initialize returned`,
-`shaders: vp 320 bytes, fp 448 bytes`, `level: 4094604 bytes, 11538 visuals`,
-`level.geom: 56995500 bytes`, `uploaded 53252 KiB to RSX in N ms`,
-`MT0: 2861 draws, 587021 triangles`, `MT2: 411 draws, 752971 triangles`,
-then `frame 300: NN.N fps`.
+First hardware run (log: `ps3_demo.log`): every number above came out as
+expected - 11,538 visuals in 199 ms, 57 MB of `level.geom` in 893 ms, 55,297 KiB
+uploaded in 1,337 ms, 3,272 draws / 1,340,015 triangles, and both colour groups
+on screen. The picture, though, was a soup of white and green triangles and the
+first frame took ~30 s. The expectation written here before the run,
+`shaders: vp 320 bytes, fp 448 bytes`, was simply wrong: the actual log says
+`vp 112 bytes, fp 272 bytes`, which are the microcode lengths inside the
+320/448-byte Cg blobs. The cause was the payload byte order, diagnosed and fixed
+on `master` (step 7, `ps3/geom/endian_swap`); this branch now converts the
+payloads while uploading them.
+
+## 2026-10-21 - Milestone 5, step 7: the RSX fetches big-endian; payload swap
+
+Trigger: the first hardware run of the `ps3-demo` presentation (its own entry on
+that branch). The level rendered as a soup of white and green triangles at about
+30 s per frame. The demo log agreed with every previous measurement, so the
+geometry, the containers and the draw ranges were all as verified on the host;
+what reached the GPU was not.
+
+Cause: **the RSX fetches vertex and index data big-endian, and level.geom stores
+its payloads little-endian.** The demo copied the payload bytes straight into RSX
+memory, so the GPU read e.g. the float 100.0f (stored `00 00 C8 42`) as
+`0x0000C842` = 1.1e-41, or a negative coordinate's low bytes as an exponent near
+2^38: vertices flew to +-1e38, triangles covered the screen, and 1.34 M of them
+explained the 30 s frame.
+
+Evidence, not a guess:
+- PSL1GHT's own graphics sample reorders texture bytes for exactly this reason:
+  `samples/graphics/rsxtest/source/main.cpp`, `loadTexture()`, reads a GIMP RGBA
+  dump (`R,G,B,A`) and writes memory as `A,R,G,B` for
+  `GCM_TEXTURE_FORMAT_A8R8G8B8` - the byte order a big-endian 32-bit word means.
+- The header fields of the same files already had to be swapped
+  (`open_chunk`, `archive_file_header`, `level_format.cpp`), and the parser's
+  header reads and the host verifier's world-space bbox check both agree with
+  the hardware, so the files are little-endian beyond doubt.
+- The `ps3_demo` log line that looked wrong, `shaders: vp 112 bytes, fp 272
+  bytes`, is *correct*: those are the microcode lengths inside the 320/448-byte
+  Cg blobs (`ucode_off` 0xd0 in the VP header, 0x70 in the FP header). The
+  shaders were never the problem.
+
+New shared module, `ps3/geom/endian_swap.{h,cpp}` (in `ps3geom`, no PSL1GHT
+dependency):
+- `swap_vertex_payload(data, count, stride, decl, stream)` converts one stream in
+  place, element by element, driven by the buffer's own D3D9 declaration
+  (`vertex_element_units()` maps every `D3DDECLTYPE` to a 16- or 32-bit unit),
+  and refuses an element that falls outside the stride instead of running off the
+  end.
+- `swap_index_payload(data, count)` swaps a u16 index buffer.
+- The demo runs it on a cached staging buffer, not in RSX memory (which is mapped
+  uncached): one buffer sized for the largest VB.
+
+Verified on the host against the real dumps (`tools/level-verify.cpp`, now
+including the payload):
+- VB 0's first vertices after the swap are `(1.42 0.33 1.41) (1.42 0.15 1.27)
+  (1.42 0.15 1.27)` - the exact values the hardware probe printed for the same
+  bytes in the geomtest run, so the converted payload is the data the console
+  parsed.
+- All 1,165,444 positions decode finite and in range; their union is
+  `(-706.3 -96.9 -1132.8) .. (791.9 115.4 1284.6)`, the same box the demo's
+  MT0/MT2 draw list reported on hardware.
+- Read big-endian *without* the swap, the same first vertex is
+  `(-5.9e23 -4.5e12 -3.2e19)` - the failure mode, now a recorded number.
+- `level-verify`: 7 checks, 0 failures. `tools/geom-selftest.cpp` covers the new
+  module: every declaration type's unit table matches the D3D9 size table, the
+  real SoC layout is reversed per element, a second swap restores the original
+  bytes, stream 1 is left alone, and short/zero-stride declarations are rejected.
+- `ppu-g++ -std=c++17 -O2 -Wall -Wextra` compiles the module clean; `ps3geom`
+  rebuilds.
+
+Next: the demo branch consumes it - swap while uploading - and the next hardware
+run should show the level instead of the soup.
