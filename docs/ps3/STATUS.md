@@ -695,3 +695,61 @@ Not yet run on hardware. Expected on the next run:
   and `archive read($game_data$, <something>.ltx): N bytes, first bytes: ...`
   prints readable text.
 
+## 2026-10-21 - **Milestone 4 closed**: `.db` archives read on hardware
+
+Ran `ps3_fs_test.gnpdrm.pkg` (log: `<logs>/ps3_fstest.log`,
+`xrfs test_playstation 3 user.log`).
+
+Works on hardware:
+- All 15 archives (`gamedata.db0..db9`, `dba..dbd`, `dbu`) are found, logged
+  as `Assuming that [...] is encrypted ShoC archive`, decrypted, LzHuf-
+  decompressed and parsed. `FS: 33747 files cached 15 archives`, no asserts.
+- `Init FileSystem 3.291498 sec` for 15 archives (~4.4 GB of `.db`) -
+  acceptable; it is dominated by decrypt + LzHuf of the file tables, not I/O.
+- `file_list_open($game_data$)`: 29,879 entries
+  (`ai\alife\anomalydetectprobability.efd`, ...).
+- `file_list_open($fs_root$)`: 29,882 entries (the same plus `fsgame.ltx`,
+  `gamedata\hello.txt`, `_appdata_\logs\...bkp`).
+- **A real file out of an archive**:
+  `archive read($game_data$, config\_prefetch.ltx): 8420 bytes,
+  first bytes:[prefetch_visuals_single]\x0d\x0a;<ogf`.
+  That one line proves container parse + endianness swap + LZO/LzHuf
+  decompression + the PS3 mmap stub + the locator lookup all work together.
+- `r_open($game_data$, hello.txt)` = 29 bytes, content matches; `w_open`/
+  `r_open` round trip through `$app_data_root$` = 23 bytes, content matches;
+  `Core._destroy()` returns cleanly.
+
+Numbers explained (open question: 33,747 cached vs 29,882 listed):
+- `m_files` holds **files and folders**; `file_list_open(..., FS_ListFiles)`
+  returns files only (it skips names ending in the delimiter). 29,882 files +
+  3,865 folders = 33,747 exactly. The folders are the archive directory tree,
+  registered by `Register()`'s parent-folder loop (with a trailing delimiter,
+  so `exist()` finds them and never double-inserts). No bug, and no entries
+  outside `$fs_root$`.
+- `0Kb memory used` is still cosmetic: the `Memory.mem_usage()` delta across
+  `_initialize` is 0 on the PS3. Not investigated.
+
+Hardware finding that changes a plan:
+- **`/app_home` on this console is `/dev_hdd0/packages`**, not the app's
+  USRDIR: the two `opendir` listings are identical, including the three
+  `.gnpdrm.pkg` files, and `/app_home/USRDIR`, `/app_home/USRDIR/EBOOT.BIN`,
+  `/app_home/EBOOT.BIN` all return ENOENT. HEN launches the package in place
+  from `/dev_hdd0/packages`; it does not install it into
+  `/dev_hdd0/game/<TITLE_ID>/` (that folder holds only other apps).
+  Creating `USRDIR`/`EBOOT.BIN` under `/app_home` is therefore pointless - it
+  would only put junk next to the packages. `/app_home` must not be relied on
+  for game data; the `-fsltx <absolute path>` route is the working one.
+- Consequence to decide before packaging the real game: a package launched
+  from the XMB cannot be given a command line. Either the PS3 build defaults
+  `$fs_root$` to a fixed data directory (e.g.
+  `/dev_hdd0/game/<TITLE_ID>/USRDIR/`), or it reads a small config file next
+  to the EBOOT. Design decision, not made yet.
+- `/dev_hdd0/tmp/xrtest/` (current test data) works but is a temp folder; the
+  real game wants a persistent path.
+
+Next:
+- Milestone 5 (one level's geometry + a basic renderer). It needs a decision
+  on how much of `xrRender`/`xrEngine` to bring up versus a purpose-built
+  geometry loader + RSX path, because `xrEngine` still links the unported
+  externals (LuaJIT/luabind) and the whole D3D-era renderer abstraction.
+
