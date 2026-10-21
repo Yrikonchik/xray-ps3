@@ -1,15 +1,16 @@
 /*
  * PS3-STUB: subset of the LZO 2.10 public API (lzo/lzo1x.h + lzoconf.h) that
- * src/xrCore/Compression/* uses.
+ * src/xrCore/Compression uses.
  *
  * Names, prototypes and error codes are copied from the real LZO 2.10 headers,
  * including the fact that lzo_bytep/lzo_voidp/lzo_uintp are *macros* rather
  * than typedefs - that is what makes `const lzo_bytep` mean `const unsigned
  * char*` (const pointee) and keeps xrCore's `(const lzo_byte*)` casts valid.
  *
- * Every entry point fails with LZO_E_NOT_YET_IMPLEMENTED, so nothing can be
- * compressed or decompressed on the PS3 yet (.db archives, milestone 4).
- * Delete this file once LZO 2.10 is ported (it is pure C, no assembly needed).
+ * lzo1x_decompress() is implemented for real in src/lzo1x_decompress.c (the
+ * engine needs it to read .db archives and savegames). Everything that
+ * produces a stream still fails with LZO_E_NOT_YET_IMPLEMENTED - only the PC
+ * archiver compresses. See docs/ps3/STATUS.md, milestone 4.
  */
 #ifndef PS3_STUB_LZO_LZO1X_H
 #define PS3_STUB_LZO_LZO1X_H

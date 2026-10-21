@@ -246,6 +246,70 @@ void list_alias(pcstr alias)
     emit("\n");
     FS.file_list_close(entries);
 }
+
+/* Read one file back through the locator. When the archives are parsed, the
+ * list under $game_data$ contains the archive's own entries, so this proves
+ * the container, its file table and the LZO/LzHuf decompression all work. A
+ * .ltx is preferred because configs are small - file_from_archive maps a
+ * window around the entry and the PS3 mmap stub refuses anything above
+ * 32 MiB. */
+void read_one_from_alias(pcstr alias)
+{
+    xr_vector<pstr>* entries = FS.file_list_open(alias, FS_ListFiles);
+    if (entries == nullptr)
+    {
+        emit("[ps3] archive read(%s): file_list_open FAILED\n", alias);
+        return;
+    }
+
+    pcstr chosen = nullptr;
+    for (pstr name : *entries)
+    {
+        const size_t length = xr_strlen(name);
+        if (length > 4 && 0 == xr_stricmp(name + length - 4, ".ltx"))
+        {
+            chosen = name;
+            break;
+        }
+    }
+    if (chosen == nullptr && !entries->empty())
+        chosen = (*entries)[0];
+
+    if (chosen == nullptr)
+    {
+        emit("[ps3] archive read(%s): nothing to read\n", alias);
+        FS.file_list_close(entries);
+        return;
+    }
+
+    IReader* reader = FS.r_open(alias, chosen);
+    if (reader == nullptr)
+    {
+        emit("[ps3] archive read(%s, %s): r_open FAILED\n", alias, chosen);
+    }
+    else
+    {
+        char head[32] = { 0 };
+        const size_t length = reader->length();
+        const size_t to_copy = length < sizeof(head) ? length : sizeof(head);
+        reader->r(head, to_copy);
+
+        emit("[ps3] archive read(%s, %s): %lu bytes, first bytes:", alias, chosen,
+            static_cast<unsigned long>(length));
+        for (size_t i = 0; i < to_copy; ++i)
+        {
+            const unsigned char c = static_cast<unsigned char>(head[i]);
+            if (c >= 32 && c < 127)
+                emit("%c", c);
+            else
+                emit("\\x%02x", c);
+        }
+        emit("\n");
+        FS.r_close(reader);
+    }
+
+    FS.file_list_close(entries);
+}
 } // namespace
 
 int main()
@@ -332,6 +396,8 @@ int main()
     /* Everything the scan registered at the root, archives included: this is
      * where the user's gamedata.db* files must show up. */
     list_alias("$fs_root$");
+    /* And one file read back out of the archive, if the archives parsed. */
+    read_one_from_alias("$game_data$");
 
     /* --- the engine's own log file --------------------------------------- */
     pcstr engine_log = log_name();

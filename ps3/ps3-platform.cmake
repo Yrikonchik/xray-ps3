@@ -62,6 +62,7 @@ add_library(SDL2::SDL2 ALIAS ps3platform)
 # --- LZO ------------------------------------------------------------------
 add_library(ps3lzo STATIC
     "${PS3_PLATFORM_DIR}/lzo/src/lzo_ps3_stub.c"
+    "${PS3_PLATFORM_DIR}/lzo/src/lzo1x_decompress.c"
 )
 target_include_directories(ps3lzo PUBLIC
     "${PS3_PLATFORM_DIR}/lzo/include"

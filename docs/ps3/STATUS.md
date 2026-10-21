@@ -646,3 +646,52 @@ Next:
   `XR_PLATFORM_PS3` (every on-disk format in this engine is LE), which is a
   decision to confirm before touching those headers.
 
+## 2026-10-21 - Milestone 4b: archive container + LZO1X decompression (built, not yet run)
+
+Decision taken (user): container-only byte swaps now, and our own LZO1X
+decompressor rather than vendoring LZO 2.10.
+
+Endianness (upstream, `XR_PLATFORM_PS3`-gated):
+- `open_chunk()` (POSIX branch) swaps the chunk type and size after the raw
+  `_read()`. This is the only place the .db container is read raw.
+- `archive_file_header(IReader&)` swaps `size`, `size_real`, `size_compr`,
+  `crc` and `ptr`. The rest of the container is either text (the INI header
+  chunk, id 666) or opaque file bytes, so nothing else needs a swap.
+- Helper `le_to_host()` (u16/u32, `__builtin_bswap*`) sits at the top of
+  `LocatorAPI.cpp`; other on-disk formats get their own treatment when they are
+  ported.
+- The PS3-STUB guard in `ProcessOne()` is gone, so archives are parsed again.
+
+LZO (`ps3/lzo`):
+- `lzo1x_decompress()` implemented from the LZO1X stream format in
+  `ps3/lzo/src/lzo1x_decompress.c` - no third-party code, every read and write
+  bounds-checked. Needed because archive entries can be LZO-compressed
+  (`file_from_archive` -> `rtc_decompress`, which hard-`VERIFY`s success), and
+  savegames use the same path.
+- Compression (`lzo1x_1_compress`, `lzo1x_999_compress`, the dict variants)
+  stays a stub: only the PC archiver compresses.
+- Verified on the host, not just compiled: `tools/lzo-selftest.c` compresses
+  zeros/random/repeat/text/mixed buffers (1 byte .. 1 MiB) with the real
+  liblzo2 through both `lzo1x_1_compress` and `lzo1x_999_compress`, decompresses
+  them with our file and compares - **251 round trips, 0 failures**, also clean
+  under ASan+UBSan, and truncated streams / too-small output buffers are
+  rejected instead of overflowing. Build line is in the file header.
+- Compiles clean for the PPU (`ppu-gcc -O2 -Wall -Wextra`), 1,656 bytes of text.
+
+Test (`ps3/fstest`):
+- Now lists `$fs_root$` as well (the archive files must show up there) and
+  reads one file back out of the archive: it picks the first `.ltx` from
+  `$game_data$` (small, and the mmap stub refuses windows above 32 MiB), opens
+  it through `FS.r_open()` and logs its length and first 32 bytes. That single
+  line exercises the container, the LZO/LzHuf decompression and the PS3 mmap
+  stub together.
+- Probes added for the `/app_home` question: `stat(/app_home/USRDIR/EBOOT.BIN)`,
+  `/dev_hdd0/game`, `/dev_hdd0/packages`, and a listing of the test root before
+  anything is written (so the log shows which game archives the user copied).
+
+Not yet run on hardware. Expected on the next run:
+- `file_list_open($game_data$)` non-zero and full of archive paths
+  (`configs\...`, `scripts\...`), `$fs_root$` listing shows the `.db*` files,
+  and `archive read($game_data$, <something>.ltx): N bytes, first bytes: ...`
+  prints readable text.
+
