@@ -1110,3 +1110,44 @@ Second hardware run (18:28) of the same probe:
 - The dump is on the console at `/dev_hdd0/tmp/xrtest/dump/{level,level.geom}`
   so the PC can work on the same bytes; the 4 MB `level` is the one that
   matters for the visual->buffer mapping.
+
+## 2026-10-21 - Milestone 5, step 5: visual -> container mapping settled (host, on the dumps)
+
+Work done on the two dumps the user copied to `<logs>/dump/`
+(`level` 4,094,604 B, `level.geom` 56,995,500 B). No console run.
+
+Shared code (`ps3/geom`, master):
+- `Visual` now carries the `OGF_GCONTAINER` reference (`vb_index`, `v_base`,
+  `v_count`, `ib_index`, `i_base`, `i_count`) plus `has_fastpath`;
+  `parse_visuals()` walks every OGF chunk of a visual instead of stopping at
+  `OGF_HEADER`, and rejects a container that is not 24 bytes.
+- New `tools/level-verify.cpp` re-checks a dump end to end on the PC.
+  l01_escape: **5 checks, 0 failures**.
+- Self-test covers the new fields and the short-container error; `ps3_geom_test`
+  still builds clean for the PPU; the probe logs the same summary now.
+
+What the files actually contain (this is the demo's model):
+- 11,538 visuals = 7,782 with a container + 3,756 nodes: MT1 hierrarhy 1,917
+  (`OGF_CHILDREN_L`) and MT6 LOD 1,839 (`OGF_LODDEF2`) have no container, and
+  every *leaf* visual has one.
+- Types: MT0 2,861, MT1 1,917, MT2 411, MT6 1,839, MT7 2,822, MT11 1,688.
+- Container ranges lie inside their buffers, `i_count` is always a multiple of
+  3, and **every index is below its own visual's `v_count`** - indices are
+  `v_base`-relative. That is the pairing proof: the buffers are 19 VBs and 10
+  IBs, so buffer i is not paired with buffer i.
+- **MT0/MT2 are baked world space**: the bbox of the referenced vertex range
+  equals the visual's `OGF_HEADER` bbox for all 3,272 of them (worst error
+  0.001 m). No transform needed to draw them.
+- **MT7/MT11 are trees in model space**: 2,822 MT7 visuals share 79 container
+  tuples, 1,688 MT11 visuals share 97, and their header bbox is the *instance*
+  position (e.g. data +-1.6 m vs header at z 661..667). They need per-instance
+  transforms (`OGF_TREEDEF2`) and are not drawable from a container alone.
+
+Demo consequence: draw the 3,272 MT0/MT2 visuals with an identity transform -
+4,019,745 indices = 1,339,915 triangles in 3,272 draws, from 19 VBs (36 MiB)
+and 10 IBs (18 MiB). Trees are a later step. 3,272 draws per frame is the first
+number to measure on RSX; if it is too slow, the merge (copy each visual's
+vertices into RSX-sized batches and rebase indices) is the known fix.
+
+Next: `ps3-demo` - merge master, then the RSX presentation (upload the buffers,
+one MVP, flat shading via `cgcomp`-compiled shaders, no lighting).
