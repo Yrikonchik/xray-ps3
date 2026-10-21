@@ -58,6 +58,7 @@
 #include "stream_reader.h"
 
 #include "level_format.h"
+#include "endian_swap.h"
 
 /* raw2h output: RSX microcode, compiled from ps3/demo/shaders/demo.{vcg,fcg}.
  * The generated headers have no extern "C", so the arrays are declared here. */
@@ -586,7 +587,11 @@ bool init_shaders()
     g_base_colour_const = rsxFragmentProgramGetConst(g_fpo, "baseColour");
     g_height_range_const = rsxFragmentProgramGetConst(g_fpo, "heightRange");
 
-    emit("[ps3] shaders: vp %u bytes, fp %u bytes\n", (unsigned)g_vp_ucode_size, (unsigned)g_fp_ucode_size);
+    /* Microcode lengths, not the blob sizes: the 320-byte vpo and 448-byte fpo
+     * carry the header and the constant/attribute tables in front of the code,
+     * so these numbers are always smaller (and are not a build mismatch). */
+    emit("[ps3] shaders: vp microcode %u bytes, fp microcode %u bytes\n", (unsigned)g_vp_ucode_size,
+        (unsigned)g_fp_ucode_size);
 
     if (g_mvp_const == nullptr || g_base_colour_const == nullptr || g_height_range_const == nullptr)
     {
@@ -689,6 +694,38 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
     /* --- upload to RSX -------------------------------------------------- */
 
+    /* The RSX fetches vertex and index data big-endian (PSL1GHT's own samples
+     * reorder bytes for it), and level.geom stores its payloads little-endian
+     * like every other engine file, so nothing can be copied to RSX memory as
+     * it comes out of the archive - see docs/ps3/STATUS.md, step 7. The swap
+     * runs on a cached staging buffer: RSX memory is mapped uncached, so
+     * reading it back to convert in place would be the slow way round. One
+     * buffer, sized for the largest payload, serves all 29 of them. */
+    std::size_t staging_size = 0;
+    for (const ps3geom::VertexBuffer& buffer : geometry.vertex_buffers)
+        staging_size = std::max(staging_size, static_cast<std::size_t>(buffer.data_size));
+    for (const ps3geom::IndexBuffer& buffer : geometry.index_buffers)
+        staging_size = std::max(staging_size, static_cast<std::size_t>(buffer.data_size));
+
+    void* staging = memalign(128, staging_size);
+    if (staging == nullptr)
+    {
+        emit("[ps3] out of memory for the %lu KiB upload staging buffer\n",
+            (unsigned long)(staging_size / 1024));
+        return false;
+    }
+    /* Every failure path below returns early; the size is stated as a budget
+     * (2,048 KiB for l01_escape), so it is always released. */
+    struct StagingGuard
+    {
+        void* pointer = nullptr;
+        ~StagingGuard() { free(pointer); }
+    } staging_guard{staging};
+
+    float vertex_min[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+    float vertex_max[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+    u32 insane_positions = 0;
+
     std::vector<GpuBuffer> vertex_buffers(geometry.vertex_buffers.size());
     std::vector<GpuBuffer> index_buffers(geometry.index_buffers.size());
 
@@ -700,15 +737,71 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         const ps3geom::VertexBuffer& source = geometry.vertex_buffers[i];
         GpuBuffer& target = vertex_buffers[i];
 
+        /* The draw loop binds one stride for every buffer. l01_escape uses 32
+         * bytes for all 19 of them; a level that does not is not drawable by
+         * this program. */
+        if (source.stride != kVertexStride)
+        {
+            emit("[ps3] vertex buffer %lu has stride %lu, the demo binds %lu\n", (unsigned long)i,
+                (unsigned long)source.stride, (unsigned long)kVertexStride);
+            return false;
+        }
+
         target.size = source.data_size;
         target.memory = gpu_alloc(source.data_size, "vertex buffer");
         if (target.memory == nullptr)
             return false;
-        if (!geom_source.read(source.data_offset, target.memory, source.data_size))
+        if (!geom_source.read(source.data_offset, staging, source.data_size))
         {
             emit("[ps3] reading vertex buffer %lu failed\n", (unsigned long)i);
             return false;
         }
+        if (!ps3geom::swap_vertex_payload(staging, source.vertex_count, source.stride, source.decl, 0))
+        {
+            emit("[ps3] vertex buffer %lu: declaration does not convert\n", (unsigned long)i);
+            return false;
+        }
+
+        /* Read the converted positions back on the PPU, which is big-endian
+         * like the RSX: the same four bytes give the same float as the GPU
+         * fetches. A byte order mistake shows up here, before the first frame,
+         * instead of as a triangle soup. */
+        unsigned int position_offset = 0;
+        bool have_position = false;
+        for (const ps3geom::DeclElement& element : source.decl)
+        {
+            if (element.stream == 0 && element.usage == ps3geom::VertexUsage::Position)
+            {
+                position_offset = element.offset;
+                have_position = true;
+                break;
+            }
+        }
+        if (!have_position || position_offset + 12 > source.stride)
+        {
+            emit("[ps3] vertex buffer %lu has no usable position element\n", (unsigned long)i);
+            return false;
+        }
+        const unsigned char* bytes = static_cast<const unsigned char*>(staging);
+        for (u32 vertex = 0; vertex < source.vertex_count; ++vertex)
+        {
+            const unsigned char* at = bytes + std::size_t(vertex) * source.stride + position_offset;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                float value = 0.0f;
+                std::memcpy(&value, at + axis * 4, sizeof(value));
+                /* False for NaN and for both infinities. */
+                if (!(value >= -100000.0f && value <= 100000.0f))
+                {
+                    ++insane_positions;
+                    continue;
+                }
+                vertex_min[axis] = std::min(vertex_min[axis], value);
+                vertex_max[axis] = std::max(vertex_max[axis], value);
+            }
+        }
+
+        std::memcpy(target.memory, staging, source.data_size);
         if (rsxAddressToOffset(target.memory, &target.offset) != 0)
         {
             emit("[ps3] rsxAddressToOffset failed for vertex buffer %lu\n", (unsigned long)i);
@@ -726,11 +819,13 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         target.memory = gpu_alloc(source.data_size, "index buffer");
         if (target.memory == nullptr)
             return false;
-        if (!geom_source.read(source.data_offset, target.memory, source.data_size))
+        if (!geom_source.read(source.data_offset, staging, source.data_size))
         {
             emit("[ps3] reading index buffer %lu failed\n", (unsigned long)i);
             return false;
         }
+        ps3geom::swap_index_payload(staging, source.index_count);
+        std::memcpy(target.memory, staging, source.data_size);
         if (rsxAddressToOffset(target.memory, &target.offset) != 0)
         {
             emit("[ps3] rsxAddressToOffset failed for index buffer %lu\n", (unsigned long)i);
@@ -741,8 +836,17 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
     FS.r_close(geom_stream);
 
-    emit("[ps3] uploaded %lu KiB to RSX in %lu ms\n", (unsigned long)(total_uploaded / 1024),
-        (unsigned long)(SDL_GetTicks() - upload_start));
+    emit("[ps3] uploaded %lu KiB to RSX in %lu ms (payload converted to the RSX byte order)\n",
+        (unsigned long)(total_uploaded / 1024), (unsigned long)(SDL_GetTicks() - upload_start));
+    emit("[ps3] vertex positions: (%.1f %.1f %.1f) .. (%.1f %.1f %.1f)\n", vertex_min[0], vertex_min[1],
+        vertex_min[2], vertex_max[0], vertex_max[1], vertex_max[2]);
+    if (insane_positions != 0)
+    {
+        /* Not a rendering problem to look at: the payload is wrong. */
+        emit("[ps3] %lu vertex positions are not level coordinates, refusing to draw\n",
+            (unsigned long)insane_positions);
+        return false;
+    }
     report_memory("after upload");
 
     /* --- build the draw lists ------------------------------------------- */

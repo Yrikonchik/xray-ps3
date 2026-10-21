@@ -1289,3 +1289,34 @@ including the payload):
 
 Next: the demo branch consumes it - swap while uploading - and the next hardware
 run should show the level instead of the soup.
+
+## 2026-10-21 - Milestone 5, step 8: demo uploads converted payloads (built, not run)
+
+`ps3-demo` merged `master` (step 7, the byte-order fix) and now converts every
+payload on its way into RSX memory:
+
+- `ps3/demo/main.cpp`, upload loop: `level.geom`'s 19 VBs and 10 IBs are read
+  into one cached staging buffer (sized for the largest payload, 2,048 KiB),
+  converted with `ps3geom::swap_vertex_payload()` (driven by each buffer's own
+  declaration) / `swap_index_payload()`, and only then `memcpy`-ed into the RSX
+  allocation. RSX memory is mapped uncached, so converting it in place would
+  mean reading it back through that mapping.
+- The demo now refuses to draw data it does not trust, because a wrong payload
+  is invisible in a screenshot but obvious in a number:
+  - a vertex buffer whose stride is not the 32 bytes `draw_frame()` binds is an
+    error (l01_escape uses 32 for all 19);
+  - after conversion, every position of every buffer is read back on the PPU -
+    which is big-endian like the RSX, so the same four bytes are the same float
+    as the GPU fetches - and a position outside +-100 km (or NaN/inf) makes the
+    program stop with `not level coordinates, refusing to draw`.
+  - the converted range is logged as `vertex positions: ...`, which on this
+    level must read `(-706.3 -96.9 -1132.8) .. (791.9 115.4 1284.6)` - the same
+    box the draw list reports.
+- The log line that looked like a shader mismatch is renamed:
+  `shaders: vp microcode 112 bytes, fp microcode 272 bytes`, with a comment
+  that those are the code lengths inside the 320/448-byte blobs. It cost a
+  session to re-derive; it should not cost another.
+
+Expected next log: the same numbers as the first run plus the converted vertex
+range, and a real frame rate instead of ~0 fps. Then the demo measures what it
+exists to measure: 3,272 MT0/MT2 draw calls, 4.02 M indices per frame.

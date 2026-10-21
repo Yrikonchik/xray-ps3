@@ -7,8 +7,9 @@ deliberate shortcut: it is allowed on this branch only, it must be marked
 what it costs, and what replaces it.
 
 Shared code that the demo needs is *not* a shortcut and lives on `master`
-first: the level format reader (`ps3/geom`), the RSX helpers taken from the
-PSL1GHT samples, the paging-window change in `xrCore`, the host verifier
+first: the level format reader (`ps3/geom`), the little-endian to RSX byte order
+conversion of its payloads (`ps3/geom/endian_swap`), the RSX helpers taken from
+the PSL1GHT samples, the paging-window change in `xrCore`, the host verifier
 (`tools/level-verify.cpp`).
 
 ## 1. No culling
