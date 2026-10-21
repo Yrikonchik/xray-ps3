@@ -616,11 +616,12 @@ bool parse_level_geometry(Reader& reader, Geometry& out)
         fail(out.error, "level.geom: no fsL_IB chunk");
         return false;
     }
+    // The engine keeps the two lists independent (CRender::LoadBuffers just
+    // resizes nVB and nIB from their own counts and never compares them), so a
+    // difference is legal. Report it, do not fail: the pairing check below is
+    // what actually proves the layout.
     if (out.vertex_buffers.size() != out.index_buffers.size())
-    {
-        fail(out.error, "level.geom: vertex and index buffer counts differ");
-        return false;
-    }
+        out.warnings.push_back("level.geom: vertex and index buffer counts differ");
     return true;
 }
 

@@ -1035,3 +1035,44 @@ back to `r_open`, which now fails cleanly instead of crashing.
 Next:
 - Read the hardware log, then move to the presentation step on `ps3-demo`
   (`docs/ps3/BRANCHES.md`): VB/IB into RSX memory, one MVP, flat shading.
+
+## 2026-10-21 - Milestone 5, step 3: level.geom pages on hardware; `level` parses
+
+Hardware run of the step-2 package (logs in `<logs>/`, 18:11). The
+paging path works and the `level` file is fully understood:
+
+    rs_open(level.geom) ... streamed in 1 MiB windows, 128 ms
+    user memory (with level.geom open): used 15 MiB     (+1 MiB = one window)
+    parse level.geom: FAILED, 866 ms
+    level.geom error: vertex and index buffer counts differ
+
+- `level.geom` is no longer materialized: 57 MB opened in 128 ms for 1 MiB of
+  RAM (the window), and a 57 MB re-read for the dump/parse later.
+- `level` (4 MB, `r_open`, 90 ms) parses completely and plausibly:
+  7 chunks `1(4) 4(5520) 6(4428) 7(396) 3(4065388) 2(17864) 8(948)`,
+  396 shaders, 11,538 visuals, 69 portals (all with >= 3 vertices), 24 sectors,
+  visual types MT0=2861 MT1=1917 MT2=411 MT6=1839 MT7=2822 MT11=1688,
+  bbox (-706.30 -96.88 -1132.78) .. (791.92 115.44 1284.65).
+  Sectors look sane (root visuals 9621..9665, last one with 56 portals).
+  Portal and sector layouts are therefore confirmed on real data.
+- Memory: 14 MiB used after init, 15 MiB while a window was mapped, back to
+  14 MiB after close. The whole geometry pass costs one 1 MiB window.
+
+The only failure is the equality check I added myself:
+`CRender::LoadBuffers` reads a `u32` count before the VB list and another
+before the IB list and never compares them (`nVB`/`nIB` are separate vectors,
+`getVB(id)`/`getIB(id)` are independent), so differing counts are legal. It is
+now a warning, and the probe reports the counts and chunk table even when a
+parse fails, so a failed run is diagnosable from one log.
+
+Next iteration (built, not yet run):
+- Probe also dumps the exact bytes it parsed to
+  `/dev_hdd0/tmp/xrtest/dump/level.geom` and `.../dump/level` (1 MiB steps),
+  so the PC can inspect the same file and this stops costing console runs.
+- Host has the game install at
+  `<S.T.A.L.K.E.R. installation>/`
+  (`gamedata.db0..db9`), but no loose `level.geom`: the `.db` container would
+  have to be unpacked on the PC (trivial_encryptor + LzHuf) before the dumps
+  are available, so the console dump is the cheap route for now.
+- `ps3/geom` is xrCore-free, so once `level.geom` is on the PC a one-file
+  `MemoryReader` tool reproduces every future format question on the host.

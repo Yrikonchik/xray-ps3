@@ -58,6 +58,10 @@ const char* const kRoot = "/dev_hdd0/tmp/xrtest";
 const char* const kFsLtx = "/dev_hdd0/tmp/xrtest/fsgame.ltx";
 const char* const kCmdLine = "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx";
 const char* const kLevelDirName = "l01_escape";
+/* Debug copies, so the PC can inspect the exact bytes the console parsed. */
+const char* const kDumpDir = "/dev_hdd0/tmp/xrtest/dump";
+const char* const kDumpGeom = "/dev_hdd0/tmp/xrtest/dump/level.geom";
+const char* const kDumpLevel = "/dev_hdd0/tmp/xrtest/dump/level";
 
 /* Minimal fsgame.ltx, only written when ps3_fstest has not created the full
  * one already: the aliases this probe needs are $arch_dir$ (the archives),
@@ -373,17 +377,50 @@ void parse_and_inspect(ps3geom::Reader& source, unsigned int started)
     const unsigned int parsed = SDL_GetTicks();
     emit("[ps3] parse level.geom: %s, %lu ms\n", ok ? "ok" : "FAILED", static_cast<unsigned long>(parsed - started));
     if (!ok)
-    {
         emit("[ps3] level.geom error: %s\n", geometry.error.c_str());
-        return;
-    }
 
     for (const std::string& warning : geometry.warnings)
         emit("[ps3] level.geom warning: %s\n", warning.c_str());
 
+    /* Report even a failed parse: the counts and the chunk table are what a
+     * failure needs to be diagnosed from. */
     report_geometry(geometry);
+    if (!ok)
+        return;
+
     report_first_vertices(source, geometry);
     report_pairing(source, geometry);
+}
+
+/* Copies a whole file out of the locator/stream into `path`, in 1 MiB steps,
+ * so the same data can be inspected on the PC without another console run.
+ * PS3-DEBUG: probe-only, reads the user's own game data and writes it back to
+ * the console's tmp folder. */
+bool dump_source(ps3geom::Reader& source, const char* path)
+{
+    const std::size_t step = 1024 * 1024;
+    std::vector<unsigned char> buffer(step);
+
+    std::FILE* file = std::fopen(path, "wb");
+    if (file == nullptr)
+        return false;
+
+    bool ok = true;
+    std::uint64_t done = 0;
+    const std::uint64_t total = source.size();
+    while (done < total)
+    {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(step, total - done));
+        if (!source.read(done, buffer.data(), want) || std::fwrite(buffer.data(), 1, want, file) != want)
+        {
+            ok = false;
+            break;
+        }
+        done += want;
+    }
+
+    std::fclose(file);
+    return ok;
 }
 
 } // namespace
@@ -440,6 +477,12 @@ int main()
         report_memory("with level.geom open");
 
         StreamReaderSource source(*geom_stream);
+        ensure_dir(kDumpDir);
+        const unsigned int dump_start = SDL_GetTicks();
+        const bool dumped = dump_source(source, kDumpGeom);
+        emit("[ps3] dump -> %s: %s, %lu ms\n", kDumpGeom, dumped ? "ok" : "FAILED",
+            static_cast<unsigned long>(SDL_GetTicks() - dump_start));
+
         parse_and_inspect(source, geom_opened);
 
         report_memory("with level.geom parsed");
@@ -451,6 +494,12 @@ int main()
         report_memory("with level.geom open");
 
         ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
+        ensure_dir(kDumpDir);
+        const unsigned int dump_start = SDL_GetTicks();
+        const bool dumped = dump_source(source, kDumpGeom);
+        emit("[ps3] dump -> %s: %s, %lu ms\n", kDumpGeom, dumped ? "ok" : "FAILED",
+            static_cast<unsigned long>(SDL_GetTicks() - dump_start));
+
         parse_and_inspect(source, geom_opened);
 
         report_memory("with level.geom parsed");
@@ -484,8 +533,15 @@ int main()
     {
         emit("[ps3] level: %lu bytes in RAM\n", static_cast<unsigned long>(level_reader->length()));
 
+        ps3geom::MemoryReader level_source(level_reader->begin(), level_reader->length());
+        ensure_dir(kDumpDir);
+        const unsigned int level_dump_start = SDL_GetTicks();
+        const bool level_dumped = dump_source(level_source, kDumpLevel);
+        emit("[ps3] dump -> %s: %s, %lu ms\n", kDumpLevel, level_dumped ? "ok" : "FAILED",
+            static_cast<unsigned long>(SDL_GetTicks() - level_dump_start));
+
         ps3geom::Level level;
-        const bool ok = ps3geom::parse_level(level_reader->begin(), level_reader->length(), level);
+        const bool ok = ps3geom::parse_level(level_source, level);
         const unsigned int level_parsed = SDL_GetTicks();
         emit("[ps3] parse level: %s, %lu ms\n", ok ? "ok" : "FAILED", static_cast<unsigned long>(level_parsed - level_opened));
         if (!ok)
