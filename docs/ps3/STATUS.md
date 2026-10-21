@@ -1151,3 +1151,76 @@ vertices into RSX-sized batches and rebase indices) is the known fix.
 
 Next: `ps3-demo` - merge master, then the RSX presentation (upload the buffers,
 one MVP, flat shading via `cgcomp`-compiled shaders, no lighting).
+
+## 2026-10-21 - Milestone 5, step 6: RSX demo of l01_escape (built, not yet run)
+
+Branch `ps3-demo` (see `docs/ps3/BRANCHES.md`), `master` merged in first. All
+shortcuts are listed in `docs/ps3/DEMO.md`.
+
+Master work in this step - PS3 paging window (`xrCore`):
+- `BIG_FILE_READER_WINDOW_SIZE` is 8 MiB on PS3 (1 MiB elsewhere). The step-4
+  measurement (57 MB in 10.4 s, ~2x read amplification) was dominated by 1 MiB
+  `CStreamReader` windows; the demo has to read the whole file before its first
+  frame.
+- `CStreamReader::construct()` (POSIX) clamps the window to the entry size on
+  PS3. `map()` can only clamp to the whole archive, so without this every
+  `rs_open()` of a small entry would map and read 8 MiB.
+- Cost: up to +7 MiB per open stream (198 MiB free at that point in the demo),
+  measured effect: the `uploaded ... to RSX in N ms` line of the demo log.
+
+Shaders (`ps3/demo/shaders`, branch `ps3-demo`):
+- `demo.vcg` (one `float4x4 mvp` uniform, position in, clip position + world
+  position out) and `demo.fcg` (height ramp from a `float3 baseColour` and a
+  `float4 heightRange`). 320 B vertex program, 448 B fragment program.
+- `cgcomp` (ps3dev) loads NVIDIA's `libCg` at runtime and ps3dev does not ship
+  it; the only copy on this machine is inside the Steam runtime. It works with
+  `LD_PRELOAD=$CG_LIB/libCg.so` (putting `CG_LIB` on `LD_LIBRARY_PATH` instead
+  makes an older bundled libstdc++ win and cgcomp dies on GLIBCXX_3.4.21).
+- Decision (user): commit the compiled microcode, keep the `.cg` sources, and
+  regenerate with `tools/ps3-shaders.sh` where `libCg` exists. The build reads
+  `ps3/demo/shaders/demo_shaders.c` (aligned C arrays) and needs no Cg toolkit.
+  Uniform names survive compilation - checked with `strings` on the blobs
+  (`vertexPosition`, `mvp`, `worldPosition`, `baseColour`, `heightRange`).
+- `raw2h` also emits a GAS `.s`; CMake does not enable the ASM language, and
+  teaching a cross toolchain file an assembler for 768 bytes was not worth it,
+  hence the C array.
+
+The demo program (`ps3/demo/main.cpp`, target `ps3_demo`, TITLE_ID `DEMO00001`):
+- video + RSX context (same flow as `ps3_rstest`), 1 MiB command buffer and
+  8 MiB host buffer (2 MiB / 4 MiB was never tried; 0.5 MiB / 4 MiB is what
+  ran in milestone 3),
+- xrCore locator with the same `-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx` route
+  as `ps3_fstest`/`ps3_geom_test`,
+- `level` read whole (4 MB) for the visual -> container references, `level.geom`
+  streamed (never materialized) and its 19 VBs (36 MiB) and 10 IBs (18 MiB)
+  copied straight into RSX memory - the RSX pointer is the destination of the
+  stream read, so there is no staging copy,
+- one draw per MT0/MT2 visual: vertex attribute offset = `vb_offset +
+  v_base * 32`, index range = `[i_base, i_base + i_count)` at `ib_offset +
+  i_base * 2`. That is exactly the `v_base`-relative indexing the host verifier
+  proved, so no index is ever rewritten,
+- two fragment-constant buffers, one per colour group: the colour is rewritten
+  between MT0 and MT2, and the GPU may still be reading the first one,
+- 60 s of orbiting the level's own bounding box, fps logged every 5 s, then a
+  clean `Core._destroy()`.
+
+Numbers (from the dumps, logged again at runtime): 3,272 draws, 4,019,745
+indices, 1,339,915 triangles per frame; 54.5 MiB of geometry in RSX memory plus
+10.5 MiB for the two colour and one depth buffer; 4 MB `level` + an 8 MiB
+window in main memory.
+
+Host-side check of the camera math (`/tmp` only, nothing committed): with
+`fov_y = 60 deg`, `orbit = 1.10 * extent` and `height = 0.45 * orbit`, all
+eight corners of the level bbox stay inside NDC (worst |x| 0.54, |y| 0.71) for
+the whole 26 s revolution, and the level centre projects to (0, 0) with
+`0 < z_ndc < 1`. At `0.65 * extent` the box left the screen at some angles.
+
+Build: `ps3_demo` ELF 1,974,416 B, `ps3_demo.gnpdrm.pkg` 680,048 B,
+`USRDIR/EBOOT.BIN` 664,432 B. TLS is still 0x227d8.
+
+Not yet run on hardware. What the next log should say:
+`video: 1280x720`, `rsx: colour ...`, `Core.Initialize returned`,
+`shaders: vp 320 bytes, fp 448 bytes`, `level: 4094604 bytes, 11538 visuals`,
+`level.geom: 56995500 bytes`, `uploaded 53252 KiB to RSX in N ms`,
+`MT0: 2861 draws, 587021 triangles`, `MT2: 411 draws, 752971 triangles`,
+then `frame 300: NN.N fps`.

@@ -1,0 +1,22 @@
+// Fragment program for the untextured level demo: no textures, no lights.
+//
+// The colour is a height ramp inside the level's own bounding box, tinted per
+// draw group (MT0 vs MT2), so the shape of the terrain reads without any
+// lighting and the two geometry kinds stay distinguishable.
+
+void main
+(
+	float3 worldPosition : TEXCOORD0,
+
+	uniform float3 baseColour,
+	uniform float4 heightRange, // x = level min y, y = level max y
+
+	out float4 oColor
+)
+{
+	float span = max(heightRange.y - heightRange.x, 1.0f);
+	float t = saturate((worldPosition.y - heightRange.x) / span);
+	float3 colour = lerp(baseColour * 0.25f, baseColour, t);
+
+	oColor = float4(colour, 1.0f);
+}

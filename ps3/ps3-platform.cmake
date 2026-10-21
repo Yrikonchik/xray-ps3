@@ -299,7 +299,49 @@ function(ps3_add_geom_test)
     ps3_package_executable(ps3_geom_test "xrGeom probe" "GEOMTEST1")
 endfunction()
 
+# --- milestone 5 demo: untextured level geometry on RSX (branch ps3-demo) ---
+# The shader blobs are precompiled: ps3/demo/shaders/demo.{vcg,fcg} are the
+# sources, the .s files are raw2h output from cgcomp. Nothing here needs the Cg
+# toolkit; tools/ps3-shaders.sh regenerates the blobs where libCg is available.
+function(ps3_add_demo)
+    if (NOT TARGET xrCore OR NOT TARGET xrMiscMath)
+        return()
+    endif()
+
+    add_executable(ps3_demo
+        "${PS3_PLATFORM_DIR}/demo/main.cpp"
+        "${PS3_PLATFORM_DIR}/demo/shaders/demo_shaders.c"
+    )
+
+    target_include_directories(ps3_demo PRIVATE
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_demo PRIVATE
+        xrCore
+        xrMiscMath
+        ps3geom
+        ps3sdl
+        ps3compat
+        ps3lzo
+        rsx
+        gcm_sys
+        sysutil
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    target_compile_options(ps3_demo PRIVATE -Wall)
+
+    ps3_package_executable(ps3_demo "xrDemo" "DEMO00001")
+endfunction()
+
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
 cmake_language(DEFER CALL ps3_add_geom_test)
+cmake_language(DEFER CALL ps3_add_demo)
