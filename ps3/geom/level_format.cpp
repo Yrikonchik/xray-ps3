@@ -1,6 +1,7 @@
 #include "level_format.h"
 
 #include <cstring>
+#include <utility>
 
 namespace ps3geom
 {
@@ -123,6 +124,31 @@ struct Cursor
     {
         if (need(n))
             pos += n;
+    }
+
+    // Null-terminated string, bounded by the chunk payload. A string without a
+    // terminator inside the payload fails the cursor instead of running on.
+    bool string_z(std::string& out)
+    {
+        out.clear();
+        for (;;)
+        {
+            std::uint8_t byte = 0;
+            if (!need(1) || !read_at(pos, &byte, 1))
+            {
+                ok = false;
+                return false;
+            }
+            ++pos;
+            if (byte == 0)
+                return true;
+            if (out.size() >= 4096)
+            {
+                ok = false;
+                return false;
+            }
+            out.push_back(static_cast<char>(byte));
+        }
     }
 };
 
@@ -484,12 +510,22 @@ bool parse_sectors(const Cursor& chunk, Level& out, std::string& error)
 bool parse_shaders(const Cursor& chunk, Level& out, std::string& error)
 {
     Cursor c = chunk;
-    out.shader_count = c.u32();
+    const std::uint32_t count = c.u32();
     if (!c.ok)
         return fail(error, "fsL_SHADERS: truncated");
-    // The names are not needed; just check that the count is plausible.
-    if (out.shader_count > 65536)
+    if (count > 65536)
         return fail(error, "fsL_SHADERS: implausible shader count");
+
+    out.shaders.clear();
+    out.shaders.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        std::string name;
+        if (!c.string_z(name))
+            return fail(error, "fsL_SHADERS: unterminated shader name");
+        out.shaders.push_back(std::move(name));
+    }
+    out.shader_count = count;
     return true;
 }
 } // namespace

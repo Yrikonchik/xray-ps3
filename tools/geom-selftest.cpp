@@ -389,6 +389,9 @@ void test_level()
     }
 
     check(level.shader_count == 2, "level has 2 shaders");
+    check(level.shaders.size() == 2, "the shader chunk yields 2 names");
+    check(level.shaders.size() == 2 && level.shaders[0] == "a" && level.shaders[1] == "b",
+        "shader names are read as null-terminated strings");
     check(level.visuals.size() == 2, "level has 2 visuals");
     check(level.portals.size() == 2, "level has 2 portals");
     check(level.sectors.size() == 2, "level has 2 sectors");
@@ -446,6 +449,18 @@ void test_level_errors()
             break;
         }
     }
+
+    // Shader chunk whose last name has no terminator inside the chunk.
+    Writer bad_shaders;
+    bad_shaders.u32(1);
+    bad_shaders.bytes.push_back('x');
+    bad_shaders.bytes.push_back('y');
+    Writer truncated_shaders;
+    truncated_shaders.chunk(2, bad_shaders);
+    Level unterminated;
+    check(!parse_level(truncated_shaders.bytes.data(), truncated_shaders.bytes.size(), unterminated),
+        "a shader name without a terminator is rejected");
+    check(!unterminated.error.empty(), "the unterminated shader name sets an error");
 
     // Portal chunk whose size is not a multiple of 80.
     Writer bad;

@@ -310,6 +310,64 @@ int main(int argc, char** argv)
     check(leaves_without_container == 0, "every leaf visual has an OGF_GCONTAINER", leaves_without_container, 0);
     std::printf("  note %zu node visuals without a container (MT1 hierrarhy, MT6 LOD)\n", nodes_without_container);
 
+    // Shader table. Every entry is "shader/texture_list" (r2_loader.cpp:33-52
+    // splits each name at '/'), and a visual's shader_id indexes the table.
+    std::size_t unnamed_shaders = 0;
+    std::size_t shader_ids_out_of_range = 0;
+    for (std::size_t i = 1; i < level.shaders.size(); ++i)
+        if (level.shaders[i].empty())
+            ++unnamed_shaders;
+    for (const Visual& visual : level.visuals)
+        if (visual.shader_id >= level.shaders.size())
+            ++shader_ids_out_of_range;
+
+    check(level.shaders.size() == level.shader_count, "the shader chunk holds as many names as it declares",
+        (long long)level.shaders.size(), level.shader_count);
+    check(unnamed_shaders == 0, "every shader but the reserved entry 0 has a name", (long long)unnamed_shaders, 0);
+    check(shader_ids_out_of_range == 0, "every visual's shader_id is inside the shader table",
+        (long long)shader_ids_out_of_range, 0);
+
+    // Which textures the level references, through the shaders its drawable
+    // visuals use. Lightmaps are named "lmap#N_M" and live with the level; the
+    // rest resolve under textures\.
+    std::set<std::string> base_textures;
+    std::set<std::string> lightmaps;
+    std::set<std::string> drawable_shaders;
+    for (const Visual& visual : level.visuals)
+    {
+        if (visual.type != 0 && visual.type != 2)
+            continue;
+        if (visual.shader_id >= level.shaders.size())
+            continue;
+        const std::string& name = level.shaders[visual.shader_id];
+        drawable_shaders.insert(name);
+        const std::size_t slash = name.find('/');
+        if (slash == std::string::npos)
+            continue;
+        const std::string list = name.substr(slash + 1);
+        std::size_t start = 0;
+        for (;;)
+        {
+            const std::size_t comma = list.find(',', start);
+            const std::string texture =
+                list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!texture.empty())
+            {
+                if (texture.compare(0, 5, "lmap#") == 0)
+                    lightmaps.insert(texture);
+                else
+                    base_textures.insert(texture);
+            }
+            if (comma == std::string::npos)
+                break;
+            start = comma + 1;
+        }
+    }
+    std::printf("textures: %zu distinct base, %zu lightmaps, through %zu drawable shader entries\n",
+        base_textures.size(), lightmaps.size(), drawable_shaders.size());
+    check(!base_textures.empty() && !lightmaps.empty(), "drawable visuals reference base textures and lightmaps",
+        (long long)base_textures.size(), (long long)lightmaps.size());
+
     if (argc < 3)
         return g_failures != 0 ? 1 : 0;
 

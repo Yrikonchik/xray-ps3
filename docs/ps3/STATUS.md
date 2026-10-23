@@ -1746,3 +1746,85 @@ time:
   tables live and therefore where the shader names in `level` resolve from.
 
 Build: `ps3_tex_test.gnpdrm.pkg`, `USRDIR/EBOOT.BIN` 617,712 B.
+
+## 2026-10-23 - Milestone 6, step 3: the survey works; DXT is 96 %, and a level needs 255 textures
+
+Second hardware run of the fixed survey (`ps3_textest.log`). This one answered
+the format question completely, and the shader strings turned out to name the
+textures directly.
+
+    dds: 5306 files, 5305 parsed, 1 unreadable, 5306 streamed, 0 materialized
+    tga: 0 files
+    dds largest 2048x2048, 3984 of 5305 are mipmapped
+    dds formats: DXT1 2046 (38.6%) DXT3 416 (7.8%) DXT5 2614 (49.3%)
+                 A8R8G8B8 225 (4.2%) R5G6B5 4 (0.1%)
+    dds on disk 2009 MiB, level 0 1632 MiB, full mip chains 1958 MiB
+    dds by larger dimension: <=64 546 <=128 434 <=256 1197 <=512 1763
+                             <=1024 1235 <=2048 130 >2048 0
+    levels\l01_escape: 15 dds, 29 MiB on disk, 26 MiB level 0
+    survey took 42285 ms
+
+- **95.8 % of the textures are DXT** (DXT5 49.3 %, DXT1 38.6 %, DXT3 7.8 %), so
+  the RSX samples almost the whole game natively: no PPU decode, no
+  uncompressed copy, and the archive bytes are the texture. The 229
+  uncompressed exceptions (225 A8R8G8B8 + 4 R5G6B5, 4.3 %) need a per-pixel
+  byte swap on upload but no format conversion.
+- Nothing exceeds 2048 pixels, 130 files are 2048x2048, and 3,984 of 5,305 carry
+  mip chains. `full mip chains` (1958 MiB) is slightly *below* `on disk`
+  (2009 MiB) because 51 MiB is the one unreadable file plus files that carry
+  more data than the chain this reader computes.
+- `textures\sunmask.dds` is the single unreadable file: "pixel format not
+  supported by this reader", i.e. neither DXT nor one of the RGB masks the
+  module knows. One file, not on the level path; left open rather than guessed
+  at (the next probe's missing/unreadable list would name it again if needed).
+- Cost is unchanged at 42 s for 5,306 `rs_open`+close, ~8 ms each.
+
+What the level actually references (`find_level_file` + `ps3geom`, host run on
+the l01_escape dump, so this is a property of the level file, not of the
+console):
+
+    shader chunk: count 396, parsed 396 strings, 17864 bytes consumed of 17864
+    textures: 255 distinct base, 10 lightmaps, through 340 drawable shader entries
+
+- A shader entry is `shader/texture_list` and the list is comma separated
+  (`r2_loader.cpp:33-52` splits at '/'), e.g.
+  `default/wood\wood_doski2,lmap#2_1,lmap#2_2` or
+  `def_shaders\def_vertex/grnd\grnd_zemlya_iov`. So the level file names its
+  textures; no separate material library lookup is involved for the demo's
+  MT0/MT2 draws.
+- `lmap#N_M` entries are the level's own lightmaps (the `levels\l01_escape\*.dds`
+  the survey counted: 15 files, 26 MiB level 0), the rest resolve under
+  `$game_textures$`. That is the rule the new probe section implements.
+- 340 of the 396 entries are used by drawable visuals; 255 distinct base
+  textures is the demo's texture *count* budget. The two hottest are
+  `grnd\grnd_zemlya_iov` (810 draws) and
+  `terrain\terrain_escape` + its lightmaps (654 draws).
+
+Works (shared code, `master`):
+- `ps3geom` now keeps `Level::shaders` (the names, validated: count matches,
+  every entry terminated inside the chunk, `shader_id` in range) instead of only
+  counting them; `tools/level-verify.cpp` gained three checks and a
+  base-texture/lightmap summary, and the selftest covers a name without a
+  terminator. `level-verify` on the real dump: **11 checks, 0 failures**.
+- `ps3/textest` gained a level section: it parses `level` through the locator,
+  collects the textures the drawable visuals bind, resolves each through
+  `$game_textures$` (or `$game_levels$\l01_escape\` for `lmap#*`), reads its DDS
+  header, and reports resolved/missing/unreadable, the format histogram, the
+  level-0 and full-chain totals, the eight textures with the most draws, and
+  how many were streamed vs materialized.
+
+Build: `ps3_tex_test.gnpdrm.pkg` 658,800 B, `USRDIR/EBOOT.BIN` 643,184 B
+(+25 KB for the linked `ps3geom`).
+
+Expected next log, and why it matters:
+    level l01_escape\level: 4094604 bytes, parsed, 396 shaders, 11538 visuals
+    level textures: 255 distinct base, 10 lightmaps, through 340 shader entries
+    level texture files: 265 resolved, 0 missing, 0 unreadable (265 streamed, 0 materialized)
+    level texture bytes: level 0 N MiB, full mip chains N MiB
+- The byte total is the demo's texture budget next to 54.5 MiB of geometry in
+  RSX memory. If it is small (say < 80 MiB) the demo can upload the whole set;
+  if not, the "hottest eight" list is the fallback subset, and level 0 without
+  mips saves ~20 %.
+- `0 missing` proves the `$game_textures$` / `$game_levels$` resolution rule; any
+  other number names the paths in the log and the rule gets fixed before any
+  uploader is written.

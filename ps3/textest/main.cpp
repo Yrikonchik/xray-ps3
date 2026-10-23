@@ -29,6 +29,9 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 
 #include <SDL.h>
 
@@ -37,6 +40,8 @@
 #include "FS.h"
 #include "ps3_memory_info.h"
 #include "stream_reader.h"
+
+#include "level_format.h"
 
 #include "dds.h"
 
@@ -173,14 +178,15 @@ struct DdsResult
 // materializing it and only works for uncompressed entries; r_open is the
 // fallback and is counted separately, because "textures are compressed in the
 // archive" is itself a fact worth knowing.
-DdsResult read_dds_header(pcstr name, unsigned& streamed, unsigned& materialized, unsigned long long& file_bytes)
+DdsResult read_dds_header(pcstr alias, pcstr name, unsigned& streamed, unsigned& materialized,
+    unsigned long long& file_bytes)
 {
     DdsResult result;
     file_bytes = 0;
 
     std::uint8_t bytes[128];
     bool got = false;
-    CStreamReader* stream = FS.rs_open(kAlias, name);
+    CStreamReader* stream = FS.rs_open(alias, name);
     if (stream != nullptr)
     {
         ++streamed;
@@ -194,7 +200,7 @@ DdsResult read_dds_header(pcstr name, unsigned& streamed, unsigned& materialized
     }
     else
     {
-        IReader* reader = FS.r_open(kAlias, name);
+        IReader* reader = FS.r_open(alias, name);
         if (reader == nullptr)
         {
             result.error = "the locator could not open it";
@@ -225,6 +231,265 @@ DdsResult read_dds_header(pcstr name, unsigned& streamed, unsigned& materialized
     result.ok = true;
     result.error = "";
     return result;
+}
+
+/* --- the texture set one level actually references ----------------------- */
+
+/* The demo's level. Everything below is generic apart from this name, which is
+ * only used to build the lightmap path (lightmaps live next to the level). */
+const char* const kLevelDirName = "l01_escape";
+
+/* Finds the l01_escape file ending with `tail` ("level") and returns it exactly
+ * as the locator registered it, so the probe never has to guess which separator
+ * the platform uses. Same helper as ps3/geomtest. */
+bool find_level_file(const char* tail, std::string& out)
+{
+    FS_FileSet files;
+    FS.file_list(files, "$game_levels$", FS_ListFiles, "*");
+
+    const std::size_t tail_length = std::strlen(tail);
+    for (const FS_File& file : files)
+    {
+        const char* const name = file.name.c_str();
+        if (std::strstr(name, kLevelDirName) == nullptr)
+            continue;
+        const std::size_t length = std::strlen(name);
+        if (length < tail_length)
+            continue;
+        if (0 == xr_stricmp(name + length - tail_length, tail))
+        {
+            out = name;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A shader's texture list names textures without a folder. The R1 renderer
+ * puts lightmaps ("lmap#N_M") in the level's own directory and the rest in the
+ * shared texture tree, so those are the two aliases to try. Both come from
+ * res/fsgame.ltx: $game_levels$ is $game_data$/levels/ and $game_textures$ is
+ * $game_data$/textures/. */
+void texture_path_for(const std::string& name, pcstr& alias, std::string& path)
+{
+    path = name;
+    path += ".dds";
+    if (starts_with_folders(name.c_str(), "lmap#"))
+    {
+        alias = "$game_levels$";
+        path = std::string(kLevelDirName) + "\\" + path;
+    }
+    else
+    {
+        alias = "$game_textures$";
+    }
+}
+
+/* Splits "shader/a,b,c" at the '/' and then the list at ','. Returns false when
+ * the entry carries no texture list, which is legal (the engine has shaders
+ * with none). */
+bool split_shader_entry(const std::string& entry, std::string& shader, std::vector<std::string>& textures)
+{
+    textures.clear();
+    const std::size_t slash = entry.find('/');
+    if (slash == std::string::npos)
+    {
+        shader = entry;
+        return false;
+    }
+    shader = entry.substr(0, slash);
+    std::string list = entry.substr(slash + 1);
+    std::size_t start = 0;
+    for (;;)
+    {
+        const std::size_t comma = list.find(',', start);
+        const std::string texture = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        if (!texture.empty())
+            textures.push_back(texture);
+        if (comma == std::string::npos)
+            break;
+        start = comma + 1;
+    }
+    return true;
+}
+
+void survey_level_textures()
+{
+    const unsigned start = SDL_GetTicks();
+
+    std::string level_name;
+    if (!find_level_file("level", level_name))
+    {
+        emit("[ps3] $game_levels$ has no %s level, texture set skipped\n", kLevelDirName);
+        return;
+    }
+
+    IReader* reader = FS.r_open("$game_levels$", level_name.c_str());
+    if (reader == nullptr)
+    {
+        emit("[ps3] r_open(%s) FAILED, texture set skipped\n", level_name.c_str());
+        return;
+    }
+
+    ps3geom::Level level;
+    const bool parsed = ps3geom::parse_level(reader->begin(), reader->length(), level);
+    const unsigned long level_bytes = (unsigned long)reader->length();
+    FS.r_close(reader);
+
+    emit("[ps3] level %s: %lu bytes, %s, %lu shaders, %lu visuals\n", level_name.c_str(), level_bytes,
+        parsed ? "parsed" : "PARSE FAILED", (unsigned long)level.shaders.size(),
+        (unsigned long)level.visuals.size());
+    if (!parsed)
+    {
+        emit("[ps3] level error: %s\n", level.error.c_str());
+        return;
+    }
+
+    /* Draw count per shader entry, drawable types only (the demo's MT0/MT2). */
+    std::map<unsigned, unsigned> draws_by_shader;
+    for (const ps3geom::Visual& visual : level.visuals)
+    {
+        if (visual.type != 0 && visual.type != 2)
+            continue;
+        if (visual.shader_id >= level.shaders.size())
+            continue;
+        ++draws_by_shader[visual.shader_id];
+    }
+
+    /* Distinct texture names, with the number of draws that would bind them. */
+    std::map<std::string, unsigned> base_textures;
+    std::map<std::string, unsigned> lightmaps;
+    std::vector<std::string> textures;
+    for (const auto& entry : draws_by_shader)
+    {
+        std::string shader;
+        if (!split_shader_entry(level.shaders[entry.first], shader, textures))
+            continue;
+        for (const std::string& texture : textures)
+        {
+            if (starts_with_folders(texture.c_str(), "lmap#"))
+                lightmaps[texture] += entry.second;
+            else
+                base_textures[texture] += entry.second;
+        }
+    }
+
+    emit("[ps3] level textures: %lu distinct base, %lu lightmaps, through %lu shader entries\n",
+        (unsigned long)base_textures.size(), (unsigned long)lightmaps.size(),
+        (unsigned long)draws_by_shader.size());
+
+    /* Resolve and measure them, the same header read the global survey uses. */
+    unsigned resolved = 0;
+    unsigned missing = 0;
+    unsigned unreadable = 0;
+    unsigned long long level0_total = 0;
+    unsigned long long chain_total = 0;
+    unsigned format_counts[ps3tex::format_count] = {};
+    std::vector<std::string> missing_names;
+
+    struct Sample
+    {
+        unsigned draws = 0;
+        std::string path;
+        unsigned width = 0;
+        unsigned height = 0;
+        unsigned mips = 0;
+        ps3tex::Format format = ps3tex::format_unknown;
+        unsigned long long level0 = 0;
+    };
+    std::vector<Sample> samples;
+
+    unsigned streamed = 0;
+    unsigned materialized = 0;
+
+    std::map<std::string, unsigned>* const groups[2] = {&base_textures, &lightmaps};
+    for (int group = 0; group < 2; ++group)
+    {
+        for (const auto& entry : *groups[group])
+        {
+            pcstr alias = kAlias;
+            std::string path;
+            texture_path_for(entry.first, alias, path);
+
+            unsigned long long file_bytes = 0;
+            const DdsResult result = read_dds_header(alias, path.c_str(), streamed, materialized, file_bytes);
+            if (!result.ok)
+            {
+                if (std::strcmp(result.error, "the locator could not open it") == 0)
+                {
+                    ++missing;
+                    if (missing_names.size() < 10)
+                        missing_names.push_back(path);
+                }
+                else
+                {
+                    ++unreadable;
+                    if (missing_names.size() < 10)
+                    {
+                        std::string line = path;
+                        line += " (";
+                        line += result.error;
+                        line += ")";
+                        missing_names.push_back(line);
+                    }
+                }
+                continue;
+            }
+
+            ++resolved;
+            const ps3tex::Header& header = result.header;
+            ++format_counts[header.format];
+            const unsigned long long level0 = ps3tex::level0_bytes(header);
+            level0_total += level0;
+            chain_total += ps3tex::mip_chain_bytes(header);
+
+            /* Keep the eight most used base textures: they are what a first
+             * textured frame would show most of. */
+            if (group == 0)
+            {
+                Sample sample;
+                sample.draws = entry.second;
+                sample.path = path;
+                sample.width = header.width;
+                sample.height = header.height;
+                sample.mips = header.mip_count;
+                sample.format = header.format;
+                sample.level0 = level0;
+                samples.push_back(sample);
+                if (samples.size() > 8)
+                {
+                    unsigned lowest = 0;
+                    for (unsigned i = 1; i < samples.size(); ++i)
+                        if (samples[i].draws < samples[lowest].draws)
+                            lowest = i;
+                    const unsigned newest = (unsigned)samples.size() - 1;
+                    if (samples[newest].draws > samples[lowest].draws)
+                        samples[lowest] = samples[newest];
+                    samples.pop_back();
+                }
+            }
+        }
+    }
+
+    emit("[ps3] level texture files: %u resolved, %u missing, %u unreadable (%u streamed, %u materialized)\n",
+        resolved, missing, unreadable, streamed, materialized);
+    for (const std::string& name : missing_names)
+        emit("[ps3] level texture problem: %s\n", name.c_str());
+
+    emit("[ps3] level texture formats:");
+    for (unsigned i = 0; i < ps3tex::format_count; ++i)
+        if (format_counts[i] != 0)
+            emit(" %s %u", ps3tex::format_name((ps3tex::Format)i), format_counts[i]);
+    emit("\n");
+    emit("[ps3] level texture bytes: level 0 %lu MiB, full mip chains %lu MiB\n",
+        (unsigned long)(level0_total >> 20), (unsigned long)(chain_total >> 20));
+
+    for (const Sample& sample : samples)
+        emit("[ps3] level texture hot: %s: %ux%u, %u mips, %s, level 0 %lu bytes, %u draws\n",
+            sample.path.c_str(), sample.width, sample.height, sample.mips,
+            ps3tex::format_name(sample.format), (unsigned long)sample.level0, sample.draws);
+
+    emit("[ps3] level texture survey took %lu ms\n", (unsigned long)(SDL_GetTicks() - start));
 }
 
 void survey()
@@ -331,7 +596,8 @@ void survey()
 
         ++dds_files;
         unsigned long long file_bytes = 0;
-        const DdsResult result = read_dds_header(name, dds_streamed, dds_materialized, file_bytes);
+        const DdsResult result =
+            read_dds_header(kAlias, name, dds_streamed, dds_materialized, file_bytes);
         on_disk_bytes += file_bytes;
         if (!result.ok)
         {
@@ -430,6 +696,7 @@ int main()
     report_memory("after init");
 
     survey();
+    survey_level_textures();
 
     emit("[ps3] Core._destroy()\n");
     Core._destroy();

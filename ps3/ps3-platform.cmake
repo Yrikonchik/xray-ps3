@@ -330,6 +330,7 @@ function(ps3_add_tex_test)
         xrCore
         xrMiscMath
         ps3tex
+        ps3geom
         ps3sdl
         ps3compat
         ps3lzo

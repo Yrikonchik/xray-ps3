@@ -259,6 +259,12 @@ struct Level
     std::vector<Portal> portals;
     std::vector<Visual> visuals;
 
+    // fsL_SHADERS: one name per shader entry, each of the form
+    // "shader/texture_list" (the list is comma separated). A visual's
+    // shader_id indexes this vector; entry 0 is empty because the engine
+    // reserves it (r2_loader.cpp:33-52, which splits every name at '/' into the
+    // shader name and the texture list).
+    std::vector<std::string> shaders;
     std::uint32_t shader_count = 0;
 
     // Union of the visual bounding boxes.
