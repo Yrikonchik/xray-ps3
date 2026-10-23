@@ -4,3 +4,6 @@ build/
 *.self
 *.pkg
 gamedata/
+# cgcomp byproducts (ps3/demo/shaders)
+*.vpo
+*.fpo

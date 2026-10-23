@@ -1,0 +1,78 @@
+/*
+ * DDS header reader for the PS3 port.
+ *
+ * The level's textures live in gamedata's .db archives as .dds and .tga. A DDS
+ * file starts with the 4-byte magic "DDS " and a 124-byte header, all
+ * little-endian; the PPU is big-endian, so nothing here casts the file onto a
+ * struct - every field is assembled from bytes, the same rule as ps3/geom.
+ *
+ * What this module answers is the question the texture budget depends on: which
+ * pixel format the game's textures are in. The RSX samples DXT1/DXT3/DXT5
+ * natively (GCM_TEXTURE_FORMAT_COMPRESSED_DXT1 and friends), so if the archives
+ * are DXT there is no PPU decode step and no uncompressed copy in memory at
+ * all - the compressed bytes go straight to RSX memory.
+ *
+ * Deliberately free of xrCore and PSL1GHT so tools/dds-selftest.cpp can build
+ * it with the host compiler and check it against synthetic headers.
+ */
+
+#ifndef PS3TEX_DDS_H
+#define PS3TEX_DDS_H
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ps3tex
+{
+enum Format : std::uint8_t
+{
+    format_unknown = 0,
+    format_dxt1, // BC1, 8 bytes per 4x4 block
+    format_dxt3, // BC2, 16
+    format_dxt5, // BC3, 16
+    format_a8r8g8b8,
+    format_x8r8g8b8,
+    format_a8b8g8r8,
+    format_x8b8g8r8,
+    format_r5g6b5,
+    format_a1r5g5b5,
+    format_count
+};
+
+// One parsed header. Sizes are computed from the dimensions rather than taken
+// from dwPitchOrLinearSize, which archivers write inconsistently for mipmapped
+// surfaces.
+struct Header
+{
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t mip_count = 1; // 1 when DDSD_MIPMAPCOUNT is not set
+    std::uint32_t flags = 0;
+    std::uint32_t fourcc = 0;      // as stored: 'D','X','T','1' read little-endian
+    std::uint32_t pitch = 0;       // dwPitchOrLinearSize, for logging only
+    std::uint32_t data_offset = 0; // first byte of pixel data (128)
+    Format format = format_unknown;
+};
+
+// Bytes per 4x4 block for a DXT format, 0 otherwise.
+std::uint32_t bytes_per_block(Format format);
+
+bool is_compressed(Format format);
+
+const char* format_name(Format format);
+
+// Bytes of mip level 0, and of the whole chain including level 0. For a
+// compressed format this is the block count times the block size; for an
+// uncompressed one it is width * height * bytes per pixel per level.
+std::uint64_t level0_bytes(const Header& header);
+
+std::uint64_t mip_chain_bytes(const Header& header);
+
+// Validates and parses. On failure returns false and points `error` at a static
+// reason string; `header` is left untouched. A file whose pixel format this
+// module does not know is a failure (`format_unknown`).
+bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, const char** error);
+
+} // namespace ps3tex
+
+#endif // PS3TEX_DDS_H

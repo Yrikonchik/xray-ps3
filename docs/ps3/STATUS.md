@@ -1616,3 +1616,68 @@ the committed tree must equal the binary that produced the log above:
   compiler fold the just-written bytes into a constant);
 - `trace()` formats `SDL_GetTicks()` (a `u32`) with `%lu`; `%u` is the correct
   specifier.
+
+## 2026-10-23 - Milestone 6, step 1: DDS header reader + texture survey (built, not run)
+
+Milestone 5 drew the level untextured, so the next question is what the level's
+textures actually are, and it is not answerable by guessing: the RSX samples
+DXT1/DXT3/DXT5 natively (`GCM_TEXTURE_FORMAT_COMPRESSED_DXT1` and friends in
+`rsx/gcm_sys.h`), which would mean the archive bytes go straight into RSX memory
+with no PPU decode and no uncompressed copy, while a TGA or uncompressed-DDS set
+would need a decode step and four times the memory. Both are plausible for a
+2007 D3D9 title, so this step measures it on master (this is shared work, not a
+demo shortcut) before any texture code is designed.
+
+Works (host-side so far):
+- `ps3/tex/dds.{h,cpp}` - a DDS header reader with no xrCore and no PSL1GHT
+  dependency, in the same shape as `ps3/geom`: every field is assembled from
+  bytes because a DDS header is little-endian and the PPU is big-endian. It
+  reports format (DXT1/DXT3/DXT5, A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8,
+  R5G6B5, A1R5G5B5), dimensions, mip count, the pixel-data offset (128), and
+  computes level-0 and full-mip-chain byte counts from the dimensions rather
+  than trusting `dwPitchOrLinearSize`, which archivers write inconsistently.
+  Odd sizes are handled the way the hardware does: a mip smaller than one 4x4
+  block still costs one block.
+- `tools/dds-selftest.cpp` - builds synthetic headers and checks 29 assertions:
+  the parsed fields of a DXT1 256x256 9-mip header, a DXT5 128x64 without
+  `DDSD_MIPMAPCOUNT`, an uncompressed A8R8G8B8 with 3 mips, X8R8G8B8 mask
+  detection, R5G6B5, a 4-level DXT1 chain where every level is one block, and
+  nine rejection paths (truncated header, bad magic, header size 120, pixel
+  format size 24, zero width, width > 8192, 20 mips, a `DX10` extended header, a
+  TGA renamed to `.dds`). **All checks pass.** Two expectations written from
+  memory were wrong (10,944 vs the correct 43,704 bytes for the 256x256 chain,
+  14,336 vs 10,752 for the 3-mip RGBA chain) and were recomputed independently
+  with a Python script before the test was changed - the implementation was
+  right, the arithmetic in the test was not.
+- `ps3/textest` (target `ps3_tex_test`, package `ps3_tex_test.gnpdrm.pkg`,
+  TITLE_ID `TEXTEST01`) - the survey: walks every file in `$game_data$` through
+  the real locator, counts an extension histogram (20 slots), counts files under
+  `textures\`, and for every `.dds` reads the 128-byte header - `rs_open` first,
+  `r_open` as the fallback - then prints format/dimension/mip histograms,
+  on-disk vs level-0 vs full-chain byte totals, and eight real entries. The two
+  open counters (`streamed`, `materialized`) also answer a separate question:
+  whether textures are stored compressed inside the archives.
+- Progress is printed every 2,000 files, so a truncated log still says how far
+  the walk got, and memory is reported before and after `Core.Initialize`.
+
+Build: `ps3_tex_test` ELF links, `ps3_tex_test.gnpdrm.pkg` 632,624 B,
+`USRDIR/EBOOT.BIN` 617,008 B.
+
+Expected log next run:
+    [ps3] user memory (before init): total 209 MiB, ...
+    [ps3] $game_data$: 29879 files
+    [ps3] ... 2000 files walked, N dds
+    [ps3] extensions (N distinct): dds ..., tga ..., ogf ..., ...
+    [ps3] dds: N files, N parsed, 0 unreadable, N streamed, 0 materialized
+    [ps3] dds formats: DXT1 N (x%), DXT5 N (y%), ...
+    [ps3] dds level 0 total N MiB, full mip chains N MiB
+    [ps3] e.g. textures\...\x.dds: 512x512, 9 mips, level 0 131072 bytes, DXT1
+
+What each answer means for the design:
+- Mostly DXT5/DXT1 with mip chains: upload the archive bytes as they are, RSX
+  does the decode, and the budget is the on-disk total (level 0 chains only if
+  we drop mips). This is the cheap path and it keeps `ps3/tex` to a header
+  reader.
+- A large uncompressed or TGA share: a decode step and 4x memory per texture is
+  forced, and the level's texture set has to be budgeted per level (54.5 MiB of
+  geometry already lives in RSX memory for `l01_escape`).
