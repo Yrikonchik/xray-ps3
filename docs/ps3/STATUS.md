@@ -1320,3 +1320,165 @@ payload on its way into RSX memory:
 Expected next log: the same numbers as the first run plus the converted vertex
 range, and a real frame rate instead of ~0 fps. Then the demo measures what it
 exists to measure: 3,272 MT0/MT2 draw calls, 4.02 M indices per frame.
+
+## 2026-10-21 - Milestone 5, step 9: the blank screen was a missing viewport
+
+The step-8 package ran on hardware (log: `ps3_demo.log`): the payload fix
+worked exactly as designed - 59.6-59.9 fps, and
+
+    uploaded 55297 KiB to RSX in 2295 ms (payload converted to the RSX byte order)
+    vertex positions: (-706.3 -96.9 -1132.8) .. (791.9 115.4 1284.6)
+
+which is the level's own bounding box to the millimetre. The screen, however,
+showed only the clear colour (`0x00101820`, the dark blue-grey that was
+mistaken for black) for 60 s and then the XMB.
+
+Cause: **the demo never called `rsxSetViewport()`.** The RSX viewport transform
+is not part of the surface or the clip rectangle; it powers up as a 4096x4096
+target (`rsxSetViewport` doc block, `rsx/commands_inc.h:290-297`: scale
+`(2048, 2048, 0.5, 0)`, offset `(2048, 2048, 0.5, 0)`), and
+`rsxSetViewportClip()` only writes `NV40TCL_VIEWPORT_CLIP_HORIZ`
+(`librsx/commands_impl.h:251-260`) - it does not touch the scale or the offset.
+So the scene was projected into a 4096x4096 screen and the 1280x720 target only
+showed its top-left corner: NDC x in [-1, -0.375] and y in [0.65, 1], which for
+this camera is empty sky. The 3,272 draws therefore rasterised almost nothing,
+which is also why the frame rate was a full 60 fps - the number was a warning
+sign, not a good result.
+
+Fixes and bring-up aids (all `ps3-demo`):
+- `draw_frame()` now sets the viewport every frame (y scale negated, so NDC +y
+  is up - the same values as the PSL1GHT `rsxtest` sample's `setDrawEnv()`),
+  and sets the rest of that sample's state explicitly: colour mask, shade model,
+  front face, `rsxSetZMinMaxControl(GCM_FALSE, GCM_TRUE, GCM_FALSE)` and the
+  six user clip planes disabled.
+- The vertex attribute slot is no longer assumed: `rsxVertexProgramGetAttrib(
+  vpo, "vertexPosition")->index` is logged and used
+  (`rsxVertexProgramGetAttribIndex` is declared in the header but is not in
+  `librsx.a` - checked with `ppu-nm`).
+- `docs/ps3/DEMO.md` entries 7 and 8: a magenta clip-space marker triangle drawn
+  with `mvp = identity` after the level (needs only the vertex program, the
+  viewport and the draw path), and a one-shot framebuffer readback on frame 30
+  that logs how many pixels differ from the clear colour, their bounding box and
+  a sample value.
+
+Expected in the next log:
+    shaders: vertexPosition is attribute 0
+    framebuffer N: corner 0x00101820, <large> of 921600 pixels differ ..., x 0..1279, y 0..719
+and a screen that shows the Cordon plus the magenta marker. If the readback
+count is 0 but the log is otherwise complete, the GPU is not drawing at all and
+the marker/level data are both innocent; if the count is large but the screen is
+still clear-coloured, the fault is on the display/flip side, not in the
+pipeline.
+
+Build: `ps3_demo` ELF 1,974,416 B, `ps3_demo.gnpdrm.pkg` 683,248 B,
+`USRDIR/EBOOT.BIN` 667,632 B, TLS unchanged at 0x227d8.
+
+## 2026-10-23 - Step 10: the hard crash after the shader line; trace build
+
+Hardware: the step-9 package stopped right after
+`shaders: vertexPosition is attribute 0`. Black screen (the TV lost the
+signal), HDD blinking, no return to the XMB. `emit()` flushes stdout and the
+log after every line, so the log genuinely ends there, and the step-8 package
+(which reached 300 frames) differs only by the new code: the attribute lookup,
+a third fragment-constant allocation and `init_marker()`.
+
+Ruled out, with evidence (no console time spent):
+
+- **The attribute lookup worked** (it printed index 0), so it is not the
+  lookup itself.
+- **Tiny `rsxMemalign` allocations.** The PSL1GHT heap (`librt/heap.c`,
+  `heapAllocateAligned`/`__heap_block_split`) runs with
+  `page_size = CPU_ALIGNMENT = PPU_ALIGNMENT = 8`, `HEAP_BLOCK_HEADER_SIZE` 16,
+  `HEAP_BLOCK_ALLOC_BONUS` 8, so `min_block_size = 30` and tiny blocks are
+  legal. It was compiled for the host with spinlock stubs
+  (`/tmp/opencode/heaptest`, not committed) and fed the demo's exact sequence -
+  3 display buffers, 3 x 272-byte constants, the 96 + 6-byte marker buffers,
+  then 2 MB + 6 KB geometry buffers - for 6 heap sizes x 8 base alignments,
+  validating the free list and the block chain after every allocation:
+  **48 runs, 0 failures**. The 6-byte allocation does not corrupt the heap.
+- Stack: `main`'s frame is 1,488 bytes (`ppu-objdump`); the crash is not a
+  stack overflow in the demo's own code.
+- RSX heap size: step 8 already uploaded 55 MB into it, so exhaustion is not
+  plausible at 10.5 MB of display buffers.
+
+Built (not yet run): the log is now a trace, because the level load is the one
+silent stretch (its first line comes after `r_open` + parse) and a crash there
+is indistinguishable from a crash in `init_marker()`:
+
+- `trace()` in `ps3/demo/main.cpp` writes `[ps3] >> <ms> ms: <step>` and
+  flushes, *before* each step (never after), so the last line of a truncated
+  log names the call that was entered. It covers the program setup, every
+  fragment-constant allocation (with the pointer and the offset), the marker's
+  allocation / fill / `rsxAddressToOffset`, the level search / `r_open` /
+  parse / `rs_close` (and the same for `level.geom`), every vertex and index
+  buffer upload, frame 0 and the frame-30 readback.
+- `init_marker()` now allocates **one** 4 KiB RSX block (vertices at 0,
+  indices at byte 128) instead of two sub-128-byte blocks, and it no longer
+  aborts the demo: `g_marker_ready` skips the marker, the level is still drawn.
+- The marker is allocated *after* `load_level()`, so it cannot hide the level
+  log.
+- `demo_exit()`: every exit path waits for the last flip, calls `rsxFinish`,
+  closes the log and returns - a failed run should now come back to the XMB
+  instead of looking like a hang, and the log says `demo exiting with N`.
+
+Build: `ps3_demo.gnpdrm.pkg`, `USRDIR/EBOOT.BIN` 668,720 B (the trace strings
+cost ~1 KB). Next: read the log - the last `>>` line names the failing call.
+
+## 2026-10-23 - Step 11: trace run - the crash is the marker's first store
+
+The step-10 trace build ran on hardware (log: `<logs>/ps3_demo.log`).
+Same symptom as before: black screen, HDD LED blinking, no return to the XMB.
+The log is complete up to the marker and ends there:
+
+    uploaded 55297 KiB to RSX in 2204 ms (payload converted to the RSX byte order)
+    vertex positions: (-706.3 -96.9 -1132.8) .. (791.9 115.4 1284.6)
+    user memory (after upload): total 209 MiB, available 179 MiB, used 29 MiB
+    MT0: 2861 draws, 587021 triangles
+    MT2: 411 draws, 752994 triangles
+    frame: 3272 draws, 1340015 triangles
+    drawable bbox: (-706.3 -96.9 -1132.8) .. (791.9 115.4 1284.6)
+    >> 1752013169 ms: marker: init_marker()
+    >> 1752013169 ms: marker: allocating one RSX block
+    >> marker: filling 3 vertices at ca96f7c0
+
+So the whole load path is now proven on hardware: 55,297 KiB (56.6 MB) of
+converted geometry copied into RSX memory in 2.2 s, the vertex range equal to
+the level's bbox to the millimetre, 3,272 draws / 1,340,015 triangles built,
+memory at 29 MiB of 209. The 4 KiB marker `rsxMemalign(64, 4096)` returns
+`0xca96f7c0` and **the first PPU store into it is where the program dies** -
+inside the fill loop of `init_marker()`, since `marker: filling 3 indices` (the
+next line) never printed. `demo_exit()` never ran either (no `demo exiting with
+0`), so the process is destroyed without any C++ unwinding, which is the
+signature of a kernel-level exception, not an `abort()`.
+
+Ruled out for this entry (host evidence only, no console time spent):
+- **The address is legitimate.** The fragment-constant pointers
+  (`cdf72e00/cdf72cc0/cdf72b80`) minus their printed offsets put
+  `localAddress` at `0xc0000000`, so the marker is at offset `0xa96f7c0`
+  (177.6 MB) - inside the 256 MB window. It is 64-byte aligned (`0x7c0`).
+  The geometry span ends at about `0xa972f80` (constants at `0xdf72b80` minus
+  the 0x3601c00 bytes uploaded), so the marker sits ~14 KB below the last VB/IB
+  block: exactly where the next allocation after 56 MB of geometry belongs.
+- **The stores are ordinary.** `std::memset(vertex, 0, 32)` plus three `float`
+  stores compile to four `std` (8-byte) and three `stfs` (4-byte) stores at
+  `-mcpu=cell -O2` - no `dcbz`, no vector stores, all naturally aligned inside
+  the block. (Checked by compiling the same construct standalone.)
+- Still ruled out from step 10: the attribute lookup, tiny `rsxMemalign`
+  allocations (heap swept on the host over the demo's exact sequence, 48 runs,
+  0 failures), stack size (`main`'s frame is 1,488 B), RSX heap exhaustion.
+
+What is left as a hypothesis, and is deliberately *not* a conclusion: the
+geometry path has only ever written RSX memory through `memcpy`, so a 56 MB
+`memcpy` is proven and a hand-written store loop is not. The cheap way to test
+that is to build the marker's 3 vertices and 3 indices in main RAM and
+`memcpy` them into the 4 KiB block - the same operation class that is already
+known to work - with a trace on each side of the memcpy. If that still dies,
+the next refinement is per-store tracing (the `memset` 8-byte stores vs the
+`stfs` 4-byte stores) and logging the geometry span next to the marker offset
+to prove the block does not overlap a geometry allocation.
+
+Open question for the next session, worth answering from the PSL1GHT sources
+before another console run: whether a PPU store into the RSX local-memory
+window at `0xc0000000 + offset` can fault for reasons other than a bad address
+(the mapping's attributes, and what `rsxMemalign` does when the heap has been
+allocated downward by 56 MB).

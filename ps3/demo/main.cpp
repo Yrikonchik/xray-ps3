@@ -77,6 +77,7 @@ constexpr u32 kCommandBufferSize = 1u * 1024 * 1024;
 constexpr u32 kHostBufferSize = 8u * 1024 * 1024;
 constexpr u32 kFrameBufferCount = 2;
 constexpr u32 kClearColourDepth = 0xffffff00;
+constexpr u32 kClearColour = 0x00101820;
 constexpr u32 kDemoSeconds = 60;
 constexpr u32 kVertexStride = 32; /* SoC R2 vertex: float3 position at 0 */
 
@@ -84,6 +85,17 @@ constexpr u32 kVertexStride = 32; /* SoC R2 vertex: float3 position at 0 */
  * space (docs/ps3/STATUS.md, step 5). */
 constexpr std::uint8_t kDrawableTypes[] = {0, 2};
 constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTypes[0]);
+
+/* PS3-DEMO: bring-up aids, see docs/ps3/DEMO.md entries 7 and 8.
+ * kMarkerConstant gets its own fragment-constant buffer because the GPU may
+ * still be reading a group's buffer when the marker sets its colour. */
+constexpr u32 kMarkerConstant = kDrawableGroupCount;
+constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 1;
+constexpr u32 kMarkerIndexCount = 3;
+constexpr u32 kMarkerVertexCount = 3;
+/* The frame whose readback is reported (0 = none). The first frames are
+ * displayed but the readback costs ~100 ms, so it happens once. */
+constexpr u32 kReadbackFrame = 30;
 
 const char* const kLogCandidates[] =
 {
@@ -103,6 +115,8 @@ u32 g_display_width = 0;
 u32 g_display_height = 0;
 u32 g_color_pitch = 0;
 u32 g_color_offset[kFrameBufferCount] = {};
+/* PPU mapping of the colour buffers, for the one-shot frame readback. */
+void* g_color_buffer[kFrameBufferCount] = {};
 u32 g_depth_pitch = 0;
 u32 g_depth_offset = 0;
 
@@ -132,6 +146,15 @@ void emit(const char* format, ...)
         std::fputs(buffer, g_log);
         std::fflush(g_log);
     }
+}
+
+/* PS3-DEMO: bring-up trace. Every line is flushed, so after a hard crash the
+ * last line of the log names the call that was entered. The trace prints
+ * *before* a step, never after it, so a step that faulted is never credited.
+ * The timestamp is the SDL tick count, which is what the fps lines use too. */
+void trace(const char* step)
+{
+    emit("[ps3] >> %lu ms: %s\n", (unsigned long)SDL_GetTicks(), step);
 }
 
 void open_log()
@@ -316,6 +339,7 @@ bool init_rsx(void* host_buffer)
             return false;
         }
 
+        g_color_buffer[i] = buffer;
         gcmSetDisplayBuffer((u8)i, g_color_offset[i], g_color_pitch, (u16)g_display_width, (u16)g_display_height);
     }
 
@@ -568,13 +592,33 @@ rsxProgramConst* g_height_range_const = nullptr;
 float g_level_min_y = 0.0f;
 float g_level_max_y = 0.0f;
 
-/* Two fragment-program constant buffers: the colour is rewritten between the
- * MT0 and MT2 groups, and the GPU may still be reading the first one. */
-u32* g_fp_buffer[kDrawableGroupCount] = {};
-u32 g_fp_offset[kDrawableGroupCount] = {};
+/* Fragment-program constant buffers: one per colour group (the colour is
+ * rewritten between MT0 and MT2, and the GPU may still be reading the first)
+ * plus one for the marker. */
+u32* g_fp_buffer[kFragmentConstantCount] = {};
+u32 g_fp_offset[kFragmentConstantCount] = {};
+
+/* Vertex-program attribute slot of the position input, taken from the compiled
+ * program (rsxVertexProgramGetAttrib) instead of assuming ATTR0. */
+u32 g_position_attrib = GCM_VERTEX_ATTRIB_POS;
+
+/* PS3-DEMO: the clip-space marker triangle (entry 7 of docs/ps3/DEMO.md). */
+struct MarkerVertex
+{
+    float position[3];
+    float unused[5];
+};
+static_assert(sizeof(MarkerVertex) == kVertexStride, "the marker vertex must match kVertexStride");
+
+u32 g_marker_vertex_offset = 0;
+u32 g_marker_index_offset = 0;
+/* The marker is a bring-up aid: if its allocation fails the level is still
+ * drawn, so the flag guards the marker's draw rather than the whole demo. */
+bool g_marker_ready = false;
 
 bool init_shaders()
 {
+    trace("shaders: resolving the program blobs");
     /* The RSX API takes non-const program pointers but does not write through
      * them; the blobs themselves are const. */
     g_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(demo_vpo));
@@ -582,6 +626,14 @@ bool init_shaders()
 
     rsxVertexProgramGetUCode(g_vpo, &g_vp_ucode, &g_vp_ucode_size);
     g_mvp_const = rsxVertexProgramGetConst(g_vpo, "mvp");
+
+    const rsxProgramAttrib* position_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexPosition");
+    if (position_attrib == nullptr)
+    {
+        emit("[ps3] shaders: the vertex program has no vertexPosition attribute\n");
+        return false;
+    }
+    g_position_attrib = position_attrib->index;
 
     rsxFragmentProgramGetUCode(g_fpo, &g_fp_ucode, &g_fp_ucode_size);
     g_base_colour_const = rsxFragmentProgramGetConst(g_fpo, "baseColour");
@@ -592,6 +644,7 @@ bool init_shaders()
      * so these numbers are always smaller (and are not a build mismatch). */
     emit("[ps3] shaders: vp microcode %u bytes, fp microcode %u bytes\n", (unsigned)g_vp_ucode_size,
         (unsigned)g_fp_ucode_size);
+    emit("[ps3] shaders: vertexPosition is attribute %u\n", (unsigned)g_position_attrib);
 
     if (g_mvp_const == nullptr || g_base_colour_const == nullptr || g_height_range_const == nullptr)
     {
@@ -601,21 +654,83 @@ bool init_shaders()
         return false;
     }
 
-    for (u32 i = 0; i < kDrawableGroupCount; ++i)
+    for (u32 i = 0; i < kFragmentConstantCount; ++i)
     {
+        emit("[ps3] >> shaders: allocating fragment constants %u/%u (%u bytes)\n", (unsigned)(i + 1),
+            (unsigned)kFragmentConstantCount, (unsigned)g_fp_ucode_size);
         g_fp_buffer[i] = static_cast<u32*>(rsxMemalign(64, g_fp_ucode_size));
         if (g_fp_buffer[i] == nullptr)
         {
             emit("[ps3] shaders: out of RSX memory for fragment constants\n");
             return false;
         }
+        emit("[ps3] >> shaders: copying fragment constants %u/%u to %lx\n", (unsigned)(i + 1),
+            (unsigned)kFragmentConstantCount, (unsigned long)(std::uintptr_t)g_fp_buffer[i]);
         std::memcpy(g_fp_buffer[i], g_fp_ucode, g_fp_ucode_size);
+        emit("[ps3] >> shaders: address to offset for fragment constants %u/%u\n", (unsigned)(i + 1),
+            (unsigned)kFragmentConstantCount);
         if (rsxAddressToOffset(g_fp_buffer[i], &g_fp_offset[i]) != 0)
         {
             emit("[ps3] shaders: rsxAddressToOffset failed for fragment constants\n");
             return false;
         }
     }
+    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u)\n", (unsigned)g_fp_offset[0],
+        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant]);
+    return true;
+}
+
+/* PS3-DEMO: a clip-space triangle that does not depend on the level, the
+ * camera or any vertex payload. It only needs the vertex program, the viewport
+ * and the draw path to work, so "marker visible, level not" and "nothing at
+ * all" are different answers. Drawn with mvp = identity, so its positions are
+ * already clip coordinates. */
+constexpr u32 kMarkerBlockBytes = 4096;
+constexpr u32 kMarkerIndexOffset = 128; /* 64-byte aligned, after 3 vertices */
+
+bool init_marker()
+{
+    trace("marker: allocating one RSX block");
+    std::uint8_t* block = static_cast<std::uint8_t*>(rsxMemalign(64, kMarkerBlockBytes));
+    if (block == nullptr)
+    {
+        emit("[ps3] marker: out of RSX memory\n");
+        return false;
+    }
+    MarkerVertex* vertices = reinterpret_cast<MarkerVertex*>(block);
+    u16* indices = reinterpret_cast<u16*>(block + kMarkerIndexOffset);
+
+    /* Upper middle of the screen, 0.25 in clip units either side. z = 0.5 is in
+     * front of the level (its z is within a percent of the far plane). */
+    static const float kTriangle[kMarkerVertexCount][3] =
+    {
+        {0.00f, 0.55f, 0.5f},
+        {-0.25f, 0.10f, 0.5f},
+        {0.25f, 0.10f, 0.5f},
+    };
+    emit("[ps3] >> marker: filling 3 vertices at %lx\n", (unsigned long)(std::uintptr_t)vertices);
+    for (u32 vertex = 0; vertex < kMarkerVertexCount; ++vertex)
+    {
+        std::memset(&vertices[vertex], 0, sizeof(MarkerVertex));
+        for (int axis = 0; axis < 3; ++axis)
+            vertices[vertex].position[axis] = kTriangle[vertex][axis];
+    }
+    emit("[ps3] >> marker: filling 3 indices at %lx\n", (unsigned long)(std::uintptr_t)indices);
+    for (u32 index = 0; index < kMarkerIndexCount; ++index)
+        indices[index] = (u16)index;
+
+    emit("[ps3] >> marker: address to offset\n");
+    u32 block_offset = 0;
+    if (rsxAddressToOffset(block, &block_offset) != 0)
+    {
+        emit("[ps3] marker: rsxAddressToOffset failed\n");
+        return false;
+    }
+    g_marker_vertex_offset = block_offset;
+    g_marker_index_offset = block_offset + kMarkerIndexOffset;
+    g_marker_ready = true;
+    emit("[ps3] marker: ready, block offset %u, vertices %u, indices %u\n", (unsigned)block_offset,
+        (unsigned)g_marker_vertex_offset, (unsigned)g_marker_index_offset);
     return true;
 }
 
@@ -625,6 +740,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     ps3geom::Geometry geometry;
 
     std::string level_name;
+    trace("level: searching $game_levels$ for the level file");
     if (!find_level_file("level", level_name))
     {
         emit("[ps3] level file not found under $game_levels$\n");
@@ -632,6 +748,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     }
 
     const u32 level_start = SDL_GetTicks();
+    emit("[ps3] >> level: opening %s\n", level_name.c_str());
     IReader* level_reader = FS.r_open("$game_levels$", level_name.c_str());
     if (level_reader == nullptr)
     {
@@ -640,8 +757,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     }
 
     const std::size_t level_bytes = level_reader->length();
+    emit("[ps3] >> level: opened, %lu bytes, parsing\n", (unsigned long)level_bytes);
     ps3geom::MemoryReader level_source(level_reader->pointer(), level_reader->length());
     const bool level_ok = ps3geom::parse_level(level_source, level);
+    emit("[ps3] >> level: closing the reader\n");
     FS.r_close(level_reader);
 
     if (!level_ok)
@@ -659,12 +778,14 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     /* --- level.geom ---------------------------------------------------- */
 
     std::string geom_name;
+    trace("level.geom: searching $game_levels$ for the geometry file");
     if (!find_level_file("level.geom", geom_name))
     {
         emit("[ps3] level.geom not found under $game_levels$\n");
         return false;
     }
 
+    emit("[ps3] >> level.geom: rs_open %s\n", geom_name.c_str());
     CStreamReader* geom_stream = FS.rs_open("$game_levels$", geom_name.c_str());
     if (geom_stream == nullptr)
     {
@@ -673,6 +794,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     }
 
     const u32 geom_start = SDL_GetTicks();
+    trace("level.geom: parsing (streamed)");
     StreamReaderSource geom_source(*geom_stream);
     const bool geom_ok = ps3geom::parse_level_geometry(geom_source, geometry);
     emit("[ps3] level.geom: %lu bytes, parsed in %lu ms\n", (unsigned long)geom_stream->length(),
@@ -714,6 +836,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             (unsigned long)(staging_size / 1024));
         return false;
     }
+    emit("[ps3] >> upload: staging buffer %lu KiB at %lx\n", (unsigned long)(staging_size / 1024),
+        (unsigned long)(std::uintptr_t)staging);
     /* Every failure path below returns early; the size is stated as a budget
      * (2,048 KiB for l01_escape), so it is always released. */
     struct StagingGuard
@@ -748,6 +872,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         }
 
         target.size = source.data_size;
+        emit("[ps3] >> vertex buffer %lu/%lu: %lu bytes\n", (unsigned long)(i + 1),
+            (unsigned long)geometry.vertex_buffers.size(), (unsigned long)source.data_size);
         target.memory = gpu_alloc(source.data_size, "vertex buffer");
         if (target.memory == nullptr)
             return false;
@@ -816,6 +942,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         GpuBuffer& target = index_buffers[i];
 
         target.size = source.data_size;
+        emit("[ps3] >> index buffer %lu/%lu: %lu bytes\n", (unsigned long)(i + 1),
+            (unsigned long)geometry.index_buffers.size(), (unsigned long)source.data_size);
         target.memory = gpu_alloc(source.data_size, "index buffer");
         if (target.memory == nullptr)
             return false;
@@ -942,8 +1070,28 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
 {
+    /* The RSX viewport transform starts at 2048x2048 with an offset of
+     * (2048, 2048) - a 4096x4096 target - so without this call a 1280x720
+     * frame only shows the top left corner of the projection (which is empty
+     * for this scene). rsxSetViewportClip only sets the clip rectangle, it does
+     * not touch the scale and offset (librsx/commands_impl.h, SetViewportClip).
+     * y is negated so NDC +y is up, exactly as the PSL1GHT rsxtest sample. */
+    const f32 viewport_scale[4] = {(f32)g_display_width * 0.5f, (f32)g_display_height * -0.5f, 0.5f, 0.0f};
+    const f32 viewport_offset[4] = {(f32)g_display_width * 0.5f, (f32)g_display_height * 0.5f, 0.5f, 0.0f};
+    rsxSetViewport(g_context, 0, 0, (u16)g_display_width, (u16)g_display_height, 0.0f, 1.0f, viewport_scale,
+        viewport_offset);
     rsxSetViewportClip(g_context, 0, (u16)g_display_width, (u16)g_display_height);
     rsxSetScissor(g_context, 0, 0, (u16)g_display_width, (u16)g_display_height);
+
+    /* Same state as the PSL1GHT sample's setDrawEnv(). */
+    rsxSetColorMask(g_context, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
+    rsxSetShadeModel(g_context, GCM_SHADE_MODEL_SMOOTH);
+    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
+    rsxSetZMinMaxControl(g_context, GCM_FALSE, GCM_TRUE, GCM_FALSE);
+    rsxSetUserClipPlaneControl(g_context, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
+        GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
+        GCM_USER_CLIP_PLANE_DISABLE);
+
     rsxSetDepthTestEnable(g_context, GCM_TRUE);
     rsxSetDepthFunc(g_context, GCM_LESS);
     rsxSetDepthWriteEnable(g_context, 1);
@@ -970,12 +1118,103 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
 
         for (const Draw& draw : groups[group].draws)
         {
-            rsxBindVertexArrayAttrib(g_context, GCM_VERTEX_ATTRIB_POS, 0, draw.vertex_offset, kVertexStride, 3,
+            rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, draw.vertex_offset, kVertexStride, 3,
                 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, draw.index_offset, draw.index_count, GCM_INDEX_TYPE_16B,
                 GCM_LOCATION_RSX);
         }
     }
+
+    /* PS3-DEMO: bring-up marker (docs/ps3/DEMO.md, entry 7). Magenta and in
+     * front of everything, so a screenshot says whether the draw path works at
+     * all. */
+    if (g_marker_ready)
+    {
+        const Mat4 identity = mat4_identity();
+        const float marker_colour[3] = {1.0f, 0.0f, 1.0f};
+        const float marker_height[4] = {-1000.0f, -1000.0f, 0.0f, 0.0f}; /* t saturates to 1 */
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, identity.m);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_base_colour_const, marker_colour,
+            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_height_range_const, marker_height,
+            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
+        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_marker_vertex_offset, kVertexStride, 3,
+            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, g_marker_index_offset, kMarkerIndexCount, GCM_INDEX_TYPE_16B,
+            GCM_LOCATION_RSX);
+    }
+}
+
+/* PS3-DEMO: one-shot readback of the frame that is still the render target.
+ * "Nothing on screen" has too many causes to guess at from a photo; counting
+ * the pixels that differ from the clear colour, and where they are, separates
+ * "the GPU drew nothing" from "the GPU drew and the display path lost it". */
+void report_framebuffer(u32 index)
+{
+    wait_rsx_idle();
+
+    const u32* pixels = static_cast<const u32*>(g_color_buffer[index]);
+    const u32 clear = kClearColour & 0x00ffffffu;
+    const u32 width = g_display_width;
+    const u32 height = g_display_height;
+    const u32 stride = g_color_pitch / 4;
+
+    u32 count = 0;
+    u32 min_x = width;
+    u32 min_y = height;
+    u32 max_x = 0;
+    u32 max_y = 0;
+    u32 sample = 0;
+
+    for (u32 y = 0; y < height; ++y)
+    {
+        const u32* row = pixels + std::size_t(y) * stride;
+        for (u32 x = 0; x < width; ++x)
+        {
+            const u32 value = row[x];
+            if ((value & 0x00ffffffu) == clear)
+                continue;
+            if (count == 0)
+                sample = value;
+            ++count;
+            min_x = std::min(min_x, x);
+            min_y = std::min(min_y, y);
+            max_x = std::max(max_x, x);
+            max_y = std::max(max_y, y);
+        }
+    }
+
+    emit("[ps3] framebuffer %u: corner 0x%08x, %lu of %lu pixels differ from the clear colour (%.1f %%)\n",
+        (unsigned)index, (unsigned)pixels[0], (unsigned long)count, (unsigned long)(width * height),
+        (float)count * 100.0f / (float)(width * height));
+    if (count != 0)
+    {
+        emit("[ps3] framebuffer %u: drawn pixels x %lu..%lu, y %lu..%lu, first 0x%08x\n", (unsigned)index,
+            (unsigned long)min_x, (unsigned long)max_x, (unsigned long)min_y, (unsigned long)max_y,
+            (unsigned)sample);
+    }
+}
+
+/* PS3-DEMO: bring-up robustness. An early return used to leave the RSX context
+ * and the engine threads up, and on the console that is indistinguishable from
+ * a hang: no XMB, black screen. Every exit now says so in the log, waits for
+ * the last flip, shuts the RSX down and closes the log, so a failed run still
+ * returns to the XMB and leaves a readable file. */
+int demo_exit(int code)
+{
+    emit("[ps3] demo exiting with %d\n", code);
+    if (g_context != nullptr)
+    {
+        gcmSetWaitFlip(g_context);
+        rsxFinish(g_context, 1);
+    }
+    if (g_log != nullptr)
+    {
+        std::fclose(g_log);
+        g_log = nullptr;
+    }
+    return code;
 }
 } // namespace
 
@@ -998,7 +1237,7 @@ int main()
     set_render_target(g_current_frame_buffer);
 
     /* Show something immediately: reading 57 MB of level.geom takes seconds. */
-    clear_frame(0x00101820);
+    clear_frame(kClearColour);
     flip();
 
     report_memory("before init");
@@ -1008,17 +1247,29 @@ int main()
     report_memory("after init");
 
     if (!init_shaders())
-        return 1;
+    {
+        Core._destroy();
+        return demo_exit(1);
+    }
+    emit("[ps3] demo: shaders ready\n");
 
     std::vector<Group> groups;
     float bbox_min[3] = {};
     float bbox_max[3] = {};
+    trace("level: load_level()");
     if (!load_level(groups, bbox_min, bbox_max))
     {
         emit("[ps3] demo: no geometry to draw\n");
         Core._destroy();
-        return 1;
+        return demo_exit(1);
     }
+
+    /* The marker is allocated after the level on purpose: it is an aid, and if
+     * it is the thing that fails the level must still load first. */
+    trace("marker: init_marker()");
+    if (!init_marker())
+        emit("[ps3] demo: drawing without the marker\n");
+    emit("[ps3] demo: level and marker ready\n");
 
     const float center[3] = {(bbox_min[0] + bbox_max[0]) * 0.5f, (bbox_min[1] + bbox_max[1]) * 0.5f,
         (bbox_min[2] + bbox_max[2]) * 0.5f};
@@ -1034,6 +1285,7 @@ int main()
         (float)g_display_width / (float)g_display_height, 5.0f, extent * 3.0f);
 
     u32 frames = 0;
+    u32 total_frames = 0;
     u32 last_report = SDL_GetTicks();
     const u32 start = SDL_GetTicks();
 
@@ -1050,11 +1302,26 @@ int main()
             center[2] + std::sin(angle) * orbit_radius};
         const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
 
-        clear_frame(0x00101820);
+        if (total_frames == 0)
+            trace("frame 0: clear and draw");
+        clear_frame(kClearColour);
         draw_frame(groups, view_projection);
+
+        /* PS3-DEMO: one readback, before the frame is flipped away. */
+        if (kReadbackFrame != 0 && total_frames == kReadbackFrame)
+        {
+            trace("frame 30: framebuffer readback");
+            report_framebuffer(g_current_frame_buffer);
+        }
+
+        if (total_frames == 0)
+            trace("frame 0: flip");
         flip();
+        if (total_frames == 0)
+            emit("[ps3] frame 0: presented\n");
 
         ++frames;
+        ++total_frames;
         const u32 now = SDL_GetTicks();
         if (now - last_report >= 5000)
         {
@@ -1065,18 +1332,10 @@ int main()
         }
     }
 
-    emit("[ps3] demo finished\n");
-
-    gcmSetWaitFlip(g_context);
-    rsxFinish(g_context, 1);
+    emit("[ps3] demo finished after %lu frames\n", (unsigned long)total_frames);
 
     emit("[ps3] Core._destroy()\n");
     Core._destroy();
 
-    if (g_log != nullptr)
-    {
-        std::fclose(g_log);
-        g_log = nullptr;
-    }
-    return 0;
+    return demo_exit(0);
 }

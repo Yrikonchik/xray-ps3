@@ -96,3 +96,41 @@ blob is not detected by the build.
 Replaced by: a build-time shader step once the port has a shader pipeline of
 its own (the Cg toolkit question has to be answered for the real renderer
 anyway).
+
+## 7. A magenta bring-up triangle in clip space
+
+`ps3/demo/main.cpp`, `init_marker()` and the end of `draw_frame()`: three
+vertices are drawn last, with `mvp` set to the identity, so their positions are
+already clip coordinates (upper middle of the screen, z = 0.5, in front of the
+level). The fragment program is told to saturate its height ramp, so the marker
+is pure magenta.
+
+It exists because "nothing on screen" has three very different causes (no draw
+path, no level geometry, no camera) and the console is expensive to iterate on.
+The marker needs only the vertex program, the viewport and the draw path, so
+one screenshot separates them: marker and level = fixed, marker only = the
+level data or the camera, nothing at all = the pipeline itself.
+
+Its vertices and indices live in one 4 KiB RSX block (vertices at 0, indices at
+byte 128) and `g_marker_ready` guards the draw: if the allocation fails the
+level is still drawn, the marker is simply absent.
+
+Cost: one extra draw call and 12 constant bytes per frame; it covers a small
+part of the screen. Removed once the level is confirmed on hardware.
+
+Replaced by: nothing - it is deleted, not ported.
+
+## 8. One-shot framebuffer readback
+
+`ps3/demo/main.cpp`, `report_framebuffer()`: on frame 30 the program waits for
+the RSX to finish the frame, reads the colour buffer back through its PPU
+mapping, and logs how many pixels differ from the clear colour plus their
+bounding box and a sample value.
+
+This is what turns "the screen was dark" into a number. It reads 3.7 MB of
+uncached RSX memory, which costs ~100 ms and stalls one frame.
+
+Cost: one hitch and one log line; nothing per-frame.
+
+Replaced by: nothing - deleted with the rest of the bring-up aids, or kept as
+an assertion helper if the port ends up wanting a frame check.
