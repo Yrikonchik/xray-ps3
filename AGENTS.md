@@ -52,6 +52,7 @@ Project root: `<repo>/`, a local-only git repo (see Git). Paths below are relati
 6. **Ask before** adding dependencies, changing the build system, deleting files, or making design decisions with a memory or architecture impact. Offer the options and a recommendation.
 7. **Plan vs build.** Use the `plan` agent for architecture, memory budgets and design questions. Use `build` for implementation. Use `ps3-reviewer` before declaring a milestone done.
 8. If a task is too big for one pass, say so and propose a split. Do not produce a huge speculative patch.
+9. **Context budget is about 200K tokens.** OpenXRay is far larger than that. Search first (grep/glob), then read only the line ranges you need. Never open huge files in full. Work one subsystem per session, and write findings to `docs/ps3/STATUS.md` so a fresh session can pick up from them.
 
 ## Git (local only)
 - This is a local repo with **no remote**, and it stays that way unless I say otherwise. Never add a remote and never push.
