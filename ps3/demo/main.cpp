@@ -96,6 +96,11 @@ constexpr u32 kMarkerVertexCount = 3;
 /* The frame whose readback is reported (0 = none). The first frames are
  * displayed but the readback costs ~100 ms, so it happens once. */
 constexpr u32 kReadbackFrame = 30;
+/* The frame the marker block is created on (0 = never). Deliberately after the
+ * readback: the marker is an aid, and it must not be able to hide the level's
+ * first drawn frames - it writes into RSX memory, which is the one thing in
+ * this program that has killed the console. */
+constexpr u32 kMarkerFrame = 120;
 
 const char* const kLogCandidates[] =
 {
@@ -314,6 +319,17 @@ bool init_rsx(void* host_buffer)
         emit("[ps3] rsx: rsxInit failed (%d)\n", result);
         return false;
     }
+
+    /* PS3-DEMO: bring-up aid. Every buffer this program writes comes out of
+     * rsxMemalign(), which is a PSL1GHT heap laid over this window
+     * (librsx/mm.c), so an address that faults has exactly two candidate
+     * causes: outside the window, or handed out twice by the heap. Logging the
+     * window and the lowest block (gpu_alloc) answers both from one run. */
+    gcmConfiguration configuration = {};
+    if (gcmGetConfiguration(&configuration) == 0)
+        emit("[ps3] rsx: localAddress %lx, localSize %lu MiB\n",
+            (unsigned long)(std::uintptr_t)configuration.localAddress,
+            (unsigned long)(configuration.localSize >> 20));
 
     if (!init_video())
         return false;
@@ -548,6 +564,12 @@ struct GpuBuffer
     std::size_t size = 0;
 };
 
+/* PS3-DEMO: bring-up aid. The lowest and highest address rsxMemalign() has
+ * returned, so init_marker() can say where its block sits relative to the
+ * 56 MB of geometry rather than only printing the block itself. */
+std::uintptr_t g_rsx_low = 0;
+std::uintptr_t g_rsx_high = 0;
+
 void* gpu_alloc(std::size_t size, const char* what)
 {
     void* memory = rsxMemalign(1024, size);
@@ -556,6 +578,11 @@ void* gpu_alloc(std::size_t size, const char* what)
         emit("[ps3] rsx: out of RSX memory for %s (%lu bytes)\n", what, (unsigned long)size);
         return nullptr;
     }
+    const std::uintptr_t address = (std::uintptr_t)memory;
+    if (g_rsx_low == 0 || address < g_rsx_low)
+        g_rsx_low = address;
+    if (address + size > g_rsx_high)
+        g_rsx_high = address + size;
     return memory;
 }
 
@@ -690,6 +717,13 @@ constexpr u32 kMarkerIndexOffset = 128; /* 64-byte aligned, after 3 vertices */
 
 bool init_marker()
 {
+    /* PS3-DEMO: bring-up path. The three vertices and three indices are built
+     * in main RAM and copied into RSX memory with std::memcpy, because that is
+     * the only write class proven on hardware: the geometry upload copies 56 MB
+     * the same way. Step 11 showed that building them in place with a store
+     * loop (std::memset + float stores) kills the program, and the address it
+     * died on was a legitimate, 64-byte aligned block, so nothing hand-written
+     * goes into the RSX window until that is understood. */
     trace("marker: allocating one RSX block");
     std::uint8_t* block = static_cast<std::uint8_t*>(rsxMemalign(64, kMarkerBlockBytes));
     if (block == nullptr)
@@ -697,8 +731,11 @@ bool init_marker()
         emit("[ps3] marker: out of RSX memory\n");
         return false;
     }
-    MarkerVertex* vertices = reinterpret_cast<MarkerVertex*>(block);
-    u16* indices = reinterpret_cast<u16*>(block + kMarkerIndexOffset);
+    emit("[ps3] >> marker: block at %lx, RSX heap %lx..%lx\n", (unsigned long)(std::uintptr_t)block,
+        (unsigned long)g_rsx_low, (unsigned long)g_rsx_high);
+
+    MarkerVertex vertices[kMarkerVertexCount];
+    u16 indices[kMarkerIndexCount];
 
     /* Upper middle of the screen, 0.25 in clip units either side. z = 0.5 is in
      * front of the level (its z is within a percent of the far plane). */
@@ -708,16 +745,20 @@ bool init_marker()
         {-0.25f, 0.10f, 0.5f},
         {0.25f, 0.10f, 0.5f},
     };
-    emit("[ps3] >> marker: filling 3 vertices at %lx\n", (unsigned long)(std::uintptr_t)vertices);
     for (u32 vertex = 0; vertex < kMarkerVertexCount; ++vertex)
     {
         std::memset(&vertices[vertex], 0, sizeof(MarkerVertex));
         for (int axis = 0; axis < 3; ++axis)
             vertices[vertex].position[axis] = kTriangle[vertex][axis];
     }
-    emit("[ps3] >> marker: filling 3 indices at %lx\n", (unsigned long)(std::uintptr_t)indices);
     for (u32 index = 0; index < kMarkerIndexCount; ++index)
         indices[index] = (u16)index;
+
+    trace("marker: memcpy the vertices into the block");
+    std::memcpy(block, vertices, sizeof(vertices));
+    trace("marker: memcpy the indices into the block");
+    std::memcpy(block + kMarkerIndexOffset, indices, sizeof(indices));
+    trace("marker: memcpys returned");
 
     emit("[ps3] >> marker: address to offset\n");
     u32 block_offset = 0;
@@ -731,6 +772,16 @@ bool init_marker()
     g_marker_ready = true;
     emit("[ps3] marker: ready, block offset %u, vertices %u, indices %u\n", (unsigned)block_offset,
         (unsigned)g_marker_vertex_offset, (unsigned)g_marker_index_offset);
+
+    /* PS3-DEMO: bring-up aid. Reading the block back on the PPU proves the
+     * memcpy actually landed where the draw will fetch from, instead of the
+     * next run having to guess. Word 1 is y = 0.55f (0x3f0cccd big-endian) and
+     * entry 1 of the index area is the second index, 1. */
+    trace("marker: reading the block back");
+    emit("[ps3] marker: block holds %lx %lx, first index %u\n",
+        (unsigned long)((volatile const u32*)block)[0], (unsigned long)((volatile const u32*)block)[1],
+        (unsigned)((volatile const u16*)(block + kMarkerIndexOffset))[1]);
+    trace("marker: readback returned");
     return true;
 }
 
@@ -1264,12 +1315,10 @@ int main()
         return demo_exit(1);
     }
 
-    /* The marker is allocated after the level on purpose: it is an aid, and if
-     * it is the thing that fails the level must still load first. */
-    trace("marker: init_marker()");
-    if (!init_marker())
-        emit("[ps3] demo: drawing without the marker\n");
-    emit("[ps3] demo: level and marker ready\n");
+    /* The marker is created late on purpose: it is an aid, and a fault in it
+     * must not be able to hide the level, which is the thing being measured. */
+    bool marker_initialised = kMarkerFrame == 0;
+    emit("[ps3] demo: level ready\n");
 
     const float center[3] = {(bbox_min[0] + bbox_max[0]) * 0.5f, (bbox_min[1] + bbox_max[1]) * 0.5f,
         (bbox_min[2] + bbox_max[2]) * 0.5f};
@@ -1312,6 +1361,15 @@ int main()
         {
             trace("frame 30: framebuffer readback");
             report_framebuffer(g_current_frame_buffer);
+        }
+
+        if (!marker_initialised && total_frames == kMarkerFrame)
+        {
+            trace("marker: init_marker(), after the level has been drawn and measured");
+            if (!init_marker())
+                emit("[ps3] demo: drawing without the marker\n");
+            marker_initialised = true;
+            emit("[ps3] demo: marker frame, the level is already on screen\n");
         }
 
         if (total_frames == 0)

@@ -115,6 +115,16 @@ Its vertices and indices live in one 4 KiB RSX block (vertices at 0, indices at
 byte 128) and `g_marker_ready` guards the draw: if the allocation fails the
 level is still drawn, the marker is simply absent.
 
+The block is created at frame 120, not at startup: the marker is an aid, and it
+writes into RSX memory, which is the one operation in this program that has
+killed the console. By frame 120 the level has been on screen for two seconds
+and the frame-30 readback has already been logged, so a fault in the marker can
+no longer hide the thing being measured. The three vertices and three indices
+are built in main-RAM stack buffers and copied into the block with `std::memcpy`
+- the only write class proven on hardware (the 56 MB geometry upload uses it) -
+and then read back through the PPU mapping and logged (`block holds <word0>
+<word1>, first index N`), so the run itself says whether the bytes landed.
+
 Cost: one extra draw call and 12 constant bytes per frame; it covers a small
 part of the screen. Removed once the level is confirmed on hardware.
 
@@ -134,3 +144,11 @@ Cost: one hitch and one log line; nothing per-frame.
 
 Replaced by: nothing - deleted with the rest of the bring-up aids, or kept as
 an assertion helper if the port ends up wanting a frame check.
+
+**Status:** verified on hardware (2026-10-23). The level renders at a locked
+59.9 fps with the marker visible, and the program exits to the XMB by itself.
+The marker's block was allocated at `ca96f7c0` - the address that killed the
+console in step 11 - and read back byte-exact, which is why
+`docs/ps3/STATUS.md` records the step-11 fault as *unexplained*, not inherited:
+two things changed between the failing and the working run (creation frame and
+the write method), so neither is proven to be the cause.

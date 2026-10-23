@@ -1482,3 +1482,137 @@ before another console run: whether a PPU store into the RSX local-memory
 window at `0xc0000000 + offset` can fault for reasons other than a bad address
 (the mapping's attributes, and what `rsxMemalign` does when the heap has been
 allocated downward by 56 MB).
+
+## 2026-10-23 - Step 12: marker deferred to frame 120, filled by memcpy (built, not run)
+
+Step 11 left one change worth trying and one workflow problem. This step does
+both, on `ps3-demo` only (the marker is a demo aid, so nothing here is master
+work).
+
+Workflow change - the fault can no longer hide the level:
+- `init_marker()` is now called **at frame 120** (`kMarkerFrame`) instead of
+  before the draw loop. The reasoning is in `docs/ps3/DEMO.md` entry 7: the
+  marker writes into RSX memory, which is the only operation in this program
+  that has killed the console, so it must not be able to run before the level
+  has been drawn. By frame 120 the level has been on screen for two seconds and
+  the frame-30 readback has already been logged, so this run measures the level
+  even if the marker kills the console again. `draw_frame()` already guards the
+  marker with `g_marker_ready`, so frames 0..120 simply draw the level alone.
+
+The fill itself, changed to the one write class hardware has accepted:
+- `init_marker()` builds the three vertices and three indices in **main-RAM
+  stack buffers** and `std::memcpy`s them into the 4 KiB RSX block (vertices at
+  byte 0, indices at byte 128). That is the same operation as the geometry
+  upload, of which 56 MB is proven on hardware, and it is now the only way this
+  program writes into the RSX window.
+- The block is then **read back on the PPU** and logged as
+  `marker: block holds %lx %lx, first index %u` - expected
+  `0 3f0cccd, first index 1` (word 0 is x = 0.0, word 1 is y = 0.55f, the second
+  index is 1). Reading a mapped window is legal, and a wrong value means the
+  write silently went somewhere else rather than that the draw is broken.
+- Traces (`trace()`, so timestamped and flushed before the call) surround both
+  memcpys and the readback, so a truncated log again names the exact statement.
+
+New diagnostics for the address question, answered from this run rather than
+guessed at:
+- `init_rsx()` logs `rsx: localAddress %lx, localSize %lu MiB` from
+  `gcmGetConfiguration()` (`rsx/gcm_sys.h:1171`, fields `localAddress` /
+  `localSize` in `gcmConfiguration`, `gcm_sys.h:745-753`). This is the window
+  the PSL1GHT heap in `librsx/mm.c` is laid over, so it says definitively
+  whether `0xca96f7c0` (step 11's crash address) is inside it.
+- `gpu_alloc()` keeps the lowest and highest address it has handed out
+  (`g_rsx_low` / `g_rsx_high`, geometry only) and `init_marker()` prints them
+  next to its own block: `marker: block at %lx, RSX heap %lx..%lx`. If the next
+  block lands below the geometry's low water mark it is a fresh block; if it
+  lands inside `low..high` the PSL1GHT heap has handed the same memory out
+  twice, which would be the actual bug rather than a memory-ordering mystery.
+
+Build: `ps3_demo` ELF 1,974,416 B, `ps3_demo.gnpdrm.pkg` 684,592 B,
+`USRDIR/EBOOT.BIN` 668,976 B, no new warnings (only the two pre-existing
+`PlatformPS3.inl` `TRUE`/`FALSE` redefinitions and the `#pragma warning` noise
+from `xrCore.h`).
+
+Expected log next run: the load lines as before, then
+`rsx: localAddress c0000000, localSize N MiB`, `frame 0: presented`, the frame-30
+readback numbers, and at frame 120 the marker block address with the heap range
+and its readback values. The screen should show the Cordon from the first
+second, and the magenta triangle two seconds in.
+
+## 2026-10-23 - **Milestone 5 closed**: l01_escape on the RSX, 60 fps, clean exit
+
+Hardware run of the step-12 package (log: `<logs>/ps3_demo.log`). The
+Cordon is on screen - untextured, flat colours by design - with the magenta
+marker triangle over it, 60 s of orbit, then a clean return to the XMB. Whole
+log is 106 lines, no gap, no crash.
+
+    user memory (after upload): used 29 MiB     (of 209 MiB total)
+    >> 1755537054 ms: frame 0: clear and draw
+    frame 0: presented
+    >> 1755537595 ms: frame 30: framebuffer readback
+    framebuffer 1: corner 0xff101820, 60048 of 921600 pixels differ from the clear colour (6.5 %)
+    framebuffer 1: drawn pixels x 308..982, y 293..457, first 0xff88857d
+    >> marker: block at ca96f7c0, RSX heap ca970800..cdf72780
+    marker: memcpy the vertices into the block / the indices / memcpys returned
+    marker: ready, block offset 177665984, vertices 177665984, indices 177666112
+    marker: block holds 0 3f0ccccd, first index 1
+    frame 269: 53.7 fps        (first 5 s, includes the frame-30 readback hitch)
+    frame 300: 59.9 fps        (every 5 s interval after that, vsync-bound)
+    demo finished after 3565 frames
+    demo exiting with 0
+
+What those numbers settle:
+- **Performance**: 3,272 draw calls and 1,340,015 triangles per frame at a
+  locked 59.9 fps (vsync, not the limit). The draw-call question that
+  `docs/ps3/DEMO.md` entry 4 exists to answer is answered: per-visual draws are
+  cheap enough on RSX, so the index/vertex merge is *not* needed for one level,
+  and the 53.7 fps in the first interval is the readback stall plus startup, not
+  steady-state cost. Remaining headroom for lighting/textures is unknown; it is
+  no longer unknown whether the submission path can carry this level.
+- **The frame is really drawn**: 60,048 of 921,600 pixels (6.5 %) differ from
+  the clear colour, inside one contiguous box (`x 308..982, y 293..457`), which
+  is what a 2,098 m wide, 130 m tall level looks like from an orbit radius of
+  1.1 x extent (2,300 m) at 60 deg vertical FOV. The 6.5 % is the fix for a
+  "black screen" report: it makes "drawn but small" a number.
+- **The marker's address was never the problem**: the block came back at
+  `ca96f7c0`, the exact address that died in step 11, and the logged heap range
+  `ca970800..cdf72780` shows the block sits 0x1040 bytes (4,160 = 4,096 + 64)
+  *below* the geometry's low-water mark. So it is a fresh block, freshly carved
+  below 56 MB of geometry, and the PSL1GHT heap behaved correctly all along.
+- **The memcpy lands byte-exact**: `marker: block holds 0 3f0ccccd, first index
+  1` read back through the PPU is exactly the 96 bytes written (x = 0.0, then
+  y = 0.55f = 0x3f0ccccd; second index 1), and the offset `177665984` equals
+  0xca96f7c0 - 0xc0000000. PPU reads *and* writes of the RSX window both work.
+
+Still open, and recorded as open rather than explained: **why step 11's store
+loop faulted**. Two things changed at once between that run and this one (the
+block is now created at frame 120 instead of before the loop, and it is filled
+by `std::memcpy` from stack buffers instead of a `memset` + float-store loop),
+and the store loop's instruction mix is provably ordinary (four `std` + three
+`stfs`, no `dcbz`, no vector stores, verified by compiling the same construct
+for the PPU). The experiment that would separate the two variables is small and
+deliberate: at some late frame, run the store loop into a *separate* 4 KiB block
+and read it back. If it faults, hand-written stores into the RSX window are
+banned for the whole port and `ps3/` needs that rule written down; if it works,
+the startup timing was the variable. The workaround in the tree (stack buffer +
+`std::memcpy`) is on the demo branch and costs nothing, so this is not urgent -
+but it must not be closed as "understood" without that run.
+
+Milestone 5 is therefore done: `level` + `level.geom` parsed on the PPU, 54.5 MiB
+of geometry converted to the RSX byte order and uploaded, drawn with a
+purpose-built RSX path (no `xrRender`), 60 fps, clean shutdown. Next on the port
+proper is milestone 6, and the first questions there are shaders (the Cg
+toolkit), textures, and the sector/portal traversal that replaces the flat draw
+list.
+
+`ps3-reviewer` over the step-12 diff found nothing blocking: `gcmGetConfiguration`
+and the `gcmConfiguration` fields are as declared in `gcm_sys.h:1171/745-753`,
+the marker's frame-120 ordering (initialised after `draw_frame()`, before
+`flip()`) has no stale-buffer hazard, and the block's alignment is correct for
+the word and halfword reads. Two cosmetic notes, both left as they are because
+the committed tree must equal the binary that produced the log above:
+- the marker readback reads `rsxMemalign`ed storage through `u32*`/`u16*`, which
+  is a strict-aliasing violation by the letter of the standard (harmless here,
+  and `volatile` is what forces a real hardware read rather than letting the
+  compiler fold the just-written bytes into a constant);
+- `trace()` formats `SDL_GetTicks()` (a `u32`) with `%lu`; `%u` is the correct
+  specifier.
