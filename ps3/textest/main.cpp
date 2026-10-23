@@ -42,6 +42,7 @@
 #include "stream_reader.h"
 
 #include "level_format.h"
+#include "level_textures.h"
 
 #include "dds.h"
 
@@ -141,22 +142,9 @@ bool same_extension(const char* a, const char* b)
     }
 }
 
-bool starts_with_folders(const char* name, const char* prefix)
-{
-    for (; *prefix != '\0'; ++name, ++prefix)
-    {
-        if (*name == '\0')
-            return false;
-        const char a = (*name >= 'A' && *name <= 'Z') ? (char)(*name - 'A' + 'a') : *name;
-        if (a != *prefix)
-            return false;
-    }
-    return true;
-}
-
 bool has_level_prefix(const char* name)
 {
-    return starts_with_folders(name, "levels\\l01_escape\\") || starts_with_folders(name, "levels/l01_escape/");
+    return ps3geom::starts_with_ci(name, "levels\\l01_escape\\") || ps3geom::starts_with_ci(name, "levels/l01_escape/");
 }
 
 struct ExtensionCount
@@ -265,54 +253,6 @@ bool find_level_file(const char* tail, std::string& out)
     return false;
 }
 
-/* A shader's texture list names textures without a folder. The R1 renderer
- * puts lightmaps ("lmap#N_M") in the level's own directory and the rest in the
- * shared texture tree, so those are the two aliases to try. Both come from
- * res/fsgame.ltx: $game_levels$ is $game_data$/levels/ and $game_textures$ is
- * $game_data$/textures/. */
-void texture_path_for(const std::string& name, pcstr& alias, std::string& path)
-{
-    path = name;
-    path += ".dds";
-    if (starts_with_folders(name.c_str(), "lmap#"))
-    {
-        alias = "$game_levels$";
-        path = std::string(kLevelDirName) + "\\" + path;
-    }
-    else
-    {
-        alias = "$game_textures$";
-    }
-}
-
-/* Splits "shader/a,b,c" at the '/' and then the list at ','. Returns false when
- * the entry carries no texture list, which is legal (the engine has shaders
- * with none). */
-bool split_shader_entry(const std::string& entry, std::string& shader, std::vector<std::string>& textures)
-{
-    textures.clear();
-    const std::size_t slash = entry.find('/');
-    if (slash == std::string::npos)
-    {
-        shader = entry;
-        return false;
-    }
-    shader = entry.substr(0, slash);
-    std::string list = entry.substr(slash + 1);
-    std::size_t start = 0;
-    for (;;)
-    {
-        const std::size_t comma = list.find(',', start);
-        const std::string texture = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-        if (!texture.empty())
-            textures.push_back(texture);
-        if (comma == std::string::npos)
-            break;
-        start = comma + 1;
-    }
-    return true;
-}
-
 void survey_level_textures()
 {
     const unsigned start = SDL_GetTicks();
@@ -363,11 +303,11 @@ void survey_level_textures()
     for (const auto& entry : draws_by_shader)
     {
         std::string shader;
-        if (!split_shader_entry(level.shaders[entry.first], shader, textures))
+        if (!ps3geom::split_shader_entry(level.shaders[entry.first], shader, textures))
             continue;
         for (const std::string& texture : textures)
         {
-            if (starts_with_folders(texture.c_str(), "lmap#"))
+            if (ps3geom::is_lightmap_name(texture.c_str()))
                 lightmaps[texture] += entry.second;
             else
                 base_textures[texture] += entry.second;
@@ -407,12 +347,12 @@ void survey_level_textures()
     {
         for (const auto& entry : *groups[group])
         {
-            pcstr alias = kAlias;
+            std::string alias;
             std::string path;
-            texture_path_for(entry.first, alias, path);
+            ps3geom::texture_path_for(entry.first, kLevelDirName, alias, path);
 
             unsigned long long file_bytes = 0;
-            const DdsResult result = read_dds_header(alias, path.c_str(), streamed, materialized, file_bytes);
+            const DdsResult result = read_dds_header(alias.c_str(), path.c_str(), streamed, materialized, file_bytes);
             if (!result.ok)
             {
                 if (std::strcmp(result.error, "the locator could not open it") == 0)
@@ -574,7 +514,7 @@ void survey()
         if (slot < kMaxExtensions)
             ++extensions[slot].count;
 
-        if (starts_with_folders(name, "textures\\") || starts_with_folders(name, "textures/"))
+        if (ps3geom::starts_with_ci(name, "textures\\") || ps3geom::starts_with_ci(name, "textures/"))
             ++under_textures;
 
         /* The six .xr files in the tree are the R1-era libraries (shader and
