@@ -88,6 +88,7 @@ target_compile_options(ps3geom PRIVATE -Wall -Wextra)
 # reason as ps3geom: tools/dds-selftest.cpp builds it with the host compiler.
 add_library(ps3tex STATIC
     "${PS3_PLATFORM_DIR}/tex/dds.cpp"
+    "${PS3_PLATFORM_DIR}/tex/rsx_texture.cpp"
 )
 target_include_directories(ps3tex PUBLIC "${PS3_PLATFORM_DIR}/tex")
 target_compile_options(ps3tex PRIVATE -Wall -Wextra)

@@ -1828,3 +1828,87 @@ Expected next log, and why it matters:
 - `0 missing` proves the `$game_textures$` / `$game_levels$` resolution rule; any
   other number names the paths in the log and the rule gets fixed before any
   uploader is written.
+
+## 2026-10-23 - Milestone 6, step 4: level texture set measured; UV rule and RSX upload helpers
+
+Hardware run of the step-3 package (`ps3_textest.log`). The level's texture set
+is small enough to upload whole, and one name did not resolve.
+
+    level l01_escape\level: 4094604 bytes, parsed, 396 shaders, 11538 visuals
+    level textures: 255 distinct base, 10 lightmaps, through 340 shader entries
+    level texture files: 264 resolved, 1 missing, 0 unreadable (264 streamed, 0 materialized)
+    level texture formats: DXT1 231 DXT3 5 DXT5 28
+    level texture bytes: level 0 44 MiB, full mip chains 55 MiB
+
+- **Budget**: 54.5 MiB of geometry + 55 MiB of textures + 10.5 MiB of display
+  buffers is about 120 MiB of the 256 MiB of RSX memory, so the demo uploads the
+  entire set with mip chains - no subsetting, no mip dropping, no PPU decode
+  (the 264 are 100 % DXT). That closes the question step 1 was written to ask.
+- All 264 were `rs_open`ed, 0 fell back to `r_open`: the level's textures are
+  stored uncompressed inside the archives, like `level.geom`.
+- `1 missing`: `terrain\terrain_escape_lm.dds`, referenced by the terrain shader
+  (the second hottest, 654 draws) as a second name that is not an `lmap#`
+  lightmap. Not on the critical path for an unlit demo (the base
+  `terrain\terrain_escape.dds` resolves), but the resolution rule needs a second
+  candidate directory before the terrain can be lit. Open, not guessed.
+- `textures\sunmask.dds` is still the one DDS the header reader refuses
+  ("pixel format not supported by this reader"), unchanged from step 3.
+
+UV rule, taken from the engine's own level-compiler header
+(`src/Common/OGF_GContainer_Vertices.hpp`), not from the shaders:
+
+    tc0.x = (packed.tc0.x + T.a) * (32.f / 32768.f);   // diffuse: /1024
+    tc0.y = (packed.tc0.y + B.a) * (32.f / 32768.f);
+    tc1.x = packed.tc1.x * (1.f / 32768.f);            // lightmap: /32768
+    tc1.y = packed.tc1.y * (1.f / 32768.f);
+
+- The diffuse UV is a 24-bit quantity split across two elements: the `s16`
+  texcoord is in units of 1/1024 of a texture tile (range +-32 tiles) and the
+  low 8 bits are stored in the **alpha byte of the tangent and binormal
+  `D3DCOLOR` elements** (`s24_tc_base()`: `primary = floor(uv * 1024)`,
+  `secondary = floor(255.5 * frac)`). Reading the texcoord alone truncates the
+  UV to a 1/1024 grid - up to a quarter tile of error.
+- Measured on the real dump: 66,370 of 89,658 sampled vertices (74 %) have a
+  non-zero `T.a`, 66,520 a non-zero `B.a`, both up to 255. So the rule is
+  load-bearing, and the demo's vertex program has to fetch both colour elements.
+- `level.geom` has two vertex layouts, both 32 bytes:
+  `r1v_lmap` (P@0, N@12, T@16, B@20, tc0@24, tc1@28 - the file may declare the
+  last 8 bytes as one `SHORT4@24` instead of two `SHORT2`, which is the same
+  bytes) and `r1v_vert` (P@0, N@12, T@16, B@20, color@24, tc@28, no lightmap
+  UV). So attribute *offsets* come from each buffer's declaration; the UV
+  *formula* is the same for both.
+- Cross-check on the dump: VB 0-4's diffuse components divided by 1024 span
+  +-4 tiles (plausible tiling), while the lightmap components divided by 32768
+  stay inside 0..0.08 (one lightmap page) - the two scales behave as the header
+  says they should.
+
+Works (shared code, `master`): `ps3/tex/rsx_texture.{h,cpp}`
+- `rsx_format(Format)` -> `RsxFormat` (dxt1, dxt23, dxt45, a8r8g8b8, d8r8g8b8,
+  r5g6b5, a1r5g5b5) or `none`; `rsx_swap_unit(Format)` -> the byte unit that has
+  to be reversed (4 for DXT and 32-bit colour, 2 for 16-bit colour, 0 for
+  A8B8G8R8/X8B8G8R8, which the RSX has no B/R-swapped format for);
+  `swap_payload()` reverses every unit in place and returns the bytes converted,
+  so a caller can catch a truncated payload.
+- `RsxFormat` is this module's own enum and the GCM constants stay in the demo
+  (which can include `<rsx/gcm_sys.h>`), so the module still builds on the host.
+- Byte-order derivation (written up in the header): the RSX reads texture memory
+  as 32-bit words with the first byte most significant - PSL1GHT's own
+  `rsxtest` `loadTexture()` proves that by writing RGBA dumps as A,R,G,B for
+  `GCM_TEXTURE_FORMAT_A8R8G8B8`. A DXT block is a sequence of such words (2 for
+  DXT1, 4 for DXT3/DXT5) and the hardware extracts every field - RGB565
+  endpoints, 2-bit DXT1 indices, DXT3 alpha nibbles, DXT5 alpha endpoints and
+  3-bit indices - by bit position from the word, so reversing each 32-bit word
+  restores all of them at once. This is a derivation, not a measurement; the
+  demo's 1:1 point-sampled DXT1 readback settles it, and the alternative model
+  ("16-bit fields are big-endian too") is expressible with the same primitive
+  (`unit=2` for the endpoint word plus `unit=4` for the index word).
+- `tools/dds-selftest.cpp` grew 29 checks for this (mapping, units, round trips,
+  partial group, the DXT1 block property, the A8R8G8B8 B,G,R,A -> A,R,G,B
+  case): **67 checks, 0 failures**. `ps3tex` rebuilds clean for the PPU with
+  `-Wall -Wextra`; nothing references the new symbols yet, so the packaged test
+  ELF is unchanged in size.
+
+Next:
+- `ps3-demo`: new Cg shaders with a `sampler2D`, upload the 264 textures
+  (55 MiB) from the archive bytes, bind tc0 + T.a/B.a (and tc1 when present),
+  draw textured, and settle the DXT byte order numerically on a known texture.

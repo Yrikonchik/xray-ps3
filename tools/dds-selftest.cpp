@@ -4,7 +4,8 @@
  * Build and run on the PC (no PSL1GHT needed):
  *
  *   g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \
- *       tools/dds-selftest.cpp ps3/tex/dds.cpp -o /tmp/dds-selftest && /tmp/dds-selftest
+ *       tools/dds-selftest.cpp ps3/tex/dds.cpp ps3/tex/rsx_texture.cpp \
+ *       -o /tmp/dds-selftest && /tmp/dds-selftest
  *
  * It builds synthetic DDS headers - the layout is 4 magic bytes plus 124 header
  * bytes, little-endian - and checks the parsed fields, the computed surface
@@ -12,6 +13,7 @@
  */
 
 #include "dds.h"
+#include "rsx_texture.h"
 
 #include <cstdio>
 #include <cstring>
@@ -263,6 +265,104 @@ int main()
         tga.width = 16;
         tga.height = 16;
         parse_fails(build(tga), "a TGA named .dds");
+    }
+
+    // --- rsx_texture.cpp: GCM format mapping and payload byte order ---------
+    {
+        using namespace ps3tex;
+
+        check(rsx_format(format_dxt1) == RsxFormat::dxt1, "DXT1 has an RSX format");
+        check(rsx_format(format_dxt3) == RsxFormat::dxt23, "DXT3 maps to the RSX DXT23 format");
+        check(rsx_format(format_dxt5) == RsxFormat::dxt45, "DXT5 maps to the RSX DXT45 format");
+        check(rsx_format(format_a8r8g8b8) == RsxFormat::a8r8g8b8, "A8R8G8B8 has an RSX format");
+        check(rsx_format(format_x8r8g8b8) == RsxFormat::d8r8g8b8, "X8R8G8B8 maps to D8R8G8B8");
+        check(rsx_format(format_r5g6b5) == RsxFormat::r5g6b5, "R5G6B5 has an RSX format");
+        check(rsx_format(format_a1r5g5b5) == RsxFormat::a1r5g5b5, "A1R5G5B5 has an RSX format");
+        check(rsx_format(format_a8b8g8r8) == RsxFormat::none, "A8B8G8R8 is refused (needs a channel swizzle)");
+        check(rsx_format(format_x8b8g8r8) == RsxFormat::none, "X8B8G8R8 is refused (needs a channel swizzle)");
+        check(rsx_format(format_unknown) == RsxFormat::none, "an unknown format has no RSX format");
+
+        check(rsx_swap_unit(format_dxt1) == 4, "DXT1 payload swaps in 32-bit units");
+        check(rsx_swap_unit(format_dxt3) == 4, "DXT3 payload swaps in 32-bit units");
+        check(rsx_swap_unit(format_dxt5) == 4, "DXT5 payload swaps in 32-bit units");
+        check(rsx_swap_unit(format_a8r8g8b8) == 4, "A8R8G8B8 swaps in 32-bit units");
+        check(rsx_swap_unit(format_r5g6b5) == 2, "R5G6B5 swaps in 16-bit units");
+        check(rsx_swap_unit(format_a1r5g5b5) == 2, "A1R5G5B5 swaps in 16-bit units");
+        check(rsx_swap_unit(format_a8b8g8r8) == 0, "A8B8G8R8 has no swap unit");
+        check(rsx_swap_unit(format_unknown) == 0, "an unknown format has no swap unit");
+
+        // Swapping twice restores the payload exactly, for both unit sizes.
+        std::vector<std::uint8_t> payload(64);
+        for (std::size_t i = 0; i < payload.size(); ++i)
+            payload[i] = (std::uint8_t)(i * 7 + 3);
+        const std::vector<std::uint8_t> original = payload;
+
+        check(swap_payload(payload.data(), payload.size(), 4) == 64, "swap converts the whole 64-byte payload");
+        check(payload != original, "swap actually changes the payload");
+        swap_payload(payload.data(), payload.size(), 4);
+        check(payload == original, "swapping twice with a 32-bit unit restores the bytes");
+        swap_payload(payload.data(), payload.size(), 2);
+        swap_payload(payload.data(), payload.size(), 2);
+        check(payload == original, "swapping twice with a 16-bit unit restores the bytes");
+
+        // A trailing partial group is left alone and reported.
+        std::vector<std::uint8_t> odd = original;
+        check(swap_payload(odd.data(), 10, 4) == 8, "a 10-byte payload converts 8 bytes in 32-bit units");
+        check(odd[8] == original[8] && odd[9] == original[9], "the trailing partial group is untouched");
+
+        // The property the transform exists for: after the swap, reading the
+        // payload as big-endian 32-bit words gives the same values as reading
+        // the original as little-endian words - which is what the .dds file
+        // means and what the PC DXT decoders read.
+        {
+            // DXT1 block: color0 = 0xF800 (red), color1 = 0x001F (blue),
+            // 16 2-bit indices 0,1,2,3 repeating (0xE4E4E4E4).
+            std::uint8_t block[8] = {0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4};
+            const auto le_word = [](const std::uint8_t* p) {
+                return (std::uint32_t)p[0] | ((std::uint32_t)p[1] << 8) | ((std::uint32_t)p[2] << 16) |
+                       ((std::uint32_t)p[3] << 24);
+            };
+            const std::uint32_t le0 = le_word(block + 0);
+            const std::uint32_t le1 = le_word(block + 4);
+
+            check(swap_payload(block, sizeof block, 4) == 8, "a DXT1 block swaps as two 32-bit units");
+
+            const auto be_word = [](const std::uint8_t* p) {
+                return ((std::uint32_t)p[0] << 24) | ((std::uint32_t)p[1] << 16) | ((std::uint32_t)p[2] << 8) |
+                       (std::uint32_t)p[3];
+            };
+            const std::uint32_t be0 = be_word(block + 0);
+            const std::uint32_t be1 = be_word(block + 4);
+
+            check(be0 == le0, "the swapped endpoint word reads back as color0 | color1 << 16");
+            check((be0 & 0xffff) == 0xF800, "color0 lands in bits 0..15 after the swap");
+            check((be0 >> 16) == 0x001F, "color1 lands in bits 16..31 after the swap");
+            check(be1 == le1, "the swapped index word reads back as the same 32-bit index field");
+            check((be1 & 3) == 0 && ((be1 >> 2) & 3) == 1, "pixel 0 and 1 keep their index order");
+
+            swap_payload(block, sizeof block, 4);
+            check(block[0] == 0x00 && block[1] == 0xF8 && block[2] == 0x1F && block[3] == 0x00,
+                   "the block is byte-identical to the file after a round trip");
+        }
+
+        // Uncompressed 32-bit colour: a .dds A8R8G8B8 pixel is stored B,G,R,A
+        // (value 0xAARRGGBB little-endian); the RSX wants A,R,G,B in memory,
+        // which is exactly what PSL1GHT's rsxtest sample writes.
+        {
+            std::uint8_t pixel[4] = {0x30, 0x20, 0x10, 0xFF}; // B=0x30 G=0x20 R=0x10 A=0xFF
+            swap_payload(pixel, 4, rsx_swap_unit(format_a8r8g8b8));
+            check(pixel[0] == 0xFF && pixel[1] == 0x10 && pixel[2] == 0x20 && pixel[3] == 0x30,
+                  "A8R8G8B8 becomes A,R,G,B in memory");
+        }
+
+        // 16-bit colour: two texels share a word; each keeps its position and
+        // its value when read big-endian.
+        {
+            std::uint8_t texels[4] = {0x1F, 0x00, 0xE0, 0x07}; // 0x001F (blue), 0x07E0 (green)
+            swap_payload(texels, sizeof texels, rsx_swap_unit(format_r5g6b5));
+            check(((std::uint32_t)texels[0] << 8 | texels[1]) == 0x001F, "R5G6B5 texel 0 keeps its value");
+            check(((std::uint32_t)texels[2] << 8 | texels[3]) == 0x07E0, "R5G6B5 texel 1 keeps its value");
+        }
     }
 
     std::printf(g_failures == 0 ? "-- all checks passed --\n" : "-- %d FAILURES --\n", g_failures);
