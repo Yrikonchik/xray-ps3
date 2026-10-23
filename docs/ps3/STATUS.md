@@ -1681,3 +1681,68 @@ What each answer means for the design:
 - A large uncompressed or TGA share: a decode step and 4x memory per texture is
   forced, and the level's texture set has to be budgeted per level (54.5 MiB of
   geometry already lives in RSX memory for `l01_escape`).
+
+## 2026-10-23 - Milestone 6, step 2: the survey ran; the DDS set is DDS, and the parse was dead
+
+First hardware run of the texture survey (`ps3_textest.log`, engine log
+`xrtex survey_playstation 3 user.log`). It answered two questions and exposed a
+bug in the third.
+
+What the run measured, independent of the DDS parsing:
+
+    $game_data$: 29879 files
+    FS: 33752 files cached 15 archives, 7168Kb memory used.
+    Init FileSystem 2.044257 sec
+    extensions: efd bak ppe anm log ltx xml scc ltx~ script bin graph xr txt
+                dds 5306 (none) 30 ai 18 cform 30 details 23 env_mod 15
+                (other) 22180
+    files under textures\: 5094
+    dds: 5306 files, 5306 streamed, 0 materialized
+    tga: 0 files
+    dds on disk 2009 MiB
+    survey took 42017 ms
+
+- **There are no TGA textures.** 5,306 `.dds` and nothing else, so the format
+  question has only one possible answer and no decode branch is needed for a
+  mixed set.
+- **`rs_open` opened all 5,306 of them**, 0 fell back to `r_open`. `rs_open`
+  only streams *uncompressed* entries (`file_from_archive(CStreamReader*)`
+  refuses a compressed one and returns null - step 2's upstream guard), so the
+  textures are stored raw inside the `.db` files. Uploading a texture is
+  therefore a straight copy from the archive window, with no LZO step in
+  between - a different situation from `level.geom`, and worth knowing before
+  writing the uploader.
+- 2,009 MiB of DDS for the whole game, 5,094 of them under `textures\` (~397 KB
+  average). For the RSX budget the interesting number is one level's share plus
+  the shared tree it references, which is what the next survey breaks out.
+- Cost: 42 s for 5,306 `rs_open`+close (about 8 ms each), which sets the
+  expectation for loading a level's own texture set later.
+- 22,180 files fell outside the 20-slot extension table, so the tree's real
+  contents were only half visible; the table is now 40 slots.
+
+The bug: **`dds: 5306 unreadable (shorter than 128 bytes)`, 0 parsed.**
+`read_dds_header()` started with `unsigned got` and `got = stream->r(...)`, then
+moved to `bool got` when `CStreamReader::r()` turned out to return `void` - but
+the older `if (got < sizeof bytes)` guard was left in place below it. With `got`
+a `bool`, `got < 128` is `1 < 128`, always true, so every file was rejected by
+the *second* check before `parse_header()` was ever reached. The log's own
+numbers disprove the message it printed: 5,306 files totalling 2,009 MiB cannot
+be shorter than 128 bytes. Removed; the module was never at fault.
+
+Host check added so this class of mistake is caught without a console:
+`parse_header()` now also runs over the 25 real `.dds` files in the user's
+`_appdata_/savedgames/` (savegame thumbnails written by the game itself):
+**25 of 25 parse**, all `128x128, 1 mip, DXT1, 8192 bytes`. That is the first
+confirmation against data this engine produced, and it is consistent with a DXT
+set - though the archive survey is what decides that for the level textures.
+
+Added to the survey for the rerun, to get the texture budget right the first
+time:
+- a histogram by larger dimension (`<=64` .. `>2048`), which is what decides how
+  many textures fit and whether any exceed the RSX limit;
+- an accumulator for `levels\l01_escape\*.dds` (count, on-disk, level 0), since
+  one level's own textures are what the demo needs, not the game's 2 GB;
+- the names of the six `.xr` files, which are where the R1-era shader/material
+  tables live and therefore where the shader names in `level` resolve from.
+
+Build: `ps3_tex_test.gnpdrm.pkg`, `USRDIR/EBOOT.BIN` 617,712 B.

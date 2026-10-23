@@ -149,13 +149,18 @@ bool starts_with_folders(const char* name, const char* prefix)
     return true;
 }
 
+bool has_level_prefix(const char* name)
+{
+    return starts_with_folders(name, "levels\\l01_escape\\") || starts_with_folders(name, "levels/l01_escape/");
+}
+
 struct ExtensionCount
 {
     char name[8];
     unsigned count;
 };
 
-constexpr unsigned kMaxExtensions = 20;
+constexpr unsigned kMaxExtensions = 40;
 
 struct DdsResult
 {
@@ -211,12 +216,6 @@ DdsResult read_dds_header(pcstr name, unsigned& streamed, unsigned& materialized
         return result;
     }
 
-    if (got < sizeof bytes)
-    {
-        result.error = "shorter than 128 bytes";
-        return result;
-    }
-
     const char* error = nullptr;
     if (!ps3tex::parse_header(bytes, sizeof bytes, result.header, &error))
     {
@@ -261,6 +260,21 @@ void survey()
     unsigned largest_width = 0;
     unsigned largest_height = 0;
 
+    /* Size buckets by the larger dimension: this is what decides how many
+     * textures fit in RSX memory, and whether any of them exceed the 4094-pixel
+     * limit the RSX textures have. */
+    constexpr unsigned kBucketCount = 7;
+    const char* const kBucketNames[kBucketCount] = {"<=64", "<=128", "<=256", "<=512", "<=1024", "<=2048", ">2048"};
+    unsigned buckets[kBucketCount] = {};
+
+    /* One level's own textures ("levels\l01_escape\*.dds") are what the demo
+     * would need first; the 5,000 under textures\ are shared by all levels. */
+    unsigned level_dds = 0;
+    unsigned long long level_on_disk = 0;
+    unsigned long long level_level0 = 0;
+
+    unsigned xr_files = 0;
+
     unsigned failures_shown = 0;
 
     unsigned seen = 0;
@@ -298,6 +312,15 @@ void survey()
         if (starts_with_folders(name, "textures\\") || starts_with_folders(name, "textures/"))
             ++under_textures;
 
+        /* The six .xr files in the tree are the R1-era libraries (shader and
+         * material tables). Listing them costs nothing and tells the next step
+         * where the shader names in `level` are resolved from. */
+        if (same_extension(extension, "xr") && xr_files < 8)
+        {
+            emit("[ps3] xr library candidate: %s\n", name);
+            ++xr_files;
+        }
+
         if (same_extension(extension, "tga"))
         {
             ++tga_files;
@@ -323,6 +346,18 @@ void survey()
 
         ++dds_parsed;
         const ps3tex::Header& header = result.header;
+
+        const unsigned larger = header.width > header.height ? header.width : header.height;
+        unsigned bucket = 0;
+        while (bucket + 1 < kBucketCount && larger > (64u << bucket))
+            ++bucket;
+        ++buckets[bucket];
+        if (has_level_prefix(name))
+        {
+            ++level_dds;
+            level_on_disk += file_bytes;
+            level_level0 += ps3tex::level0_bytes(header);
+        }
         ++format_counts[header.format];
         const unsigned long long level0 = ps3tex::level0_bytes(header);
         level0_bytes += level0;
@@ -370,6 +405,14 @@ void survey()
     emit("[ps3] dds on disk %lu MiB, level 0 %lu MiB, full mip chains %lu MiB\n",
         (unsigned long)(on_disk_bytes >> 20), (unsigned long)(level0_bytes >> 20),
         (unsigned long)(chain_bytes >> 20));
+
+    emit("[ps3] dds by larger dimension:");
+    for (unsigned i = 0; i < kBucketCount; ++i)
+        emit(" %s %u", kBucketNames[i], buckets[i]);
+    emit("\n");
+
+    emit("[ps3] levels\\l01_escape: %u dds, %lu MiB on disk, %lu MiB level 0\n", level_dds,
+        (unsigned long)(level_on_disk >> 20), (unsigned long)(level_level0 >> 20));
 
     emit("[ps3] survey took %lu ms\n", (unsigned long)(SDL_GetTicks() - start));
 }
