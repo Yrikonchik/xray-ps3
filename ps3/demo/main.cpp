@@ -72,6 +72,7 @@
 #include "endian_swap.h"
 #include "vertex_repack.h"
 #include "dds.h"
+#include "chain.h"
 #include "rsx_texture.h"
 
 /* raw2h output: RSX microcode, compiled from ps3/demo/shaders/demo.{vcg,fcg}.
@@ -100,9 +101,11 @@ constexpr u32 kDemoSeconds = 60;
 /* PS3-DEMO: 2a - the native 32-byte vertex is repacked, see the comment above. */
 constexpr u32 kVertexStride = ps3geom::kFloatVertexStride;
 
-/* Largest chain in the game is a 2048x2048 DXT5 with its mips: 4 MiB plus a
- * third for the smaller levels. The staging buffer has to hold one whole chain. */
+/* Two buffers per texture: the .dds chain as stored (tightly packed) and the
+ * RSX image (every level padded to the level-0 pitch). Largest in the game is a
+ * 2048x2048 DXT5 with 12 levels: 5.6 MiB stored, 8.4 MiB in the RSX layout. */
 constexpr u32 kTextureStagingBytes = 8u * 1024 * 1024;
+constexpr u32 kTextureImageBytes = 16u * 1024 * 1024;
 
 /* MT_NORMAL and MT_PROGRESSIVE: the two types whose vertices are baked world
  * space (docs/ps3/STATUS.md, step 5). */
@@ -656,33 +659,6 @@ u8 gcm_texture_format(ps3tex::RsxFormat format)
     return 0;
 }
 
-/* gcmTexture.pitch is "the size of a texture line in bytes" (rsx/gcm_sys.h):
- * one row of 4x4 blocks for a compressed texture, one row of pixels otherwise. */
-u32 texture_pitch(const ps3tex::Header& header)
-{
-    const u32 block_bytes = ps3tex::bytes_per_block(header.format);
-    if (block_bytes != 0)
-        return ((header.width + 3) / 4) * block_bytes;
-
-    u32 pitch = 0;
-    switch (ps3tex::rsx_swap_unit(header.format))
-    {
-    case 4: pitch = header.width * 4; break;
-    case 2: pitch = header.width * 2; break;
-    default: return 0;
-    }
-    /* Rows are assumed tightly packed. dwPitchOrLinearSize is not trustworthy
-     * (see dds.h), but a file that disagrees with the computed row size is worth
-     * a line in the log rather than a silently skewed texture. Not on
-     * l01_escape's path: all 264 of its textures are DXT. */
-    if (header.pitch != 0 && header.pitch != pitch)
-    {
-        emit("[ps3] texture row pitch %lu disagrees with width*bytes %lu, assuming packed\n",
-            (unsigned long)header.pitch, (unsigned long)pitch);
-    }
-    return pitch;
-}
-
 struct Group
 {
     std::uint8_t type = 0;
@@ -923,17 +899,25 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     }
 
     void* staging = memalign(128, kTextureStagingBytes);
-    if (staging == nullptr)
+    void* image = memalign(128, kTextureImageBytes);
+    if (staging == nullptr || image == nullptr)
     {
-        emit("[ps3] out of memory for the %lu KiB texture staging buffer\n",
-            (unsigned long)(kTextureStagingBytes / 1024));
+        emit("[ps3] out of memory for the texture buffers (%lu + %lu KiB)\n",
+            (unsigned long)(kTextureStagingBytes / 1024), (unsigned long)(kTextureImageBytes / 1024));
+        free(staging);
+        free(image);
         return false;
     }
     struct Guard
     {
-        void* pointer = nullptr;
-        ~Guard() { free(pointer); }
-    } guard{staging};
+        void* first = nullptr;
+        void* second = nullptr;
+        ~Guard()
+        {
+            free(first);
+            free(second);
+        }
+    } guard{staging, image};
 
     std::map<std::string, u32> uploaded;
     unsigned missing = 0;
@@ -992,16 +976,24 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
 
         const ps3tex::RsxFormat format = ps3tex::rsx_format(header.format);
         const u8 gcm_format = gcm_texture_format(format);
-        /* The whole chain, not just level 0: DDS stores the levels back to back in
-         * the order the hardware expects, so this is one read and one copy. A file
-         * that claims more levels than it holds falls back to level 0 rather than
-         * being dropped - it still draws, just without mips. */
-        std::size_t size = static_cast<std::size_t>(ps3tex::mip_chain_bytes(header));
-        u16 mip_count = (u16)(header.mip_count != 0 ? header.mip_count : 1);
-        if (std::uint64_t(header.data_offset) + size > stream->length())
+        /* The RSX's linear texture layout gives every mip level the *level-0*
+         * pitch, so a tightly packed .dds chain has to be repacked - uploading
+         * it as it is gets level 0 right and every level above it wrong
+         * (docs/ps3/STATUS.md, step 9). A file that holds fewer levels than its
+         * header claims falls back to level 0 instead of being dropped. */
+        ps3tex::ChainLayout layout;
+        const char* layout_error = nullptr;
+        const bool laid_out =
+            ps3tex::chain_layout(header, layout, &layout_error) &&
+            std::uint64_t(header.data_offset) + layout.dds_total <= std::uint64_t(stream->length()) &&
+            layout.total <= kTextureImageBytes && layout.dds_total <= kTextureStagingBytes;
+        if (!laid_out)
         {
+            ps3tex::Header level0_header = header;
+            level0_header.mip_count = 1;
             const std::size_t level0 = static_cast<std::size_t>(ps3tex::level0_bytes(header));
-            if (std::uint64_t(header.data_offset) + level0 > stream->length())
+            if (!ps3tex::chain_layout(level0_header, layout, &layout_error) ||
+                std::uint64_t(header.data_offset) + level0 > std::uint64_t(stream->length()))
             {
                 ++unreadable;
                 emit("[ps3] texture shorter than its level 0 (%lu + %lu > %lu): %s\n",
@@ -1012,36 +1004,44 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             }
             emit("[ps3] texture holds %lu bytes but %u levels need %lu: uploading level 0 only: %s\n",
                 (unsigned long)(stream->length() - header.data_offset), (unsigned)header.mip_count,
-                (unsigned long)size, path.c_str());
-            size = level0;
-            mip_count = 1;
+                (unsigned long)ps3tex::mip_chain_bytes(header), path.c_str());
         }
-        const u32 pitch = texture_pitch(header);
-        if (gcm_format == 0 || pitch == 0)
+        const std::size_t size = layout.total;
+        const u16 mip_count = (u16)layout.level_count;
+        if (gcm_format == 0)
         {
             ++unmapped;
             emit("[ps3] texture has no RSX format (%s): %s\n", ps3tex::format_name(header.format), path.c_str());
             FS.r_close(stream);
             continue;
         }
-        if (size > kTextureStagingBytes)
+        if (size > kTextureImageBytes)
         {
             ++too_big;
-            emit("[ps3] texture too big for the staging buffer (%lu bytes): %s\n", (unsigned long)size,
+            emit("[ps3] texture too big for the RSX image buffer (%lu bytes): %s\n", (unsigned long)size,
                 path.c_str());
             FS.r_close(stream);
             continue;
         }
         stream->seek(static_cast<int>(header.data_offset));
-        stream->r(staging, size);
+        stream->r(staging, layout.dds_total);
         /* DXT payloads have no swap unit (their bytes are the RSX bytes); the
-         * colour formats are reversed in 4- or 2-byte units. */
+         * colour formats are reversed in 4- or 2-byte units. The swap runs on
+         * the stored chain, before the rows are padded. */
         const u32 swap_unit = ps3tex::rsx_swap_unit(header.format);
-        if (swap_unit != 0 && ps3tex::swap_payload(staging, size, swap_unit) != size)
+        if (swap_unit != 0 && ps3tex::swap_payload(staging, layout.dds_total, swap_unit) != layout.dds_total)
         {
             ++unreadable;
             emit("[ps3] texture payload is not a whole number of %u-byte units: %s\n", (unsigned)swap_unit,
                 path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
+        if (!ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging),
+                static_cast<std::uint8_t*>(image), &layout_error))
+        {
+            ++unreadable;
+            emit("[ps3] texture chain does not repack (%s): %s\n", layout_error, path.c_str());
             FS.r_close(stream);
             continue;
         }
@@ -1052,7 +1052,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             FS.r_close(stream);
             return false;
         }
-        std::memcpy(memory, staging, size);
+        std::memcpy(memory, image, size);
 
         Texture texture;
         if (rsxAddressToOffset(memory, &texture.offset) != 0)
@@ -1061,7 +1061,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             FS.r_close(stream);
             return false;
         }
-        texture.pitch = pitch;
+        texture.pitch = layout.pitch;
         texture.format = gcm_format;
         texture.width = (u16)header.width;
         texture.height = (u16)header.height;
@@ -1074,10 +1074,10 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         g_textures.push_back(texture);
         bytes += size;
 
-        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes, pitch %lu\n", (unsigned long)g_textures.size(),
-            ps3tex::format_name(header.format), (unsigned)header.width, (unsigned)header.height,
-            ps3tex::rsx_format_name(format), (unsigned)texture.mip_count, (unsigned long)size,
-            (unsigned long)pitch);
+        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu\n",
+            (unsigned long)g_textures.size(), ps3tex::format_name(header.format), (unsigned)header.width,
+            (unsigned)header.height, ps3tex::rsx_format_name(format), (unsigned)texture.mip_count,
+            (unsigned long)size, (unsigned long)layout.dds_total, (unsigned long)texture.pitch);
         FS.r_close(stream);
     }
 
