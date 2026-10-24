@@ -99,6 +99,26 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
     /* The fraction byte is the alpha of a D3DCOLOR; any other type would make
      * alpha_byte() read a byte of something else and return a plausible-looking
      * wrong UV, so an unexpected type is refused instead. */
+    /* The lightmap UV is texcoord1. level.geom writes it either as its own
+     * SHORT2 at 28 or inside one SHORT4 at 24 that covers tc0 and tc1, so the
+     * second form is taken from the texcoord0 element's upper half. */
+    const DeclElement* lightmap = find_element(buffer.decl, VertexUsage::TexCoord, 1);
+    if (lightmap == nullptr && texcoord->type == VertexType::Short4)
+    {
+        if (std::size_t(texcoord->offset) + 8 > buffer.stride)
+        {
+            error = "texcoord0 is SHORT4 but the stride ends before texcoord1";
+            return false;
+        }
+        lightmap = texcoord; /* + 4 bytes, handled below */
+    }
+    else if (lightmap != nullptr &&
+             (lightmap->type != VertexType::Short2 || std::size_t(lightmap->offset) + 4 > buffer.stride))
+    {
+        error = "texcoord1 is not an s16 pair inside the stride";
+        return false;
+    }
+
     const DeclElement* const tangent = find_element(buffer.decl, VertexUsage::Tangent, 0);
     const DeclElement* const binormal = find_element(buffer.decl, VertexUsage::Binormal, 0);
     if (tangent != nullptr && (tangent->type != VertexType::D3DColor || std::size_t(tangent->offset) + 4 > buffer.stride))
@@ -130,6 +150,23 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
 
         target.uv[0] = (primary_u + fraction_u) * kDiffuseUVScale;
         target.uv[1] = (primary_v + fraction_v) * kDiffuseUVScale;
+
+        if (lightmap == texcoord)
+        {
+            /* SHORT4 at 24: tc1 is the upper half of the same element. */
+            target.uv_lmap[0] = float(read_s16(at + texcoord->offset + 4)) * kLightmapUVScale;
+            target.uv_lmap[1] = float(read_s16(at + texcoord->offset + 6)) * kLightmapUVScale;
+        }
+        else if (lightmap != nullptr)
+        {
+            target.uv_lmap[0] = float(read_s16(at + lightmap->offset + 0)) * kLightmapUVScale;
+            target.uv_lmap[1] = float(read_s16(at + lightmap->offset + 2)) * kLightmapUVScale;
+        }
+        else
+        {
+            target.uv_lmap[0] = 0.0f;
+            target.uv_lmap[1] = 0.0f;
+        }
     }
     return true;
 }

@@ -224,6 +224,12 @@ struct UVStats
     float max_u = -1.0e30f;
     float min_v = 1.0e30f;
     float max_v = -1.0e30f;
+    float min_lm_u = 1.0e30f;
+    float max_lm_u = -1.0e30f;
+    float min_lm_v = 1.0e30f;
+    float max_lm_v = -1.0e30f;
+    unsigned long long lightmapped = 0;
+    unsigned long long lmap_out_of_page = 0;
     unsigned long long vertices = 0;
     unsigned long long not_finite = 0;
     unsigned long long out_of_range = 0;
@@ -292,6 +298,19 @@ bool vertex_repack_stats(Reader& source, const Geometry& geom, UVStats& stats)
             stats.max_u = std::max(stats.max_u, vertex.uv[0]);
             stats.min_v = std::min(stats.min_v, vertex.uv[1]);
             stats.max_v = std::max(stats.max_v, vertex.uv[1]);
+
+            /* A lightmap UV addresses one page, so it must stay inside 0..1 -
+             * unlike the tiled diffuse UV. A zero pair means "no lightmap". */
+            const float lm_u = vertex.uv_lmap[0];
+            const float lm_v = vertex.uv_lmap[1];
+            if (lm_u != 0.0f || lm_v != 0.0f)
+                ++stats.lightmapped;
+            if (lm_u < -0.001f || lm_u > 1.001f || lm_v < -0.001f || lm_v > 1.001f)
+                ++stats.lmap_out_of_page;
+            stats.min_lm_u = std::min(stats.min_lm_u, lm_u);
+            stats.max_lm_u = std::max(stats.max_lm_u, lm_u);
+            stats.min_lm_v = std::min(stats.min_lm_v, lm_v);
+            stats.max_lm_v = std::max(stats.max_lm_v, lm_v);
 
             /* Independent decode: little-endian s16 texcoord and the alpha byte
              * where a little-endian D3DCOLOR keeps it (last). */
@@ -518,8 +537,12 @@ int main(int argc, char** argv)
     check(uv.mismatch == 0, "the float UVs match a direct little-endian decode", (long long)uv.mismatch, 0);
     check(uv.not_finite == 0, "every float UV is finite", (long long)uv.not_finite, 0);
     check(uv.out_of_range == 0, "every float UV is inside the s24 range (+-32 tiles)", (long long)uv.out_of_range, 0);
+    check(uv.lmap_out_of_page == 0, "every lightmap UV stays inside its page (0..1)",
+        (long long)uv.lmap_out_of_page, 0);
     std::printf("  note %llu vertices, diffuse UV u %.3f..%.3f, v %.3f..%.3f (tiles)\n", uv.vertices,
         double(uv.min_u), double(uv.max_u), double(uv.min_v), double(uv.max_v));
+    std::printf("  note %llu vertices have a lightmap UV, u %.3f..%.3f, v %.3f..%.3f (pages)\n",
+        uv.lightmapped, double(uv.min_lm_u), double(uv.max_lm_u), double(uv.min_lm_v), double(uv.max_lm_v));
 
     std::size_t out_of_buffer = 0;
     std::size_t bad_index_ranges = 0;

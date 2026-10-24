@@ -37,22 +37,28 @@
 
 namespace ps3geom
 {
-// Position and diffuse UV of one vertex. 20 bytes, no padding.
+// Position, diffuse UV and lightmap UV of one vertex. 28 bytes, no padding.
 struct FloatVertex
 {
     float position[3];
-    float uv[2];
+    float uv[2];      // diffuse: (tc0 + fraction) / 1024, can exceed one tile
+    float uv_lmap[2]; // lightmap: tc1 / 32768, inside one page
 };
 
-constexpr std::uint32_t kFloatVertexStride = 20;
+constexpr std::uint32_t kFloatVertexStride = 28;
 
-static_assert(sizeof(FloatVertex) == kFloatVertexStride, "the vertex program binds 20 bytes per vertex");
+static_assert(sizeof(FloatVertex) == kFloatVertexStride, "the vertex program binds 28 bytes per vertex");
 
 // The engine's 24-bit diffuse UV rule
 // (r1v_lmap_unpacked::operator=): the s16 texcoord is in units of 1/1024 of a
 // texture tile and its low 8 bits are the alpha bytes of the tangent and
 // binormal D3DCOLOR elements.
 constexpr float kDiffuseUVScale = 32.0f / 32768.0f;
+
+// The lightmap UV (s16_tc_lmap): tc1 is in units of 1/32768 of the page, and a
+// vertex without a lightmap gets (0,0) - which is harmless, the sampler is
+// bound to a neutral texture for those draws.
+constexpr float kLightmapUVScale = 1.0f / 32768.0f;
 
 // Converts one vertex buffer's payload (big-endian / RSX byte order) into float
 // vertices.
