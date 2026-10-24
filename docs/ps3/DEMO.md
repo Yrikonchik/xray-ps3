@@ -12,19 +12,27 @@ conversion of its payloads (`ps3/geom/endian_swap`), the RSX helpers taken from
 the PSL1GHT samples, the paging-window change in `xrCore`, the host verifier
 (`tools/level-verify.cpp`).
 
-## 1. No culling
+## 1. Culling is off except during a probe
 
-`ps3/demo/main.cpp`, `draw_frame()`: `rsxSetCullFaceEnable(GCM_FALSE)`.
+`ps3/demo/main.cpp`, `draw_frame()`: `rsxSetCullFaceEnable(GCM_FALSE)` outside the
+probe below.
 
-The winding of the level's triangles has not been established on hardware yet.
-Culling the wrong way would make the entire level invisible, and a blank screen
-costs a console round trip to diagnose. Both faces are rasterised instead.
+The winding of the level's triangles has not been established, and culling the
+wrong way makes the whole level invisible - a blank screen costs a console round
+trip to diagnose. Both faces are rasterised instead.
 
-Cost: up to 2x the rasterisation work, plus a wrong-facing surface can hide the
-correct one. Measured effect: fps in the demo log.
+Cost: up to 2x the rasterisation work. This is a candidate for the 30 fps lock
+(see entry 11), which is why there is now a probe.
 
-Replaced by: enable `GCM_FRONT_FACE_CCW` (or `CW`) once the winding is known
-from a screenshot, and re-measure.
+**Probe** (frames 30..330): three phases of 100 frames - culling off, front face
+CCW, front face CW - each ending with a frame-rate line and, for the culled
+phases, the framebuffer coverage from entry 8. The correct winding keeps the
+coverage and, if fill is the cost, doubles the frame rate; the wrong one collapses
+the coverage to nothing. That makes the winding a measurement rather than a guess,
+and the screenshot a confirmation.
+
+Replaced by: enabling `GCM_FRONTFACE_CCW` or `_CW` permanently (whichever the
+probe picks) and deleting the probe.
 
 ## 2. The level's diffuse texture times its two baked lightmaps, nothing else
 
