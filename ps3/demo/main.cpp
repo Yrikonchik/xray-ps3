@@ -727,9 +727,14 @@ u8 g_hemi_unit = 0;
  * number decides whether sorting by texture is worth doing. */
 u32 g_frame_binds = 0;
 
-/* PS3-DEMO: 0 = culling off, 1 = front face CCW, 2 = front face CW. The probe in
- * main() sets this; draw_frame() applies it, because its state block used to
- * force "off" every frame and silently ignored the probe. */
+/* PS3-DEMO: 0 = culling off, 1 = cull back faces, 2 = cull front faces. The probe
+ * in main() sets this; draw_frame() applies it.
+ *
+ * Step 16's probe showed the level vanishing (coverage 6.6 % -> 0.4 %) with
+ * GCM_CULL_BACK under *both* front-face settings, so rsxSetFrontFace has no
+ * effect here and the level's visible faces are classified as back faces. Culling
+ * the front faces is therefore the configuration that keeps them, and that is what
+ * phase 2/3 now measure. */
 u32 g_cull_mode = 0;
 
 /* Fragment-program constant buffers: one per colour group (the colour is
@@ -1728,9 +1733,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     rsxSetColorMask(g_context, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
     rsxSetShadeModel(g_context, GCM_SHADE_MODEL_SMOOTH);
     /* PS3-DEMO: 1 - the winding is being measured (DEMO.md entry 1). */
-    rsxSetFrontFace(g_context, g_cull_mode == 2 ? GCM_FRONTFACE_CW : GCM_FRONTFACE_CCW);
+    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
     rsxSetCullFaceEnable(g_context, g_cull_mode != 0 ? GCM_TRUE : GCM_FALSE);
-    rsxSetCullFace(g_context, GCM_CULL_BACK);
+    rsxSetCullFace(g_context, g_cull_mode == 2 ? GCM_CULL_FRONT : GCM_CULL_BACK);
     rsxSetZMinMaxControl(g_context, GCM_FALSE, GCM_TRUE, GCM_FALSE);
     rsxSetUserClipPlaneControl(g_context, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
         GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
@@ -2018,7 +2023,7 @@ int main()
                     const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
                     emit("[ps3] cull phase %u (%s): %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
                         (unsigned)cull_phase,
-                        cull_phase == 1 ? "off" : (cull_phase == 2 ? "CCW front" : "CW front"), (unsigned)taken,
+                        cull_phase == 1 ? "off" : (cull_phase == 2 ? "cull back" : "cull front"), (unsigned)taken,
                         (unsigned long)(cull_phase_us / 1000),
                         taken != 0 ? (float)cull_phase_us / (float)taken / 1000.0f : 0.0f, fps);
                 }
