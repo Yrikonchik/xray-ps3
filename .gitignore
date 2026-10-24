@@ -4,7 +4,6 @@ build/
 *.self
 *.pkg
 gamedata/
-
-# RSX shader compiler output (the committed form is demo_shaders.c)
-ps3/demo/shaders/*.vpo
-ps3/demo/shaders/*.fpo
+# cgcomp byproducts (ps3/demo/shaders)
+*.vpo
+*.fpo

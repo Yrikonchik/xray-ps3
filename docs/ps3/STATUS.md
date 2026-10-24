@@ -1616,3 +1616,299 @@ the committed tree must equal the binary that produced the log above:
   compiler fold the just-written bytes into a constant);
 - `trace()` formats `SDL_GetTicks()` (a `u32`) with `%lu`; `%u` is the correct
   specifier.
+
+## 2026-10-23 - Milestone 6, step 1: DDS header reader + texture survey (built, not run)
+
+Milestone 5 drew the level untextured, so the next question is what the level's
+textures actually are, and it is not answerable by guessing: the RSX samples
+DXT1/DXT3/DXT5 natively (`GCM_TEXTURE_FORMAT_COMPRESSED_DXT1` and friends in
+`rsx/gcm_sys.h`), which would mean the archive bytes go straight into RSX memory
+with no PPU decode and no uncompressed copy, while a TGA or uncompressed-DDS set
+would need a decode step and four times the memory. Both are plausible for a
+2007 D3D9 title, so this step measures it on master (this is shared work, not a
+demo shortcut) before any texture code is designed.
+
+Works (host-side so far):
+- `ps3/tex/dds.{h,cpp}` - a DDS header reader with no xrCore and no PSL1GHT
+  dependency, in the same shape as `ps3/geom`: every field is assembled from
+  bytes because a DDS header is little-endian and the PPU is big-endian. It
+  reports format (DXT1/DXT3/DXT5, A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8,
+  R5G6B5, A1R5G5B5), dimensions, mip count, the pixel-data offset (128), and
+  computes level-0 and full-mip-chain byte counts from the dimensions rather
+  than trusting `dwPitchOrLinearSize`, which archivers write inconsistently.
+  Odd sizes are handled the way the hardware does: a mip smaller than one 4x4
+  block still costs one block.
+- `tools/dds-selftest.cpp` - builds synthetic headers and checks 29 assertions:
+  the parsed fields of a DXT1 256x256 9-mip header, a DXT5 128x64 without
+  `DDSD_MIPMAPCOUNT`, an uncompressed A8R8G8B8 with 3 mips, X8R8G8B8 mask
+  detection, R5G6B5, a 4-level DXT1 chain where every level is one block, and
+  nine rejection paths (truncated header, bad magic, header size 120, pixel
+  format size 24, zero width, width > 8192, 20 mips, a `DX10` extended header, a
+  TGA renamed to `.dds`). **All checks pass.** Two expectations written from
+  memory were wrong (10,944 vs the correct 43,704 bytes for the 256x256 chain,
+  14,336 vs 10,752 for the 3-mip RGBA chain) and were recomputed independently
+  with a Python script before the test was changed - the implementation was
+  right, the arithmetic in the test was not.
+- `ps3/textest` (target `ps3_tex_test`, package `ps3_tex_test.gnpdrm.pkg`,
+  TITLE_ID `TEXTEST01`) - the survey: walks every file in `$game_data$` through
+  the real locator, counts an extension histogram (20 slots), counts files under
+  `textures\`, and for every `.dds` reads the 128-byte header - `rs_open` first,
+  `r_open` as the fallback - then prints format/dimension/mip histograms,
+  on-disk vs level-0 vs full-chain byte totals, and eight real entries. The two
+  open counters (`streamed`, `materialized`) also answer a separate question:
+  whether textures are stored compressed inside the archives.
+- Progress is printed every 2,000 files, so a truncated log still says how far
+  the walk got, and memory is reported before and after `Core.Initialize`.
+
+Build: `ps3_tex_test` ELF links, `ps3_tex_test.gnpdrm.pkg` 632,624 B,
+`USRDIR/EBOOT.BIN` 617,008 B.
+
+Expected log next run:
+    [ps3] user memory (before init): total 209 MiB, ...
+    [ps3] $game_data$: 29879 files
+    [ps3] ... 2000 files walked, N dds
+    [ps3] extensions (N distinct): dds ..., tga ..., ogf ..., ...
+    [ps3] dds: N files, N parsed, 0 unreadable, N streamed, 0 materialized
+    [ps3] dds formats: DXT1 N (x%), DXT5 N (y%), ...
+    [ps3] dds level 0 total N MiB, full mip chains N MiB
+    [ps3] e.g. textures\...\x.dds: 512x512, 9 mips, level 0 131072 bytes, DXT1
+
+What each answer means for the design:
+- Mostly DXT5/DXT1 with mip chains: upload the archive bytes as they are, RSX
+  does the decode, and the budget is the on-disk total (level 0 chains only if
+  we drop mips). This is the cheap path and it keeps `ps3/tex` to a header
+  reader.
+- A large uncompressed or TGA share: a decode step and 4x memory per texture is
+  forced, and the level's texture set has to be budgeted per level (54.5 MiB of
+  geometry already lives in RSX memory for `l01_escape`).
+
+## 2026-10-23 - Milestone 6, step 2: the survey ran; the DDS set is DDS, and the parse was dead
+
+First hardware run of the texture survey (`ps3_textest.log`, engine log
+`xrtex survey_playstation 3 user.log`). It answered two questions and exposed a
+bug in the third.
+
+What the run measured, independent of the DDS parsing:
+
+    $game_data$: 29879 files
+    FS: 33752 files cached 15 archives, 7168Kb memory used.
+    Init FileSystem 2.044257 sec
+    extensions: efd bak ppe anm log ltx xml scc ltx~ script bin graph xr txt
+                dds 5306 (none) 30 ai 18 cform 30 details 23 env_mod 15
+                (other) 22180
+    files under textures\: 5094
+    dds: 5306 files, 5306 streamed, 0 materialized
+    tga: 0 files
+    dds on disk 2009 MiB
+    survey took 42017 ms
+
+- **There are no TGA textures.** 5,306 `.dds` and nothing else, so the format
+  question has only one possible answer and no decode branch is needed for a
+  mixed set.
+- **`rs_open` opened all 5,306 of them**, 0 fell back to `r_open`. `rs_open`
+  only streams *uncompressed* entries (`file_from_archive(CStreamReader*)`
+  refuses a compressed one and returns null - step 2's upstream guard), so the
+  textures are stored raw inside the `.db` files. Uploading a texture is
+  therefore a straight copy from the archive window, with no LZO step in
+  between - a different situation from `level.geom`, and worth knowing before
+  writing the uploader.
+- 2,009 MiB of DDS for the whole game, 5,094 of them under `textures\` (~397 KB
+  average). For the RSX budget the interesting number is one level's share plus
+  the shared tree it references, which is what the next survey breaks out.
+- Cost: 42 s for 5,306 `rs_open`+close (about 8 ms each), which sets the
+  expectation for loading a level's own texture set later.
+- 22,180 files fell outside the 20-slot extension table, so the tree's real
+  contents were only half visible; the table is now 40 slots.
+
+The bug: **`dds: 5306 unreadable (shorter than 128 bytes)`, 0 parsed.**
+`read_dds_header()` started with `unsigned got` and `got = stream->r(...)`, then
+moved to `bool got` when `CStreamReader::r()` turned out to return `void` - but
+the older `if (got < sizeof bytes)` guard was left in place below it. With `got`
+a `bool`, `got < 128` is `1 < 128`, always true, so every file was rejected by
+the *second* check before `parse_header()` was ever reached. The log's own
+numbers disprove the message it printed: 5,306 files totalling 2,009 MiB cannot
+be shorter than 128 bytes. Removed; the module was never at fault.
+
+Host check added so this class of mistake is caught without a console:
+`parse_header()` now also runs over the 25 real `.dds` files in the user's
+`_appdata_/savedgames/` (savegame thumbnails written by the game itself):
+**25 of 25 parse**, all `128x128, 1 mip, DXT1, 8192 bytes`. That is the first
+confirmation against data this engine produced, and it is consistent with a DXT
+set - though the archive survey is what decides that for the level textures.
+
+Added to the survey for the rerun, to get the texture budget right the first
+time:
+- a histogram by larger dimension (`<=64` .. `>2048`), which is what decides how
+  many textures fit and whether any exceed the RSX limit;
+- an accumulator for `levels\l01_escape\*.dds` (count, on-disk, level 0), since
+  one level's own textures are what the demo needs, not the game's 2 GB;
+- the names of the six `.xr` files, which are where the R1-era shader/material
+  tables live and therefore where the shader names in `level` resolve from.
+
+Build: `ps3_tex_test.gnpdrm.pkg`, `USRDIR/EBOOT.BIN` 617,712 B.
+
+## 2026-10-23 - Milestone 6, step 3: the survey works; DXT is 96 %, and a level needs 255 textures
+
+Second hardware run of the fixed survey (`ps3_textest.log`). This one answered
+the format question completely, and the shader strings turned out to name the
+textures directly.
+
+    dds: 5306 files, 5305 parsed, 1 unreadable, 5306 streamed, 0 materialized
+    tga: 0 files
+    dds largest 2048x2048, 3984 of 5305 are mipmapped
+    dds formats: DXT1 2046 (38.6%) DXT3 416 (7.8%) DXT5 2614 (49.3%)
+                 A8R8G8B8 225 (4.2%) R5G6B5 4 (0.1%)
+    dds on disk 2009 MiB, level 0 1632 MiB, full mip chains 1958 MiB
+    dds by larger dimension: <=64 546 <=128 434 <=256 1197 <=512 1763
+                             <=1024 1235 <=2048 130 >2048 0
+    levels\l01_escape: 15 dds, 29 MiB on disk, 26 MiB level 0
+    survey took 42285 ms
+
+- **95.8 % of the textures are DXT** (DXT5 49.3 %, DXT1 38.6 %, DXT3 7.8 %), so
+  the RSX samples almost the whole game natively: no PPU decode, no
+  uncompressed copy, and the archive bytes are the texture. The 229
+  uncompressed exceptions (225 A8R8G8B8 + 4 R5G6B5, 4.3 %) need a per-pixel
+  byte swap on upload but no format conversion.
+- Nothing exceeds 2048 pixels, 130 files are 2048x2048, and 3,984 of 5,305 carry
+  mip chains. `full mip chains` (1958 MiB) is slightly *below* `on disk`
+  (2009 MiB) because 51 MiB is the one unreadable file plus files that carry
+  more data than the chain this reader computes.
+- `textures\sunmask.dds` is the single unreadable file: "pixel format not
+  supported by this reader", i.e. neither DXT nor one of the RGB masks the
+  module knows. One file, not on the level path; left open rather than guessed
+  at (the next probe's missing/unreadable list would name it again if needed).
+- Cost is unchanged at 42 s for 5,306 `rs_open`+close, ~8 ms each.
+
+What the level actually references (`find_level_file` + `ps3geom`, host run on
+the l01_escape dump, so this is a property of the level file, not of the
+console):
+
+    shader chunk: count 396, parsed 396 strings, 17864 bytes consumed of 17864
+    textures: 255 distinct base, 10 lightmaps, through 340 drawable shader entries
+
+- A shader entry is `shader/texture_list` and the list is comma separated
+  (`r2_loader.cpp:33-52` splits at '/'), e.g.
+  `default/wood\wood_doski2,lmap#2_1,lmap#2_2` or
+  `def_shaders\def_vertex/grnd\grnd_zemlya_iov`. So the level file names its
+  textures; no separate material library lookup is involved for the demo's
+  MT0/MT2 draws.
+- `lmap#N_M` entries are the level's own lightmaps (the `levels\l01_escape\*.dds`
+  the survey counted: 15 files, 26 MiB level 0), the rest resolve under
+  `$game_textures$`. That is the rule the new probe section implements.
+- 340 of the 396 entries are used by drawable visuals; 255 distinct base
+  textures is the demo's texture *count* budget. The two hottest are
+  `grnd\grnd_zemlya_iov` (810 draws) and
+  `terrain\terrain_escape` + its lightmaps (654 draws).
+
+Works (shared code, `master`):
+- `ps3geom` now keeps `Level::shaders` (the names, validated: count matches,
+  every entry terminated inside the chunk, `shader_id` in range) instead of only
+  counting them; `tools/level-verify.cpp` gained three checks and a
+  base-texture/lightmap summary, and the selftest covers a name without a
+  terminator. `level-verify` on the real dump: **11 checks, 0 failures**.
+- `ps3/textest` gained a level section: it parses `level` through the locator,
+  collects the textures the drawable visuals bind, resolves each through
+  `$game_textures$` (or `$game_levels$\l01_escape\` for `lmap#*`), reads its DDS
+  header, and reports resolved/missing/unreadable, the format histogram, the
+  level-0 and full-chain totals, the eight textures with the most draws, and
+  how many were streamed vs materialized.
+
+Build: `ps3_tex_test.gnpdrm.pkg` 658,800 B, `USRDIR/EBOOT.BIN` 643,184 B
+(+25 KB for the linked `ps3geom`).
+
+Expected next log, and why it matters:
+    level l01_escape\level: 4094604 bytes, parsed, 396 shaders, 11538 visuals
+    level textures: 255 distinct base, 10 lightmaps, through 340 shader entries
+    level texture files: 265 resolved, 0 missing, 0 unreadable (265 streamed, 0 materialized)
+    level texture bytes: level 0 N MiB, full mip chains N MiB
+- The byte total is the demo's texture budget next to 54.5 MiB of geometry in
+  RSX memory. If it is small (say < 80 MiB) the demo can upload the whole set;
+  if not, the "hottest eight" list is the fallback subset, and level 0 without
+  mips saves ~20 %.
+- `0 missing` proves the `$game_textures$` / `$game_levels$` resolution rule; any
+  other number names the paths in the log and the rule gets fixed before any
+  uploader is written.
+
+## 2026-10-23 - Milestone 6, step 4: level texture set measured; UV rule and RSX upload helpers
+
+Hardware run of the step-3 package (`ps3_textest.log`). The level's texture set
+is small enough to upload whole, and one name did not resolve.
+
+    level l01_escape\level: 4094604 bytes, parsed, 396 shaders, 11538 visuals
+    level textures: 255 distinct base, 10 lightmaps, through 340 shader entries
+    level texture files: 264 resolved, 1 missing, 0 unreadable (264 streamed, 0 materialized)
+    level texture formats: DXT1 231 DXT3 5 DXT5 28
+    level texture bytes: level 0 44 MiB, full mip chains 55 MiB
+
+- **Budget**: 54.5 MiB of geometry + 55 MiB of textures + 10.5 MiB of display
+  buffers is about 120 MiB of the 256 MiB of RSX memory, so the demo uploads the
+  entire set with mip chains - no subsetting, no mip dropping, no PPU decode
+  (the 264 are 100 % DXT). That closes the question step 1 was written to ask.
+- All 264 were `rs_open`ed, 0 fell back to `r_open`: the level's textures are
+  stored uncompressed inside the archives, like `level.geom`.
+- `1 missing`: `terrain\terrain_escape_lm.dds`, referenced by the terrain shader
+  (the second hottest, 654 draws) as a second name that is not an `lmap#`
+  lightmap. Not on the critical path for an unlit demo (the base
+  `terrain\terrain_escape.dds` resolves), but the resolution rule needs a second
+  candidate directory before the terrain can be lit. Open, not guessed.
+- `textures\sunmask.dds` is still the one DDS the header reader refuses
+  ("pixel format not supported by this reader"), unchanged from step 3.
+
+UV rule, taken from the engine's own level-compiler header
+(`src/Common/OGF_GContainer_Vertices.hpp`), not from the shaders:
+
+    tc0.x = (packed.tc0.x + T.a) * (32.f / 32768.f);   // diffuse: /1024
+    tc0.y = (packed.tc0.y + B.a) * (32.f / 32768.f);
+    tc1.x = packed.tc1.x * (1.f / 32768.f);            // lightmap: /32768
+    tc1.y = packed.tc1.y * (1.f / 32768.f);
+
+- The diffuse UV is a 24-bit quantity split across two elements: the `s16`
+  texcoord is in units of 1/1024 of a texture tile (range +-32 tiles) and the
+  low 8 bits are stored in the **alpha byte of the tangent and binormal
+  `D3DCOLOR` elements** (`s24_tc_base()`: `primary = floor(uv * 1024)`,
+  `secondary = floor(255.5 * frac)`). Reading the texcoord alone truncates the
+  UV to a 1/1024 grid - up to a quarter tile of error.
+- Measured on the real dump: 66,370 of 89,658 sampled vertices (74 %) have a
+  non-zero `T.a`, 66,520 a non-zero `B.a`, both up to 255. So the rule is
+  load-bearing, and the demo's vertex program has to fetch both colour elements.
+- `level.geom` has two vertex layouts, both 32 bytes:
+  `r1v_lmap` (P@0, N@12, T@16, B@20, tc0@24, tc1@28 - the file may declare the
+  last 8 bytes as one `SHORT4@24` instead of two `SHORT2`, which is the same
+  bytes) and `r1v_vert` (P@0, N@12, T@16, B@20, color@24, tc@28, no lightmap
+  UV). So attribute *offsets* come from each buffer's declaration; the UV
+  *formula* is the same for both.
+- Cross-check on the dump: VB 0-4's diffuse components divided by 1024 span
+  +-4 tiles (plausible tiling), while the lightmap components divided by 32768
+  stay inside 0..0.08 (one lightmap page) - the two scales behave as the header
+  says they should.
+
+Works (shared code, `master`): `ps3/tex/rsx_texture.{h,cpp}`
+- `rsx_format(Format)` -> `RsxFormat` (dxt1, dxt23, dxt45, a8r8g8b8, d8r8g8b8,
+  r5g6b5, a1r5g5b5) or `none`; `rsx_swap_unit(Format)` -> the byte unit that has
+  to be reversed (4 for DXT and 32-bit colour, 2 for 16-bit colour, 0 for
+  A8B8G8R8/X8B8G8R8, which the RSX has no B/R-swapped format for);
+  `swap_payload()` reverses every unit in place and returns the bytes converted,
+  so a caller can catch a truncated payload.
+- `RsxFormat` is this module's own enum and the GCM constants stay in the demo
+  (which can include `<rsx/gcm_sys.h>`), so the module still builds on the host.
+- Byte-order derivation (written up in the header): the RSX reads texture memory
+  as 32-bit words with the first byte most significant - PSL1GHT's own
+  `rsxtest` `loadTexture()` proves that by writing RGBA dumps as A,R,G,B for
+  `GCM_TEXTURE_FORMAT_A8R8G8B8`. A DXT block is a sequence of such words (2 for
+  DXT1, 4 for DXT3/DXT5) and the hardware extracts every field - RGB565
+  endpoints, 2-bit DXT1 indices, DXT3 alpha nibbles, DXT5 alpha endpoints and
+  3-bit indices - by bit position from the word, so reversing each 32-bit word
+  restores all of them at once. This is a derivation, not a measurement; the
+  demo's 1:1 point-sampled DXT1 readback settles it, and the alternative model
+  ("16-bit fields are big-endian too") is expressible with the same primitive
+  (`unit=2` for the endpoint word plus `unit=4` for the index word).
+- `tools/dds-selftest.cpp` grew 29 checks for this (mapping, units, round trips,
+  partial group, the DXT1 block property, the A8R8G8B8 B,G,R,A -> A,R,G,B
+  case): **67 checks, 0 failures**. `ps3tex` rebuilds clean for the PPU with
+  `-Wall -Wextra`; nothing references the new symbols yet, so the packaged test
+  ELF is unchanged in size.
+
+Next:
+- `ps3-demo`: new Cg shaders with a `sampler2D`, upload the 264 textures
+  (55 MiB) from the archive bytes, bind tc0 + T.a/B.a (and tc1 when present),
+  draw textured, and settle the DXT byte order numerically on a known texture.

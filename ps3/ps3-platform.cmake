@@ -79,9 +79,20 @@ add_library(LZO::LZO ALIAS ps3lzo)
 add_library(ps3geom STATIC
     "${PS3_PLATFORM_DIR}/geom/level_format.cpp"
     "${PS3_PLATFORM_DIR}/geom/endian_swap.cpp"
+    "${PS3_PLATFORM_DIR}/geom/level_textures.cpp"
 )
 target_include_directories(ps3geom PUBLIC "${PS3_PLATFORM_DIR}/geom")
 target_compile_options(ps3geom PRIVATE -Wall -Wextra)
+
+# Reads DDS headers (format, dimensions, mip count) so the texture budget can be
+# measured from the archives instead of assumed. xrCore-free for the same
+# reason as ps3geom: tools/dds-selftest.cpp builds it with the host compiler.
+add_library(ps3tex STATIC
+    "${PS3_PLATFORM_DIR}/tex/dds.cpp"
+    "${PS3_PLATFORM_DIR}/tex/rsx_texture.cpp"
+)
+target_include_directories(ps3tex PUBLIC "${PS3_PLATFORM_DIR}/tex")
+target_compile_options(ps3tex PRIVATE -Wall -Wextra)
 
 # --- OpenAL / Ogg / Vorbis / Theora ---------------------------------------
 # PS3-STUB: declared only so CMake can generate. xrSound and xrEngine will not
@@ -300,6 +311,40 @@ function(ps3_add_geom_test)
     ps3_package_executable(ps3_geom_test "xrGeom probe" "GEOMTEST1")
 endfunction()
 
+# --- texture survey (milestone 6, preparation) ------------------------------
+# Walks $game_data$, counts extensions, and reads every .dds header through the
+# locator so the texture formats (DXT1/3/5 vs uncompressed) and the memory they
+# need come from the real archives. No GPU work.
+function(ps3_add_tex_test)
+    if (NOT TARGET xrCore OR NOT TARGET xrMiscMath)
+        return()
+    endif()
+
+    add_executable(ps3_tex_test "${PS3_PLATFORM_DIR}/textest/main.cpp")
+
+    target_include_directories(ps3_tex_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_tex_test PRIVATE
+        xrCore
+        xrMiscMath
+        ps3tex
+        ps3geom
+        ps3sdl
+        ps3compat
+        ps3lzo
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_tex_test "xrTex survey" "TEXTEST01")
+endfunction()
+
 # --- milestone 5 demo: untextured level geometry on RSX (branch ps3-demo) ---
 # The shader blobs are precompiled: ps3/demo/shaders/demo.{vcg,fcg} are the
 # sources, the .s files are raw2h output from cgcomp. Nothing here needs the Cg
@@ -345,4 +390,5 @@ cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
 cmake_language(DEFER CALL ps3_add_geom_test)
+cmake_language(DEFER CALL ps3_add_tex_test)
 cmake_language(DEFER CALL ps3_add_demo)

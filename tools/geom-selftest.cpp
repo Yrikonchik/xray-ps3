@@ -10,12 +10,14 @@
  *
  * Build and run (nothing in the repo is touched):
  *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/geom-selftest \
- *       tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp
+ *       tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
+ *       ps3/geom/level_textures.cpp
  *   /tmp/geom-selftest
  */
 
 #include "../ps3/geom/endian_swap.h"
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/level_textures.h"
 
 #include <cstdio>
 #include <cstring>
@@ -389,6 +391,9 @@ void test_level()
     }
 
     check(level.shader_count == 2, "level has 2 shaders");
+    check(level.shaders.size() == 2, "the shader chunk yields 2 names");
+    check(level.shaders.size() == 2 && level.shaders[0] == "a" && level.shaders[1] == "b",
+        "shader names are read as null-terminated strings");
     check(level.visuals.size() == 2, "level has 2 visuals");
     check(level.portals.size() == 2, "level has 2 portals");
     check(level.sectors.size() == 2, "level has 2 sectors");
@@ -446,6 +451,18 @@ void test_level_errors()
             break;
         }
     }
+
+    // Shader chunk whose last name has no terminator inside the chunk.
+    Writer bad_shaders;
+    bad_shaders.u32(1);
+    bad_shaders.bytes.push_back('x');
+    bad_shaders.bytes.push_back('y');
+    Writer truncated_shaders;
+    truncated_shaders.chunk(2, bad_shaders);
+    Level unterminated;
+    check(!parse_level(truncated_shaders.bytes.data(), truncated_shaders.bytes.size(), unterminated),
+        "a shader name without a terminator is rejected");
+    check(!unterminated.error.empty(), "the unterminated shader name sets an error");
 
     // Portal chunk whose size is not a multiple of 80.
     Writer bad;
@@ -580,6 +597,51 @@ void test_endian_swap()
     swap_index_payload(indices, 4);
     check(std::memcmp(indices, index_original, sizeof(indices)) == 0, "swapping indices twice restores them");
 }
+// The shader table rules the demo and the texture probe both use: how a
+// "shader/a,b,c" entry splits, which names are lightmaps, and where each name
+// resolves to. Pure string work, so it is checked here rather than on hardware.
+void test_level_textures()
+{
+    std::string shader;
+    std::vector<std::string> textures;
+
+    check(ps3geom::split_shader_entry("def_shaders\\def_vertex/grnd\\grnd_zemlya_iov", shader, textures),
+          "a shader entry with one texture splits");
+    check(shader == "def_shaders\\def_vertex", "  the shader name is the part before the slash");
+    check(textures.size() == 1 && textures[0] == "grnd\\grnd_zemlya_iov", "  and the single texture is the part after it");
+
+    check(ps3geom::split_shader_entry("default/wood\\wood_doski2,lmap#2_1,lmap#2_2", shader, textures),
+          "a shader entry with a list splits");
+    check(textures.size() == 3, "  three textures");
+    check(textures[1] == "lmap#2_1" && textures[2] == "lmap#2_2", "  the lightmaps keep their order");
+
+    check(!ps3geom::split_shader_entry("no_texture_list", shader, textures), "an entry without a slash has no texture list");
+    check(shader == "no_texture_list", "  the whole entry is the shader name");
+    check(textures.empty(), "  and the texture list is empty");
+
+    check(ps3geom::base_texture_name("default/wood\\wood_doski2,lmap#2_1") == "wood\\wood_doski2",
+          "the base texture is the first non-lightmap name");
+    check(ps3geom::base_texture_name("default/lmap#2_1").empty(), "a list of only lightmaps has no base texture");
+    check(ps3geom::base_texture_name("no_texture_list").empty(), "an entry without a list has no base texture");
+
+    check(ps3geom::is_lightmap_name("lmap#2_1"), "lmap#2_1 is a lightmap");
+    check(ps3geom::is_lightmap_name("LMAP#1_1"), "the lightmap test folds case");
+    check(!ps3geom::is_lightmap_name("wood\\lmap#1"), "a folder that merely contains lmap# is not a lightmap");
+    check(!ps3geom::is_lightmap_name("terrain\\terrain_escape_lm"), "the terrain _lm name is not an lmap# lightmap");
+
+    std::string alias;
+    std::string path;
+    ps3geom::texture_path_for("grnd\\grnd_zemlya_iov", "l01_escape", alias, path);
+    check(alias == "$game_textures$", "a base texture resolves under $game_textures$");
+    check(path == "grnd\\grnd_zemlya_iov.dds", "  with the .dds extension");
+
+    ps3geom::texture_path_for("lmap#2_1", "l01_escape", alias, path);
+    check(alias == "$game_levels$", "a lightmap resolves under $game_levels$");
+    check(path == "l01_escape\\lmap#2_1.dds", "  inside the level's own folder");
+
+    check(ps3geom::starts_with_ci("TEXTURES\\sunmask.dds", "textures\\"), "the prefix test folds case");
+    check(!ps3geom::starts_with_ci("texture", "textures\\"), "a shorter name does not match a longer prefix");
+}
 } // namespace
 
 int main()
@@ -589,6 +651,7 @@ int main()
     test_level();
     test_level_errors();
     test_endian_swap();
+    test_level_textures();
 
     if (g_failures == 0)
     {
