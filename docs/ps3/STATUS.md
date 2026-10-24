@@ -2315,3 +2315,71 @@ Expected next run:
     the flat even brightness of the last screenshot.
 If the picture is washed out or too dark, the `* 2` is the first knob: it is the
 engine's convention, but a lightmap whose mean is not ~0.5 would want 1.0.
+
+## 2026-10-24 - Milestone 6, step 11: sun + hemi lightmaps (built, not yet run)
+
+Step 10's run (log: `ps3_demo.log` 18:49): the level was lit, but props were
+black and the terrain fullbright. The log and the dump together named the cause
+before another run was needed:
+
+    shaders: attributes position 0, texcoord 8, lightmap 9; units diffuse 0, lightmap 1
+    textures: 260 uploaded for 396 shader entries, 73561 KiB, 0 missing, ...
+
+260 = 254 diffuse + **5** lightmaps + the neutral page. Ten `lmap#N_M` names
+exist, so only five were requested - and `0 missing` proves the terrain's
+`terrain_escape_lm` was never asked for at all.
+
+The mistake was treating the material's third texture as a second *page* of one
+lightmap. `blenders/BlenderDefault.cpp` (`SE_R1_NORMAL_HQ`) shows what the R1
+level pass binds:
+
+    R_ASSERT2(C.L_textures.size() >= 3, "Not enought textures for shader");
+    C.SampledImage("s_base", "s_base", C.L_textures[0]);
+    C.SampledImage("s_lmap", "s_lmap", C.L_textures[1]);
+    C.SampledImage("smp_rtlinear", "s_hemi", C.L_textures[2]);
+
+so `lmap#N_1` is the **direct/sun** lightmap and `lmap#N_2` the **ambient
+("hemi")** one, and the fragment colour is `base * lmap * hemi`. Binding only the
+sun page makes everything in shadow black - which is exactly "fences, buildings,
+railroad", the `default` material (1,398 draws) - and the terrain has a single
+extra name (`terrain_escape_lm`, no `lmap#` prefix) that the old rule never
+requested, so it fell back to the neutral page: fullbright.
+
+What the dump says about the material shapes (MT0/MT2 draws only):
+- 1,200 draws, no lightmap name: `def_shaders\def_vertex` 1,016,
+  `def_aref_v` 121, `def_trans_v` 27, `selflight` 10, `effects\lightplanes` 5,
+  `effects\wallmarkblend` 21. Every one of them also has **no lightmap UV** in
+  its vertex buffer - the pairing is consistent, so those are genuinely
+  vertex-lit and keep their diffuse colour.
+- 674 draws, one extra name: `levels\escape_grass` 654, `escape_asfalt` 17,
+  `escape_sand` 2 - all `*_lm`. The terrain.
+- 1,398 draws, two extra names: the `default` material, always
+  `lmap#N_1` + `lmap#N_2` (five pairs: 1..5).
+
+Changes (`ps3-demo`):
+- `material_maps()` takes texture 1 as the sun map and texture 2 as the hemi
+  map; the upload pass runs three times (diffuse, sun, hemi) through the same
+  code, so all maps get the same layout/repack/mip handling.
+- The fragment program samples three maps and outputs
+  `diffuse * (sun * 2) * (hemi * 2)`; a missing slot is the neutral 128-grey
+  page, so one shader and one bind path still cover all 3,272 draws.
+- A name that does not resolve under `$game_textures$` is also tried in the level
+  folder by its bare file name, and the log says when that worked.
+- Each group's draws are sorted by (diffuse, sun, hemi). Step 10 measured
+  **30-46 fps** with 941 binds in file order (60 before lightmaps), which is
+  texture-cache thrash across 2048x2048 pages, not bind overhead; grouping is
+  what the cache wants. The fps line will show whether it recovers.
+
+Package: `ps3_demo.gnpdrm.pkg` 705,264 B, `USRDIR/EBOOT.BIN` 689,648 B.
+
+Expected next run:
+    shaders: ... units diffuse 0, sun 1, hemi 2
+    textures: 26x uploaded ... (~94-100 MiB: 254 diffuse + up to 10 lightmaps)
+    texture terrain\terrain_escape_lm resolves in the level folder   (or a
+        "texture missing" line naming both paths tried)
+    and props lit by their ambient term instead of black, terrain lit by its
+    own lightmap instead of fullbright, at 50-60 fps if grouping worked.
+
+If props are still black, the next suspect is the sun/hemi order being swapped
+for some materials - a one-line swap, and the screenshot distinguishes them
+(shadows lift).
