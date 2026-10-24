@@ -2428,3 +2428,56 @@ Expected next run:
     frame N: 5x.x fps (if the per-bind invalidate was the 30 fps cause);
     and terrain\terrain_escape_lm still missing (tried $game_textures$ and
     l01_escape\terrain_escape_lm.dds), so the terrain keeps the neutral page.
+
+## 2026-10-24 - Milestone 6, step 13: the light is in the lightmap's alpha (built, not yet run)
+
+Step 12's run (log 20:2x, screenshot `obs64_*`): the terrain's lightmap
+**resolved** - `texture terrain\terrain_escape_lm resolves in the level folder`,
+266 textures, 82,777 KiB, 0 missing - and the playable area went **pitch black**,
+with the low-detail distance unchanged. That is the signature of the light being
+sampled from the wrong channel, and the file the user copied from the X-Ray SDK 0.4
+data confirms it. Decoded on the host
+(`<logs>/testdata/terrain_escape_lm.dds`, outside the repo):
+
+    DXT5 2048x2048, 1 mip
+    colour: mean RGB 0.0 0.0 0.0, max (115 89 41)   <- the RGB channels are black
+    alpha:  mean 85.7, min 0, max 134               <- the light lives here
+
+So X-Ray stores lightmaps as **luminance in the alpha channel** - which is why
+they are DXT5 - and `diffuse * lm.rgb * 2` multiplies everything by black. It also
+explains the earlier steps exactly: before lightmaps were bound at all, every
+draw used the neutral grey page, so the level looked fullbright; once the pages
+were bound and sampled through .rgb, every lightmapped surface went black and only
+the materials with *no* lightmap (vertex-lit props, the neutral page) kept their
+colour. The "black fences and buildings" of step 10/11 were the same thing.
+
+Changes (`ps3-demo`):
+- The fragment program takes the light from `.a` (doubled) for both the sun and
+  the hemi map: `diffuse * (sun * hemi)` where each is `alpha * 2`.
+- The neutral page is 128 in the alpha channel too, so a material without a
+  lightmap still multiplies by 1 rather than by 2.
+- The probe now handles DXT1 and DXT5 and logs the RGB *and* alpha means per
+  page, so the log says for itself whether all eleven lightmaps are luminance
+  maps (it printed nothing in step 12 because it was DXT1-only and the lightmaps
+  are DXT5).
+- Draws are sorted **lightmap-first** instead of diffuse-first. There are 11
+  lightmap pages against 254 diffuse maps, so this changes the sun/hemi texture
+  units a few dozen times per frame instead of on every material change. Moving
+  the cache invalidate out of `bind_texture` did **not** fix the locked 30 fps, so
+  the per-unit state changes are the remaining suspect; the binds line will show
+  whether they dropped.
+
+Also worth recording: the terrain lightmap was in the game's own archives all
+along, at `levels\l01_escape\terrain\terrain_escape_lm.dds`. Both the texture
+survey and the first demo attempts missed it because they only looked under
+`$game_textures$`, and the level's other textures are `lmap#N_M` (also in the
+level folder). The resolution rule now tries the level folder with the full name
+and with the bare file name, which is why this run found it.
+
+Package: `ps3_demo.gnpdrm.pkg` 706,032 B, `USRDIR/EBOOT.BIN` 690,288 B.
+
+Expected next run:
+    probe l01_escape\lmap#N_M.dds: ... rgb mean ~0, alpha mean ~85 of 255
+    probe l01_escape\terrain\terrain_escape_lm.dds: ... rgb mean ~0, alpha mean ~86
+    a level that is lit again, with props no longer black
+    frame N: 5x.x fps (if the lightmap-first sort cut the unit changes enough)
