@@ -13,6 +13,7 @@
  */
 
 #include "dds.h"
+#include "chain.h"
 #include "rsx_texture.h"
 
 #include <cstdio>
@@ -351,6 +352,106 @@ int main()
             check(((std::uint32_t)texels[0] << 8 | texels[1]) == 0x001F, "R5G6B5 texel 0 keeps its value");
             check(((std::uint32_t)texels[2] << 8 | texels[3]) == 0x07E0, "R5G6B5 texel 1 keeps its value");
         }
+    }
+
+    // --- chain.cpp: the RSX linear layout for a .dds mip chain --------------
+    {
+        using namespace ps3tex;
+
+        // A 512x512 DXT1 with 10 levels: every level is pitch0 wide, so the
+        // image is 1024 * (128 + 64 + 32 + 16 + 8 + 4 + 2 + 1 + 1 + 1) bytes,
+        // against 174,776 for the tight .dds chain.
+        Spec spec;
+        spec.width = 512;
+        spec.height = 512;
+        spec.mip_count = 10;
+        spec.mip_flag = true;
+        spec.pf_flags = pf_fourcc;
+        spec.fourcc_value = fourcc('D', 'X', 'T', '1');
+        const Header dxt = parse_ok(build(spec), "chain: DXT1 512x512, 10 mips");
+
+        ChainLayout layout;
+        const char* error = nullptr;
+        check(chain_layout(dxt, layout, &error), "a DXT1 512x512 chain has an RSX layout");
+        check(layout.pitch == 1024, "  level 0 pitch is 128 blocks of 8 bytes");
+        check(layout.level_count == 10, "  all 10 levels are laid out");
+        check(layout.total == 1024u * 257u, "  the RSX image is pitch0 * 257 rows (263,168 bytes)");
+        check(layout.dds_total == mip_chain_bytes(dxt), "  and the .dds side matches mip_chain_bytes()");
+        check(layout.level_offset[1] == 1024u * 128u, "  level 1 starts after level 0's rows");
+        check(layout.level_size[1] == 1024u * 64u, "  level 1 is still pitch0 wide (64 rows)");
+        check(layout.level_row_bytes[1] == 512, "  but only 512 of its 1024 bytes are data");
+        check(layout.level_offset[2] == 1024u * 192u, "  level 2 follows level 1 with no extra padding");
+
+        // 8x8 DXT1 with 4 levels: the smallest levels still cost a whole block,
+        // which is a real texture in this game ("DXT1 4 mips, 56 bytes, pitch 16").
+        spec.width = 8;
+        spec.height = 8;
+        spec.mip_count = 4;
+        const Header tiny = parse_ok(build(spec), "chain: DXT1 8x8, 4 mips");
+        check(chain_layout(tiny, layout, &error), "an 8x8 chain has an RSX layout");
+        check(layout.pitch == 16 && layout.dds_total == 56, "  its .dds chain is 56 bytes as on hardware");
+        check(layout.total == 16u * 5u, "  and its RSX image is 16 * 5 rows (80 bytes)");
+
+        // Uncompressed 32-bit: rows are pixels, and the same padding rule holds.
+        Spec rgba;
+        rgba.width = 128;
+        rgba.height = 64;
+        rgba.mip_count = 3;
+        rgba.mip_flag = true;
+        rgba.pf_flags = pf_rgb | pf_alpha;
+        rgba.bit_count = 32;
+        rgba.mask_r = 0x00ff0000;
+        rgba.mask_g = 0x0000ff00;
+        rgba.mask_b = 0x000000ff;
+        rgba.mask_a = 0xff000000;
+        const Header colour = parse_ok(build(rgba), "chain: A8R8G8B8 128x64, 3 mips");
+        check(chain_layout(colour, layout, &error), "an uncompressed chain has an RSX layout");
+        check(layout.pitch == 512, "  level 0 pitch is 128 * 4 bytes");
+        check(layout.total == 512u * (64u + 32u + 16u), "  the RSX image is pitch0 * 112 rows");
+        check(layout.dds_total == 43008, "  the .dds chain is tight (32,768 + 8,192 + 2,048)");
+
+        // repack_chain: each level's rows must land at pitch0 stride and keep
+        // their bytes, and nothing may be read past the .dds chain.
+        spec.width = 16;
+        spec.height = 16;
+        spec.mip_count = 3;
+        const Header small = parse_ok(build(spec), "chain: DXT1 16x16, 3 mips");
+        check(chain_layout(small, layout, &error), "  a 16x16 chain has an RSX layout");
+        std::vector<std::uint8_t> dds_chain(layout.dds_total);
+        for (std::size_t i = 0; i < dds_chain.size(); ++i)
+            dds_chain[i] = (std::uint8_t)(i + 1);
+        std::vector<std::uint8_t> image(layout.total, 0xEE);
+        check(repack_chain(layout, dds_chain.data(), image.data(), &error), "  the chain repacks");
+        bool rows_ok = true;
+        for (std::uint32_t level = 0; level < layout.level_count; ++level)
+        {
+            const std::uint32_t rows = layout.level_size[level] / layout.pitch;
+            for (std::uint32_t row = 0; row < rows; ++row)
+            {
+                const std::uint8_t* const got = image.data() + layout.level_offset[level] + std::size_t(row) * layout.pitch;
+                const std::uint8_t* const want = dds_chain.data() + layout.dds_offset[level] + std::size_t(row) * layout.level_row_bytes[level];
+                if (std::memcmp(got, want, layout.level_row_bytes[level]) != 0)
+                    rows_ok = false;
+                // Padding beyond the row must be untouched.
+                for (std::uint32_t pad = layout.level_row_bytes[level]; pad < layout.pitch; ++pad)
+                    if (got[pad] != 0xEE)
+                        rows_ok = false;
+            }
+        }
+        check(rows_ok, "  every row lands at the level-0 pitch and the padding is untouched");
+
+        // Rejections.
+        Spec many;
+        many.width = 64;
+        many.height = 64;
+        many.mip_count = 20;
+        many.mip_flag = true;
+        many.pf_flags = pf_fourcc;
+        many.fourcc_value = fourcc('D', 'X', 'T', '1');
+        ps3tex::Header too_many;
+        const char* parse_error = nullptr;
+        if (ps3tex::parse_header(build(many).data(), build(many).size(), too_many, &parse_error))
+            check(!chain_layout(too_many, layout, &error), "20 levels are refused by the layout");
     }
 
     std::printf(g_failures == 0 ? "-- all checks passed --\n" : "-- %d FAILURES --\n", g_failures);
