@@ -282,9 +282,9 @@ int main()
         check(rsx_format(format_x8b8g8r8) == RsxFormat::none, "X8B8G8R8 is refused (needs a channel swizzle)");
         check(rsx_format(format_unknown) == RsxFormat::none, "an unknown format has no RSX format");
 
-        check(rsx_swap_unit(format_dxt1) == 4, "DXT1 payload swaps in 32-bit units");
-        check(rsx_swap_unit(format_dxt3) == 4, "DXT3 payload swaps in 32-bit units");
-        check(rsx_swap_unit(format_dxt5) == 4, "DXT5 payload swaps in 32-bit units");
+        check(rsx_swap_unit(format_dxt1) == 0, "DXT1 payload is uploaded as it is");
+        check(rsx_swap_unit(format_dxt3) == 0, "DXT3 payload is uploaded as it is");
+        check(rsx_swap_unit(format_dxt5) == 0, "DXT5 payload is uploaded as it is");
         check(rsx_swap_unit(format_a8r8g8b8) == 4, "A8R8G8B8 swaps in 32-bit units");
         check(rsx_swap_unit(format_r5g6b5) == 2, "R5G6B5 swaps in 16-bit units");
         check(rsx_swap_unit(format_a1r5g5b5) == 2, "A1R5G5B5 swaps in 16-bit units");
@@ -310,39 +310,27 @@ int main()
         check(swap_payload(odd.data(), 10, 4) == 8, "a 10-byte payload converts 8 bytes in 32-bit units");
         check(odd[8] == original[8] && odd[9] == original[9], "the trailing partial group is untouched");
 
-        // The property the transform exists for: after the swap, reading the
-        // payload as big-endian 32-bit words gives the same values as reading
-        // the original as little-endian words - which is what the .dds file
-        // means and what the PC DXT decoders read.
+        // DXT: the payload must reach RSX memory byte for byte, because the RSX
+        // decodes a block exactly as a PC decodes BC1/BC2/BC3 (RPCS3 uploads
+        // them with swap_bytes = false). A known block is checked against the
+        // palette a PC decoder produces, so the assertion is about the *data*
+        // and not only about the unit being 0.
         {
-            // DXT1 block: color0 = 0xF800 (red), color1 = 0x001F (blue),
-            // 16 2-bit indices 0,1,2,3 repeating (0xE4E4E4E4).
-            std::uint8_t block[8] = {0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4};
-            const auto le_word = [](const std::uint8_t* p) {
-                return (std::uint32_t)p[0] | ((std::uint32_t)p[1] << 8) | ((std::uint32_t)p[2] << 16) |
-                       ((std::uint32_t)p[3] << 24);
-            };
-            const std::uint32_t le0 = le_word(block + 0);
-            const std::uint32_t le1 = le_word(block + 4);
+            // color0 = 0xF800 (red), color1 = 0x001F (blue), indices 0,1,2,3
+            // repeating (0xE4E4E4E4). c0 > c1, so 4-colour mode.
+            const std::uint8_t block[8] = {0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4};
+            std::uint8_t uploaded[8];
+            std::memcpy(uploaded, block, sizeof(block));
+            const std::uint32_t unit = rsx_swap_unit(format_dxt1);
+            check(unit == 0, "a DXT1 payload has no swap unit");
+            check(swap_payload(uploaded, sizeof(uploaded), unit) == 0, "and swap_payload converts nothing");
+            check(std::memcmp(uploaded, block, sizeof(block)) == 0, "so the block reaches RSX memory unchanged");
 
-            check(swap_payload(block, sizeof block, 4) == 8, "a DXT1 block swaps as two 32-bit units");
-
-            const auto be_word = [](const std::uint8_t* p) {
-                return ((std::uint32_t)p[0] << 24) | ((std::uint32_t)p[1] << 16) | ((std::uint32_t)p[2] << 8) |
-                       (std::uint32_t)p[3];
-            };
-            const std::uint32_t be0 = be_word(block + 0);
-            const std::uint32_t be1 = be_word(block + 4);
-
-            check(be0 == le0, "the swapped endpoint word reads back as color0 | color1 << 16");
-            check((be0 & 0xffff) == 0xF800, "color0 lands in bits 0..15 after the swap");
-            check((be0 >> 16) == 0x001F, "color1 lands in bits 16..31 after the swap");
-            check(be1 == le1, "the swapped index word reads back as the same 32-bit index field");
-            check((be1 & 3) == 0 && ((be1 >> 2) & 3) == 1, "pixel 0 and 1 keep their index order");
-
-            swap_payload(block, sizeof block, 4);
-            check(block[0] == 0x00 && block[1] == 0xF8 && block[2] == 0x1F && block[3] == 0x00,
-                   "the block is byte-identical to the file after a round trip");
+            // Decode the same bytes the way the hardware will: color0 is the
+            // first 16-bit little-endian value of the block.
+            const std::uint32_t c0 = (std::uint32_t)block[0] | ((std::uint32_t)block[1] << 8);
+            const std::uint32_t c1 = (std::uint32_t)block[2] | ((std::uint32_t)block[3] << 8);
+            check(c0 == 0xF800 && c1 == 0x001F, "the block still decodes as red and blue endpoints");
         }
 
         // Uncompressed 32-bit colour: a .dds A8R8G8B8 pixel is stored B,G,R,A
