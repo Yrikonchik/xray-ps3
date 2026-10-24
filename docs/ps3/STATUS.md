@@ -2916,3 +2916,34 @@ The draw-call budget recorded earlier stands as a port constraint (~2,700 draws 
 frame), but it is not what limits this demo: 407 draws is 15 % of it, and the geometry
 is what fills the frame. Batching remains right for the port; geometry reduction is
 right for the demo.
+
+## 2026-10-25 - Milestone 6, step 23: frustum culling measured before it is built (built, not yet run)
+
+The step-22 correction says the demo is limited by triangle count (~16 ms for 1.34 M
+triangles) and that ~700 k would fit in a vsync. The obvious lever is per-visual
+frustum culling: the camera orbits outside the level and the picture covers 6.6 % of
+the screen, so most of that geometry is off screen and still submitted.
+
+Rather than restructure the draw path on faith, this build measures the win first.
+At frame 30 it extracts the six clip planes from the same view-projection the frame
+was drawn with (`frustum_from`: left = row3+row0, right = row3-row0, bottom =
+row3+row1, top = row3-row1, near = row2 for D3D-style 0..1 depth, far = row3-row2,
+row-major with a column vector) and tests every MT0/MT2 visual's bbox with the
+standard "furthest corner along the normal" test. The draw path is untouched, so the
+frame rate is unchanged and the new line is the only result:
+
+    frustum: <visible> of 3272 draws and <visible> of 1340015 triangles would survive culling
+
+Why measure first: the merged index buffers make each visual's indices a contiguous
+range inside its group's buffer, so culling means drawing only the surviving ranges
+and coalescing consecutive ones per group - a real restructure of the draw list, worth
+doing only if the count says it pays. It also composes with the merge: 407 draws
+becomes "however many visible ranges coalesce to", which will be larger than 407 but
+should still be far under the ~2,700 draw ceiling.
+
+Package: `ps3_demo.gnpdrm.pkg` 710,960 B, `USRDIR/EBOOT.BIN` 694,064 B.
+
+If the surviving triangle count is well under ~700 k, the restructure is the next
+change and should land the demo at 60 fps with the whole level drawn. If it is close
+to 1.34 M (i.e. the bboxes overlap the frustum even when the triangles do not), then
+culling will not pay for this camera and MT2 LOD is the better lever.
