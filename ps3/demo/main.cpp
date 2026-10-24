@@ -580,6 +580,56 @@ Mat4 mat4_look_at(const float eye[3], const float target[3])
     return result;
 }
 
+/* --- frustum culling ----------------------------------------------------- */
+
+/* PS3-DEMO: 4 - the six clip planes of a view-projection matrix, extracted the
+ * usual way for a row-major matrix and a column vector: clip.x = m[0]x+m[1]y+
+ * m[2]z+m[3], clip.w = m[12]x+m[13]y+m[14]z+m[15], so "inside left" is
+ * clip.x + clip.w >= 0, and so on. D3D-style depth (0..1) means near is clip.z >= 0.
+ * A plane is (a,b,c,d) with the inside of the frustum where a*x+b*y+c*z+d >= 0. */
+struct Frustum
+{
+    float plane[6][4];
+};
+
+Frustum frustum_from(const Mat4& m)
+{
+    /* Rows of the row-major matrix: row r is m[r*4 .. r*4+3]. */
+    const float* const row0 = m.m + 0;
+    const float* const row1 = m.m + 4;
+    const float* const row2 = m.m + 8;
+    const float* const row3 = m.m + 12;
+
+    Frustum f;
+    for (int c = 0; c < 4; ++c)
+    {
+        f.plane[0][c] = row3[c] + row0[c]; /* left:   clip.x + clip.w >= 0 */
+        f.plane[1][c] = row3[c] - row0[c]; /* right:  clip.w - clip.x >= 0 */
+        f.plane[2][c] = row3[c] + row1[c]; /* bottom: clip.y + clip.w >= 0 */
+        f.plane[3][c] = row3[c] - row1[c]; /* top:    clip.w - clip.y >= 0 */
+        f.plane[4][c] = row2[c];           /* near:   clip.z >= 0 (D3D depth) */
+        f.plane[5][c] = row3[c] - row2[c]; /* far:    clip.w - clip.z >= 0 */
+    }
+    return f;
+}
+
+/* True when the box is entirely outside at least one plane. */
+bool outside(const Frustum& f, const float bb_min[3], const float bb_max[3])
+{
+    for (int p = 0; p < 6; ++p)
+    {
+        const float* const plane = f.plane[p];
+        /* The corner furthest along the plane normal: if even that is behind the
+         * plane, every corner is. */
+        const float x = plane[0] >= 0.0f ? bb_max[0] : bb_min[0];
+        const float y = plane[1] >= 0.0f ? bb_max[1] : bb_min[1];
+        const float z = plane[2] >= 0.0f ? bb_max[2] : bb_min[2];
+        if (plane[0] * x + plane[1] * y + plane[2] * z + plane[3] < 0.0f)
+            return true;
+    }
+    return false;
+}
+
 /* --- level loading ------------------------------------------------------ */
 
 /* ps3geom::Reader over the engine's paging stream reader (level.geom is 57 MB
@@ -689,6 +739,16 @@ struct MergedDraw
     std::uint32_t cpu_offset = 0; // byte offset in the merged staging buffer
     std::vector<MergeRange> ranges;
 };
+
+/* PS3-DEMO: 4 - one visual's bbox and triangle count, for the frustum measurement. */
+struct VisualBox
+{
+    float bb_min[3];
+    float bb_max[3];
+    unsigned triangles;
+};
+
+std::vector<VisualBox> g_visual_boxes;
 
 /* One draw: the container ranges of one visual. */
 struct Draw
@@ -1774,6 +1834,26 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     groups.resize(kDrawableGroupCount);
     bool has_bbox = false;
 
+    g_visual_boxes.clear();
+    for (const ps3geom::Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || !visual.has_header || visual.i_count == 0)
+            continue;
+        bool drawable = false;
+        for (std::uint8_t type : kDrawableTypes)
+            drawable = drawable || visual.type == type;
+        if (!drawable)
+            continue;
+        VisualBox box;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            box.bb_min[axis] = visual.bb_min[axis];
+            box.bb_max[axis] = visual.bb_max[axis];
+        }
+        box.triangles = visual.i_count / 3;
+        g_visual_boxes.push_back(box);
+    }
+
     for (u32 group = 0; group < kDrawableGroupCount; ++group)
     {
         groups[group].type = kDrawableTypes[group];
@@ -2219,6 +2299,33 @@ int main()
         {
             trace("frame 30: framebuffer readback");
             report_framebuffer(g_current_frame_buffer);
+
+            /* PS3-DEMO: 4 - what would frustum culling keep? The draw path still
+             * submits every visual, so this is a measurement, not a change: the
+             * counts say whether per-visual culling is worth the restructure. */
+            const Frustum frustum = frustum_from(view_projection);
+            u32 visible_visuals = 0;
+            u32 total_visuals = 0;
+            unsigned long long visible_triangles = 0;
+            unsigned long long total_triangles = 0;
+            for (const Group& group : groups)
+            {
+                for (const Draw& draw : group.draws)
+                {
+                    ++total_visuals;
+                    total_triangles += draw.index_count / 3;
+                }
+            }
+            for (const VisualBox& box : g_visual_boxes)
+            {
+                if (outside(frustum, box.bb_min, box.bb_max))
+                    continue;
+                ++visible_visuals;
+                visible_triangles += box.triangles;
+            }
+            emit("[ps3] frustum: %u of %u draws and %lu of %lu triangles would survive culling\n",
+                (unsigned)visible_visuals, (unsigned)total_visuals, (unsigned long)visible_triangles,
+                (unsigned long)total_triangles);
         }
 
         if (!marker_initialised && total_frames == kMarkerFrame)
