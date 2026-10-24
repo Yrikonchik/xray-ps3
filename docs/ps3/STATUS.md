@@ -2201,3 +2201,64 @@ Expected in the log next run:
     (and no "holds N bytes but M levels need K" lines unless a file is short)
 Visual: the shimmer on distant surfaces should be gone, and the fps should not
 move - mip sampling is free, and the texture cache working set gets *smaller*.
+
+## 2026-10-24 - Milestone 6, step 9: the backdrop was the mip layout (built, not yet run)
+
+Step 8's run: most textures correct, mipmapped (`texture 1: DXT5 256x64 DXT45, 6
+mips, 20480 bytes`), 254 textures / 46,096 KiB / 0 failures, 59.9 fps. But the
+backdrop geometry - the low-detail terrain and tree ribbons that surround the
+playable area - was slightly dark, and some of its textures were solid purple.
+
+Cause: **the RSX's linear texture layout gives every mip level the level-0 row
+pitch**, so a .dds chain (tightly packed, each level half as wide) is read at
+the wrong offsets from level 1 up. Level 0 is byte-identical either way, which
+is exactly the observed pattern: correct near geometry, garbage far away, where
+high mip levels are sampled. The purple was blocks read from the wrong offsets.
+
+Reference (RPCS3, `Emu/RSX/Common/TextureUtils.cpp`,
+`get_subresources_layout_impl`, the comment above the upload template):
+
+    - For linear texture every mipmap level share rowpitch (which is the one of
+      mipmap 0). This means that for non 0 mipmap there's padding between row.
+    - There is no padding between 2 mipmap levels. This means that next mipmap
+      level starts at offset rowpitch X row count
+
+and the code that follows it: `slice_sz = src_pitch_in_block * block_size *
+height_in_block` per level, with `src_pitch_in_block = suggested_pitch /
+block_size` (the level-0 pitch) for every level.
+
+Works (shared code, `master`): `ps3/tex/chain.{h,cpp}`
+- `chain_layout()` computes, per level: the RSX offset, the RSX size
+  (`pitch0 * rows`), the row length without padding, and the offset in the .dds
+  payload; plus `total` (the RSX image) and `dds_total` (the tight chain).
+- `repack_chain()` copies a stored chain into that layout row by row.
+- Host tests: a 512x512 DXT1 with 10 levels is 1024 x 257 = 263,168 bytes in the
+  RSX layout against 174,776 stored; level 1 is still pitch0 wide with only 512
+  of its 1024 bytes data; an 8x8 DXT1 with 4 levels is 16 x 5 = 80 bytes against
+  the 56 bytes the hardware log showed; the .dds total equals
+  `mip_chain_bytes()` (two independent code paths agreeing); and after
+  `repack_chain()` every row lands at pitch0 with the padding untouched.
+  `dds-selftest`: **all checks pass**.
+- `ps3_tex_test`'s old `texture_pitch()` in the demo is gone: the layout owns the
+  pitch now, so there is one source of truth.
+
+Demo (`ps3-demo`): `upload_textures()` reads the stored chain into an 8 MiB
+buffer, swaps colour formats there (DXT has no swap), repacks into a 16 MiB
+image buffer, then copies to RSX memory. The log prints both sizes per texture:
+`<n> bytes (<m> stored)`.
+
+Cost: the RSX image is `pitch0 * sum(rows)`, i.e. **about twice level 0**
+instead of 1.33x, so textures go from 46 MiB to ~68 MiB and the RSX total to
+~120 MiB of 256 (23.3 vertices + 18.4 indices + ~68 textures + 10.5 display).
+That is the price of linear textures: the swizzled format packs tightly, but it
+needs a tile layout this port does not have yet - the obvious optimisation when
+memory or texture-cache pressure starts to matter.
+
+Package: `ps3_demo.gnpdrm.pkg` 701,232 B, `USRDIR/EBOOT.BIN` 685,616 B.
+
+Expected next run: every texture line gains a second size, the total is ~68 MiB,
+and the backdrop is textured like the rest of the level. If the backdrop is still
+wrong, the remaining suspect is the level's *pitch alignment* for the small
+levels (an 8x8 texture has pitch 16, far below the 64-byte alignment render
+targets need) - which would show as the smallest textures being wrong while the
+large ones are right, and can be tested by raising every pitch to 64.
