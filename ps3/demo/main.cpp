@@ -743,6 +743,11 @@ u8 g_hemi_unit = 0;
  * number decides whether sorting by texture is worth doing. */
 u32 g_frame_binds = 0;
 
+/* PS3-DEMO: submit only every Nth draw (1 = all). The probe uses it to separate a
+ * per-draw cost from a fill cost: if dropping to 1/10 of the draws reaches 60 fps,
+ * the frame is bound by the number of draws, not by what they cover. */
+u32 g_draw_stride = 1;
+
 /* PS3-DEMO: 0 = culling off, 1 = cull back faces, 2 = cull front faces. The probe
  * in main() sets this; draw_frame() applies it.
  *
@@ -1784,8 +1789,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
             GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
 
-        for (const Draw& draw : groups[group].draws)
+        for (std::size_t draw_index = 0; draw_index < groups[group].draws.size(); ++draw_index)
         {
+            /* PS3-DEMO: the probe draws a subset (g_draw_stride). */
+            if (g_draw_stride > 1 && draw_index % g_draw_stride != 0)
+                continue;
+            const Draw& draw = groups[group].draws[draw_index];
             /* A shader entry with no resolved texture (DEMO.md 10) samples
              * texture 0 rather than leaving the unit disabled. */
             const u32 wanted = draw.texture_index == kNoTexture ? 0u : draw.texture_index;
@@ -2040,19 +2049,17 @@ int main()
                     const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
                     emit("[ps3] cull phase %u (%s): %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
                         (unsigned)cull_phase,
-                        cull_phase == 1 ? "flip: sample order"
-                                        : (cull_phase == 2 ? "flip: no pre-wait" : "flip: tight poll"),
-                        (unsigned)taken,
+                        "", (unsigned)taken,
                         (unsigned long)(cull_phase_us / 1000),
                         taken != 0 ? (float)cull_phase_us / (float)taken / 1000.0f : 0.0f, fps);
                 }
                 cull_phase = phase;
                 cull_phase_start = total_frames;
                 cull_phase_us = 0;
-                /* Phase 1 = the sample's flip order, 2 = no pre-flip wait,
-                 * 3 = tight poll. Culling stays off: both cull modes removed the
-                 * level on this hardware (STATUS step 17), so it is parked. */
-                g_flip_mode = cull_phase >= 3 ? 2u : (cull_phase == 2 ? 1u : 0u);
+                /* Phases: all draws, every 2nd, every 10th. Culling stays off (both
+                 * modes removed the level, STATUS step 17) and the flip keeps the
+                 * sample's order (the other two only moved the wait into the FIFO). */
+                g_draw_stride = cull_phase == 1 ? 1u : (cull_phase == 2 ? 2u : 10u);
             }
 
             const u64 phase_begin = now_us();
