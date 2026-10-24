@@ -1110,41 +1110,49 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         stream->seek(static_cast<int>(header.data_offset));
         stream->r(staging, layout.dds_total);
 
-        /* PS3-DEMO: bring-up probe. A lightmap page that is black where the props
-         * are would explain black props, and the cheapest way to know is to
-         * decode a few of its blocks here. DXT1 only, level 0, every 64th block
-         * (the file order is the .dds order - no swap for DXT). */
-        if (which != 0 && ps3tex::bytes_per_block(header.format) == 8)
+        /* PS3-DEMO: bring-up probe. Which channel carries the light? The real
+         * terrain lightmap decodes to a black RGB and a live alpha, so the log
+         * records both means for every page - one line each, no screenshot
+         * needed. DXT1 and DXT5, level 0, every 64th block, in file order. */
+        if (which != 0 && ps3tex::is_compressed(header.format))
         {
             const std::uint8_t* const blocks = static_cast<const std::uint8_t*>(staging);
             const std::uint32_t block_bytes = (std::uint32_t)ps3tex::bytes_per_block(header.format);
-            const std::uint32_t blocks_across = (header.width + 3) / 4;
-            const std::uint32_t rows = (header.height + 3) / 4;
-            const std::uint32_t total_blocks = blocks_across * rows;
+            const std::uint32_t total_blocks = ((header.width + 3) / 4) * ((header.height + 3) / 4);
             const std::uint32_t stride = total_blocks > 256 ? total_blocks / 256 : 1;
-            unsigned long long sum = 0;
+            unsigned long long rgb_sum = 0;
+            unsigned long long a_sum = 0;
             unsigned samples = 0;
-            unsigned black = 0;
-            for (std::uint32_t b = 0; b + 1 <= total_blocks; b += stride)
+            for (std::uint32_t b = 0; b < total_blocks; b += stride)
             {
                 const std::uint8_t* const block = blocks + std::size_t(b) * block_bytes;
-                const std::uint32_t c0 = (std::uint32_t)block[0] | ((std::uint32_t)block[1] << 8);
-                const std::uint32_t c1 = (std::uint32_t)block[2] | ((std::uint32_t)block[3] << 8);
-                const auto expand = [](std::uint32_t colour) {
-                    const std::uint32_t r = (colour >> 11) & 0x1f;
-                    const std::uint32_t g = (colour >> 5) & 0x3f;
-                    const std::uint32_t bb = colour & 0x1f;
-                    return (((r << 3) | (r >> 2)) + ((g << 2) | (g >> 4)) + ((bb << 3) | (bb >> 2))) / 3;
+                const std::uint8_t* const colour = block + (block_bytes - 8);
+                const std::uint32_t c0 = (std::uint32_t)colour[0] | ((std::uint32_t)colour[1] << 8);
+                const std::uint32_t c1 = (std::uint32_t)colour[2] | ((std::uint32_t)colour[3] << 8);
+                const auto expand = [](std::uint32_t packed) {
+                    const std::uint32_t r = (packed >> 11) & 0x1f;
+                    const std::uint32_t g = (packed >> 5) & 0x3f;
+                    const std::uint32_t bl = packed & 0x1f;
+                    return (((r << 3) | (r >> 2)) + ((g << 2) | (g >> 4)) + ((bl << 3) | (bl >> 2))) / 3;
                 };
-                const std::uint32_t level = (expand(c0) + expand(c1)) / 2;
-                sum += level;
+                rgb_sum += (expand(c0) + expand(c1)) / 2;
+                if (block_bytes == 16)
+                {
+                    const std::uint32_t a0 = block[0];
+                    const std::uint32_t a1 = block[1];
+                    a_sum += (a0 + a1) / 2;
+                }
+                else
+                {
+                    a_sum += 255; /* DXT1 has no alpha: the light is the colour */
+                }
                 ++samples;
-                if (level < 8)
-                    ++black;
             }
-            emit("[ps3] probe %s: %u blocks sampled, mean %.1f of 255, %u near black\n", path.c_str(),
-                (unsigned)samples, samples != 0 ? (float)sum / (float)samples : 0.0f, (unsigned)black);
+            emit("[ps3] probe %s: %u blocks, rgb mean %.1f, alpha mean %.1f of 255\n", path.c_str(),
+                (unsigned)samples, samples != 0 ? (float)rgb_sum / (float)samples : 0.0f,
+                samples != 0 ? (float)a_sum / (float)samples : 0.0f);
         }
+
         /* DXT payloads have no swap unit (their bytes are the RSX bytes); the
          * colour formats are reversed in 4- or 2-byte units. The swap runs on
          * the stored chain, before the rows are padded. */
@@ -1214,9 +1222,9 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     if (!upload_pass(0, shader_texture))
         return false;
 
-    /* A draw whose material has no lightmap samples this instead: 128 grey, which
-     * the fragment program's x2 turns into a no-op multiply. 16x16 so the pitch
-     * is 64 bytes, the alignment every PSL1GHT sample uses. */
+    /* A draw whose material has no lightmap samples this instead: 128 in every
+     * channel, so the fragment program's ".a * 2" is a no-op multiply. 16x16 so
+     * the pitch is 64 bytes, the alignment every PSL1GHT sample uses. */
     {
         std::uint8_t* grey = static_cast<std::uint8_t*>(image);
         for (u32 pixel = 0; pixel < 16 * 16; ++pixel)
@@ -1224,7 +1232,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             grey[pixel * 4 + 0] = 128; /* B */
             grey[pixel * 4 + 1] = 128; /* G */
             grey[pixel * 4 + 2] = 128; /* R */
-            grey[pixel * 4 + 3] = 0xff;
+            grey[pixel * 4 + 3] = 128; /* A: the light channel */
         }
         const u32 swap_unit = ps3tex::rsx_swap_unit(ps3tex::format_a8r8g8b8);
         ps3tex::swap_payload(grey, 16 * 16 * 4, swap_unit);
@@ -1632,19 +1640,19 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         }
     }
 
-    /* PS3-DEMO: sort each group by material. The draws are in file order, which
-     * scatters texture and lightmap changes across the frame; grouping them means
-     * each 2048x2048 lightmap page is bound once instead of hundreds of times,
-     * which is what the texture cache cares about (measured: 30-46 fps with
-     * per-visual binds, 60 before lightmaps existed). */
+    /* PS3-DEMO: sort each group so the *lightmap* units change as rarely as
+     * possible - lightmaps first, diffuse last. There are only 11 lightmap pages
+     * against 254 diffuse maps, so this order changes the sun/hemi units a few
+     * dozen times per frame instead of on every material change (720 binds and a
+     * locked 30 fps with the diffuse-first order; 60 fps before lightmaps). */
     for (Group& group : groups)
     {
         std::sort(group.draws.begin(), group.draws.end(), [](const Draw& a, const Draw& b) {
-            if (a.texture_index != b.texture_index)
-                return a.texture_index < b.texture_index;
             if (a.sun_index != b.sun_index)
                 return a.sun_index < b.sun_index;
-            return a.hemi_index < b.hemi_index;
+            if (a.hemi_index != b.hemi_index)
+                return a.hemi_index < b.hemi_index;
+            return a.texture_index < b.texture_index;
         });
     }
 

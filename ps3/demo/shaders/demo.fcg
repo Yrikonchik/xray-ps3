@@ -6,9 +6,15 @@
 //   s_base  = the diffuse map
 //   s_lmap  = lmap#N_1, the direct/sun lightmap
 //   s_hemi  = lmap#N_2, the ambient ("hemi") lightmap
-// and the fragment colour is base * lmap * hemi. Both lightmaps are stored at
-// half brightness and doubled, as the game's shaders do. A slot the material
-// does not fill is bound to a 128-grey page, which makes its factor a no-op.
+// and the fragment colour is base * lmap * hemi.
+//
+// The lightmaps are **luminance in the alpha channel**: measured on the real
+// terrain_escape_lm.dds (DXT5 2048x2048), the RGB channels decode to a mean of
+// 0.0 and the alpha to 85.7 with a max of 134. Sampling .rgb therefore gives
+// black - which is exactly what the level looked like before this - so the light
+// is taken from .a. It is also stored at half brightness and doubled, as the
+// game's shaders do. A slot the material does not fill is bound to a 128-grey
+// page whose alpha is 128, which makes its factor a no-op.
 //
 // flatColour.a = 1 makes the output a flat colour instead of the textures. That
 // is what the bring-up marker uses: its UVs are meaningless and it must not
@@ -29,9 +35,9 @@ void main
 )
 {
 	float3 texel = tex2D(diffuseMap, texCoord).rgb;
-	float3 sun = tex2D(sunMap, lightmapCoord).rgb * 2.0f;
-	float3 hemi = tex2D(hemiMap, lightmapCoord).rgb * 2.0f;
-	float3 colour = lerp(texel * tint * sun * hemi, flatColour.rgb, flatColour.a);
+	float sun = tex2D(sunMap, lightmapCoord).a * 2.0f;
+	float hemi = tex2D(hemiMap, lightmapCoord).a * 2.0f;
+	float3 colour = lerp(texel * tint * (sun * hemi), flatColour.rgb, flatColour.a);
 
 	oColor = float4(colour, 1.0f);
 }
