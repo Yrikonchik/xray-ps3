@@ -2383,3 +2383,48 @@ Expected next run:
 If props are still black, the next suspect is the sun/hemi order being swapped
 for some materials - a one-line swap, and the screenshot distinguishes them
 (shadows lift).
+
+## 2026-10-24 - Milestone 6, step 12: sun + hemi bound; fps and page probe (built, not yet run)
+
+Step 11's run (log 19:13, screenshot `obs64_R3CK9jQTtD.png`): the three-sampler
+path works - `units diffuse 0, sun 1, hemi 2`, `265 uploaded` (254 diffuse + 10
+lightmap pages + the neutral page), 78,681 KiB - but the picture is close to the
+previous one (4.6 % of sampled bytes differ, max delta 135) and the props are
+still dark. Two separate things came out of it.
+
+1. **fps fell to a locked 30.0** (from 60) and stayed there. Binds went 941 ->
+   716 with the material sort, so it is not bind count. The likely cost is
+   `rsxInvalidateTextureCache` on *every* bind (716 a frame): texture data never
+   changes after upload, so it now runs once, after all uploads. The fps line
+   next run says whether that was it.
+
+2. **The props' lightmap data is not obviously at fault.** Checked on the dump:
+   the vertex buffers the `default` material uses (VB 6, 9, 10, 12-18) all carry
+   lightmap UVs spanning 0..1, and their materials name real `lmap#N_1`/`N_2`
+   pages, all ten of which uploaded. So the next question is what the pages
+   contain, which is cheaper to answer on the console than by inference: each
+   lightmap page is DXT1-decoded at upload (every 64th block) and the log gets
+   its mean brightness and near-black block count. A black page where the props
+   stand explains black props; a bright one moves the suspicion back to binding.
+
+Also fixed: the per-texture log line lost its path in step 9, which is exactly
+how the log would tell a lightmap page from a diffuse map. It is back.
+
+Data finding worth keeping, from the same dump: **VB 0-4 have a degenerate
+lightmap UV** - u spans 0.000..0.078 and v is exactly 0 for all 65k vertices,
+i.e. their `SHORT4@24` upper half is a 1-D coordinate, not a lightmap UV. Those
+buffers are not used by the `default` material (they belong to the terrain-side
+geometry), so they are not the black props, but any material that binds a
+lightmap and uses them samples a single row of the page. Either those buffers
+are a special case (a hemi-only lookup) or their lightmap UV lives somewhere
+else; the probe above will show whether it matters.
+
+Package: `ps3_demo.gnpdrm.pkg` 705,712 B, `USRDIR/EBOOT.BIN` 690,096 B.
+
+Expected next run:
+    probe l01_escape\lmap#N_M.dds: <n> blocks sampled, mean <m> of 255, <k> near black
+    for each of the ten pages - the numbers decide whether the props are sampling
+    a black page;
+    frame N: 5x.x fps (if the per-bind invalidate was the 30 fps cause);
+    and terrain\terrain_escape_lm still missing (tried $game_textures$ and
+    l01_escape\terrain_escape_lm.dds), so the terrain keeps the neutral page.
