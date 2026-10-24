@@ -2013,3 +2013,38 @@ textures ~18 MiB + display 10.5 MiB + the 128 KiB check copy = ~52 MiB of the
 256 MiB of RSX memory, plus a 4 MiB texture staging buffer in main RAM. The
 lightmaps (26 MiB) and the mip chains (another 11 MiB) are the next 37 MiB when
 lighting lands, which still fits.
+
+Review pass on step 5 (`ps3-reviewer`, same day): 12 findings, none blocking.
+Four were fixed before the console run:
+
+- `gcmTexture.mipmap` is **1**, not `GCM_FALSE`. `gcm_sys.h` documents the field
+  as a boolean, but librsx writes it into `NV40TCL_TEX_FORMAT_MIPMAP_COUNT` (a
+  count, `rsx/nv40.h:4867`) and all six PSL1GHT samples that sample a
+  single-level texture set 1 (`rsxtest` and friends). If 0 meant "zero levels",
+  the texture would never be sampled and the DXT check would report `0 of 16` for
+  *both* variants - a result that reads as "the byte-order derivation is wrong"
+  and would have sent the next session after the wrong thing.
+- The payload read is bounded by the archive entry
+  (`header.data_offset + size <= stream->length()`) in both the upload and the
+  check: `CStreamReader::r()` has no end-of-entry guard and the `VERIFY` in
+  `map()` is compiled out in release, so a header that overstates its size would
+  upload neighbouring archive bytes as texture data.
+- A draw whose shader entry resolved to no texture now samples texture 0 instead
+  of running `tex2D` on a unit that was never enabled (only `bind_texture` calls
+  `rsxTextureControl`).
+- The DXT check refuses textures narrower than one 4x4 block, where the quad's
+  UVs exceed 1 and `GCM_TEXTURE_REPEAT` wraps instead of showing the block the
+  CPU decoded.
+
+Also fixed: the memory-budget comment said 44 MiB of textures (the whole level-0
+set) when only the ~18 MiB of base textures are uploaded; the "slight tint per
+geometry kind" comment described a tint the code does not apply; `ps3/tex/dds.h`
+named `GCM_TEXTURE_FORMAT_COMPRESSED_DXT1`, which does not exist; and
+`repack_vertices()` now requires the tangent/binormal elements to be
+`D3DCOLOR`s (a `Float4` there would have produced a plausible wrong UV instead
+of an error). The frame report now prints the number of texture binds per frame,
+which is the number that decides whether sorting draws by texture is worth doing.
+
+Left as is, deliberately: RSX blocks are not released on the check's error paths
+(the process exits), and `dwPitchOrLinearSize` is only cross-checked for
+uncompressed formats - none of l01_escape's 264 textures is uncompressed.
