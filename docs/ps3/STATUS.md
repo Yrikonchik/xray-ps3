@@ -2048,3 +2048,63 @@ which is the number that decides whether sorting draws by texture is worth doing
 Left as is, deliberately: RSX blocks are not released on the check's error paths
 (the process exits), and `dwPitchOrLinearSize` is only cross-checked for
 uncompressed formats - none of l01_escape's 264 textures is uncompressed.
+
+## 2026-10-24 - Milestone 6, step 6: first textured run - two bugs, both explained
+
+Ran the step-5 package on hardware (log: `ps3_demo.log`, `xrdemo_playstation 3
+user.log`). The screen showed the Cordon **as coloured static**, rotating
+correctly, with a purple-black streak running from the magenta marker to the
+top-left corner. Both symptoms have a cause, and the log localises both.
+
+What worked, on hardware:
+- 254 textures uploaded for 396 shader entries, 35,081 KiB, **0 missing, 0
+  unmapped, 0 unreadable, 0 too big**, in 6.2 s. (More than the ~18 MiB
+  predicted: the base set of the *drawable* entries is bigger than the survey's
+  level-local count. Still inside the budget.)
+- Geometry: `uploaded 41640 KiB to RSX in 2084 ms` - 23.3 MiB of float vertices
+  plus 18.4 MiB of indices, down from 55.3 MiB, and the vertex range is the
+  level's own bbox to the millimetre. The repack is therefore right.
+- 3,272 draws / 1,340,015 triangles at **59.9 fps** with **643 texture binds per
+  frame** - so the per-draw `rsxLoadTexture` costs nothing measurable and the
+  draw order does not need sorting by texture.
+- Marker, readback and exit all fine; 60 s then back to the XMB.
+
+Bug 1 - the streak: **the check quads' index area overlapped their vertices.**
+8 vertices at the new 20-byte stride are 160 bytes, and the index area was at
+byte 128, so 12 indices overwrote the last two vertices; their triangles
+stretched from the corner towards the screen centre. Fixed: the index area is at
+384 for the 16 vertices the new check draws, and both the marker and the check
+now have a `static_assert` that the index area starts after the vertices.
+
+Bug 2 - the static noise: **DXT payloads must not be byte-swapped.** The 1:1
+readback said `dxt check A: 0 of 16, B: 0 of 16` (expected 0x9c9a84, read
+0x9f27be / 0x8433a9), i.e. neither candidate byte order was right, and the
+per-block scrambling that produces "static" is exactly what swapping a block
+does. The correct rule, from an independent reference rather than another
+guess: RPCS3's `get_format_type()` (`Emu/RSX/GL/GLTexture.cpp`) returns
+`swap_bytes = false` for `compressed_rgba_s3tc_dxt1/3/5` and `swap_bytes = true`
+for `rgba8`/`bgra8` - it hands RSX DXT data to the host GPU verbatim, as
+BC1/BC2/BC3, and renders this game correctly on a little-endian host. So the
+RSX decodes a DXT block exactly as a PC does: **the DDS bytes are the RSX
+bytes**, and only the 32-bit and 16-bit colour formats need reversing (which is
+what PSL1GHT's own A8R8G8B8 sample does).
+
+`ps3/tex/rsx_texture.h` therefore gives DXT a swap unit of 0 ("copy as is"),
+which is not an error, and the demo's upload treats 0 that way. The header now
+records the evidence and why the first version was wrong: it generalised "the
+RSX reads texel words big-endian" - true for the uncompressed formats, whose
+channels live inside a 32-bit word - to the block formats, where the hardware
+takes the block as bytes.
+
+Consequence for the milestone-5 record: the *vertex* byte-order rule
+(`ps3/geom/endian_swap`, 32-bit words reversed) is unaffected and still correct;
+it was proved by positions decoding to the level's bbox, and it is a different
+mechanism (vertex fetch, not block decode).
+
+Next run's package replaces the archive-based check with four synthetic quads -
+DXT1 unchanged, DXT1 with 32-bit words reversed, A8R8G8B8 with the 4-byte swap,
+A8R8G8B8 unchanged - each a 64x64 texture drawn at 1:1 with point sampling and
+compared against a pattern computed on the PPU, printing all 16 pixels read per
+quad. Expected: quads 0 and 2 at 16 of 16, quads 1 and 3 not, and a textured
+Cordon. If quad 2 fails while quad 0 passes, the sampler/pitch setup is at fault
+and the log says so without another experiment.
