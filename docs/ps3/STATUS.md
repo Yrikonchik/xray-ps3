@@ -2660,3 +2660,50 @@ Expected next run:
     frame N: 4x.x fps with draw ~1.3 ms
 If phase 3 holds coverage, culling goes on permanently with `GCM_CULL_FRONT`, the
 probe comes out, and the tree step starts from a measured baseline.
+
+## 2026-10-24 - Milestone 6, step 18: neither cull mode keeps the level; the flip is the cost (built, not yet run)
+
+Step 17's run (screenshot: culling "looked the same"):
+
+    cull phase 2 (cull back):  coverage 0.4 %
+    cull phase 3 (cull front): coverage 0.5 %
+
+So **both** cull modes remove the level - `GCM_CULL_BACK` and `GCM_CULL_FRONT` alike,
+with `rsxSetFrontFace` making no difference. The registers are being written
+(librsx writes `NV40TCL_CULL_FACE_ENABLE`, `NV40TCL_CULL_FACE` and
+`NV40TCL_FRONT_FACE` directly, and the constants match `nv40.h:2559-2565`), so the
+open question is what the RSX classifies as front for this geometry. Culling is
+therefore **parked**: the demo keeps it off (DEMO.md 1), and the question gets a
+known-winding test triangle of its own later rather than another level-sized run.
+
+What the same run confirmed: the capture card was the 30 Hz (straight HDMI reports
+`refresh mask 0x01` = 59.94), and fill is real - with culling on the rate rose
+24.4 -> 43.3 fps and the flip wait fell 31.5 -> 23.1 ms, even though the picture was
+nearly empty.
+
+**The cost that is left is the flip, not the drawing.** With almost nothing on
+screen the frame is still 23 ms, and the rate *jitters* between 24 and 43 fps
+instead of locking to a vblank multiple. `flip()` matches the PSL1GHT sample
+(`rsxutil.cpp:186-203`: `waitflip()` with `usleep(200)`, `gcmSetFlip`,
+`rsxFlushBuffer`, `gcmSetWaitFlip`), so the sequence is not the difference. The
+remaining suspects are the 200 us poll granularity (which can miss a vblank by a
+hair and cost a whole frame) and the pre-flip wait itself.
+
+The probe now measures three flip strategies over 100-frame phases:
+1. the sample's order - wait for the previous flip with a 200 us poll, then
+   `setFlip` + `waitFlip` (this is what every run so far used);
+2. no pre-flip wait at all - `setFlip` + `waitFlip`;
+3. the pre-flip wait with a **tight poll** instead of `usleep(200)`.
+
+Package: `ps3_demo.gnpdrm.pkg` 707,056 B, `USRDIR/EBOOT.BIN` 691,568 B.
+
+Expected next run:
+    cull phase 1 (flip: sample order):   N frames in M ms ... (2x.x fps)
+    cull phase 2 (flip: no pre-wait):    ... (?? fps)
+    cull phase 3 (flip: tight poll):     ... (?? fps)
+    timing: draw 1.3x ms, flip ??.?? ms per frame
+
+- A phase that locks to ~16.7 ms / 59.9 fps is the answer, and becomes the flip.
+- All three at ~23 ms means the wait is inherent to `gcmSetWaitFlip` at this refresh,
+  and the next step is to measure the GPU's own completion time (a `rsxFinish`
+  label read) to see whether the RSX is still busy when we wait.
