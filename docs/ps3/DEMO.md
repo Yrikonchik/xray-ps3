@@ -12,27 +12,25 @@ conversion of its payloads (`ps3/geom/endian_swap`), the RSX helpers taken from
 the PSL1GHT samples, the paging-window change in `xrCore`, the host verifier
 (`tools/level-verify.cpp`).
 
-## 1. Culling is off except during a probe
+## 1. No culling - the RSX culls the wrong face either way
 
-`ps3/demo/main.cpp`, `draw_frame()`: `rsxSetCullFaceEnable(GCM_FALSE)` outside the
-probe below.
+`ps3/demo/main.cpp`, `draw_frame()`: `rsxSetCullFaceEnable(GCM_FALSE)`. Both faces
+are rasterised.
 
-The winding of the level's triangles has not been established, and culling the
-wrong way makes the whole level invisible - a blank screen costs a console round
-trip to diagnose. Both faces are rasterised instead.
+Tried and parked (STATUS step 17): with `GCM_CULL_BACK` the level disappeared
+(coverage 6.6 % -> 0.4 %) and with `GCM_CULL_FRONT` it disappeared too (0.5 %), so
+neither mode keeps the level's visible faces, and `rsxSetFrontFace(CCW/CW)` made no
+difference either. The cull registers are being written (librsx writes
+`NV40TCL_CULL_FACE_ENABLE` / `_CULL_FACE` / `_FRONT_FACE` directly), so the open
+question is what the RSX actually classifies as front for this geometry - to be
+answered with a known-winding test triangle, not with the level.
 
-Cost: up to 2x the rasterisation work. This is a candidate for the 30 fps lock
-(see entry 11), which is why there is now a probe.
+Cost: up to 2x the rasterisation. Measured on hardware: with culling the frame rate
+rose 24 -> 43 fps and the flip wait fell 31.5 -> 23.1 ms, so fill is real and this
+is the cheapest large win left once the winding question is settled.
 
-**Probe** (frames 30..330): three phases of 100 frames - culling off, front face
-CCW, front face CW - each ending with a frame-rate line and, for the culled
-phases, the framebuffer coverage from entry 8. The correct winding keeps the
-coverage and, if fill is the cost, doubles the frame rate; the wrong one collapses
-the coverage to nothing. That makes the winding a measurement rather than a guess,
-and the screenshot a confirmation.
-
-Replaced by: enabling `GCM_FRONTFACE_CCW` or `_CW` permanently (whichever the
-probe picks) and deleting the probe.
+Replaced by: `rsxSetCullFaceEnable(GCM_TRUE)` with whichever mode the test triangle
+proves correct.
 
 ## 2. The level's diffuse texture times its two baked lightmaps, nothing else
 
