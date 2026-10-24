@@ -356,8 +356,15 @@ bool init_video()
     g_display_width = resolution.width;
     g_display_height = resolution.height;
 
-    emit("[ps3] video: %ux%u, pitch %u\n", (unsigned)g_display_width, (unsigned)g_display_height,
-        (unsigned)config.pitch);
+    /* The refresh rates the display reports matter here: a capture card that only
+     * offers 30 Hz makes every flip wait 33 ms, which looks exactly like a slow
+     * renderer. VIDEO_REFRESH_* are bits (video.h:52-56). */
+    const u16 rates = state.displayMode.refreshRates;
+    emit("[ps3] video: %ux%u, pitch %u, resolution id %u, scan %u, refresh mask 0x%02x (%s%s%s%s)\n",
+        (unsigned)g_display_width, (unsigned)g_display_height, (unsigned)config.pitch,
+        (unsigned)state.displayMode.resolution, (unsigned)state.displayMode.scanMode, (unsigned)rates,
+        (rates & VIDEO_REFRESH_59_94HZ) ? "59.94 " : "", (rates & VIDEO_REFRESH_60HZ) ? "60 " : "",
+        (rates & VIDEO_REFRESH_50HZ) ? "50 " : "", (rates & VIDEO_REFRESH_30HZ) ? "30 " : "");
     return true;
 }
 
@@ -719,6 +726,11 @@ u8 g_hemi_unit = 0;
  * and writes ~17 RSX words, and the draws are in file order (DEMO.md 4), so this
  * number decides whether sorting by texture is worth doing. */
 u32 g_frame_binds = 0;
+
+/* PS3-DEMO: 0 = culling off, 1 = front face CCW, 2 = front face CW. The probe in
+ * main() sets this; draw_frame() applies it, because its state block used to
+ * force "off" every frame and silently ignored the probe. */
+u32 g_cull_mode = 0;
 
 /* Fragment-program constant buffers: one per colour group (the colour is
  * rewritten between MT0 and MT2, and the GPU may still be reading the first)
@@ -1715,7 +1727,10 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     /* Same state as the PSL1GHT sample's setDrawEnv(). */
     rsxSetColorMask(g_context, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
     rsxSetShadeModel(g_context, GCM_SHADE_MODEL_SMOOTH);
-    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
+    /* PS3-DEMO: 1 - the winding is being measured (DEMO.md entry 1). */
+    rsxSetFrontFace(g_context, g_cull_mode == 2 ? GCM_FRONTFACE_CW : GCM_FRONTFACE_CCW);
+    rsxSetCullFaceEnable(g_context, g_cull_mode != 0 ? GCM_TRUE : GCM_FALSE);
+    rsxSetCullFace(g_context, GCM_CULL_BACK);
     rsxSetZMinMaxControl(g_context, GCM_FALSE, GCM_TRUE, GCM_FALSE);
     rsxSetUserClipPlaneControl(g_context, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
         GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
@@ -1724,9 +1739,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     rsxSetDepthTestEnable(g_context, GCM_TRUE);
     rsxSetDepthFunc(g_context, GCM_LESS);
     rsxSetDepthWriteEnable(g_context, 1);
-    /* PS3-DEMO: no culling until the level's winding is confirmed on screen;
-     * both faces are rasterised. */
-    rsxSetCullFaceEnable(g_context, GCM_FALSE);
+
 
     rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
@@ -1962,6 +1975,7 @@ int main()
 
     /* PS3-DEMO: bring-up aids - the per-frame draw cost and the culling probe. */
     u64 draw_us = 0;
+    u64 flip_us = 0;
     u32 draw_frames = 0;
     u32 cull_phase = 0; /* 0 = not started, 1 = off, 2 = CCW front, 3 = CW front */
     u32 cull_phase_start = 0;
@@ -1985,39 +1999,44 @@ int main()
             trace("frame 0: clear and draw");
         clear_frame(kClearColour);
 
-        /* PS3-DEMO: the culling phases. Each ends with a coverage count, and the
-         * log carries the frame count and time of the phase it just finished. */
-        if (kCullProbeStart != 0 && total_frames >= kCullProbeStart)
+        /* PS3-DEMO: the culling phases (DEMO.md entry 1). Phase 1 = culling off,
+         * 2 = front face CCW, 3 = front face CW; the phase's own frame count and
+         * draw time are logged when it ends, and the framebuffer coverage of the
+         * culled phases is read *after* the draw, before the flip - reading it
+         * after clear_frame measured a cleared buffer and reported 0 %. */
+        const bool probing = kCullProbeStart != 0 && total_frames >= kCullProbeStart;
+        if (probing)
         {
-            const u32 phase = (total_frames - kCullProbeStart) / kCullProbePhaseFrames;
-            const bool new_phase = total_frames == kCullProbeStart || (total_frames - kCullProbeStart) % kCullProbePhaseFrames == 0;
-            if (new_phase)
+            const u32 phase = (total_frames - kCullProbeStart) / kCullProbePhaseFrames + 1;
+            const bool phase_start = total_frames == kCullProbeStart ||
+                                     (total_frames - kCullProbeStart) % kCullProbePhaseFrames == 0;
+            if (phase_start)
             {
-                const u32 taken = total_frames - cull_phase_start;
-                const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
                 if (cull_phase != 0)
                 {
-                    emit("[ps3] cull phase %u: %u frames in %lu ms (%.1f fps)\n", (unsigned)cull_phase,
-                        (unsigned)taken, (unsigned long)(cull_phase_us / 1000), fps);
-                    if (cull_phase >= 2)
-                        report_framebuffer(g_current_frame_buffer);
+                    const u32 taken = total_frames - cull_phase_start;
+                    const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
+                    emit("[ps3] cull phase %u (%s): %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
+                        (unsigned)cull_phase,
+                        cull_phase == 1 ? "off" : (cull_phase == 2 ? "CCW front" : "CW front"), (unsigned)taken,
+                        (unsigned long)(cull_phase_us / 1000),
+                        taken != 0 ? (float)cull_phase_us / (float)taken / 1000.0f : 0.0f, fps);
                 }
-                cull_phase = phase + 1;
+                cull_phase = phase;
                 cull_phase_start = total_frames;
                 cull_phase_us = 0;
-                rsxSetCullFaceEnable(g_context, cull_phase >= 2 ? GCM_TRUE : GCM_FALSE);
-                rsxSetCullFace(g_context, GCM_CULL_BACK);
-                if (cull_phase == 2)
-                    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
-                else if (cull_phase == 3)
-                    rsxSetFrontFace(g_context, GCM_FRONTFACE_CW);
+                g_cull_mode = cull_phase == 1 ? 0u : (cull_phase == 2 ? 1u : 2u);
             }
+
             const u64 phase_begin = now_us();
             draw_frame(groups, view_projection);
-            cull_phase_us += now_us() - phase_begin;
-            const u64 end = now_us();
-            draw_us += end - phase_begin;
+            const u64 phase_end = now_us();
+            cull_phase_us += phase_end - phase_begin;
+            draw_us += phase_end - phase_begin;
             ++draw_frames;
+
+            if (phase_start && cull_phase >= 2)
+                report_framebuffer(g_current_frame_buffer);
         }
         else
         {
@@ -2045,7 +2064,9 @@ int main()
 
         if (total_frames == 0)
             trace("frame 0: flip");
+        const u64 flip_begin = now_us();
         flip();
+        flip_us += now_us() - flip_begin;
         if (total_frames == 0)
             emit("[ps3] frame 0: presented\n");
 
@@ -2059,6 +2080,9 @@ int main()
                 (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_binds,
                 draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
                 elapsed * 1000.0f / (float)frames);
+            emit("[ps3] timing: draw %.2f ms, flip %.2f ms per frame\n",
+                draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
+                draw_frames != 0 ? (float)flip_us / (float)draw_frames / 1000.0f : 0.0f);
             frames = 0;
             last_report = now;
         }
