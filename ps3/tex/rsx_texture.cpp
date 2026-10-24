@@ -42,9 +42,10 @@ std::uint32_t rsx_swap_unit(Format format)
 {
     switch (format)
     {
-    case format_dxt1:
+    case format_dxt1: /* the DDS block is the RSX block: nothing to reverse */
     case format_dxt3:
     case format_dxt5:
+        return 0;
     case format_a8r8g8b8:
     case format_x8r8g8b8:
         return 4;

@@ -13,33 +13,29 @@
  *    big-endian; .dds files store their payload little-endian. This module
  *    knows how many bytes form one unit that has to be byte-reversed.
  *
- * Why a 32-bit unit and not per-field swapping (the derivation, so it can be
- * checked rather than trusted):
+ * The rule is per format, and the two families differ:
  *
- * - The RSX reads texture memory as 32-bit words with the first byte in memory
- *   as the most significant one. PSL1GHT's own graphics sample proves that for
- *   uncompressed textures: `loadTexture()` in
+ * - **DXT1/DXT3/DXT5 need no conversion at all.** The RSX decodes them exactly
+ *   as a PC GPU decodes BC1/BC2/BC3, i.e. the bytes are the DDS bytes. Evidence:
+ *   RPCS3, the reference emulator, uploads RSX DXT data to the host GPU
+ *   verbatim - `get_format_type()` in `Emu/RSX/GL/GLTexture.cpp` returns
+ *   `.swap_bytes = false` for `compressed_rgba_s3tc_dxt1/3/5` and
+ *   `.swap_bytes = true` for `rgba8`/`bgra8` - and it renders this game
+ *   correctly on a little-endian host. Measured on hardware too: the first
+ *   textured run (docs/ps3/STATUS.md, milestone 6 step 6) swapped every 32-bit
+ *   word of every block and the level came out as coloured static, with both
+ *   candidate byte orders failing a 1:1 readback of a known block.
+ * - **32-bit colour (A8R8G8B8/X8R8G8B8) needs its 4 bytes reversed**, so that
+ *   the big-endian word the RSX reads is 0xAARRGGBB. PSL1GHT's own graphics
+ *   sample does exactly that: `loadTexture()` in
  *   samples/graphics/rsxtest/source/main.cpp reads an RGBA byte dump and writes
- *   it back as A,R,G,B for GCM_TEXTURE_FORMAT_A8R8G8B8 - i.e. the bytes of each
- *   pixel are reversed so that the big-endian word reads 0xAARRGGBB.
- * - A DXT block is a sequence of such 32-bit words (2 for DXT1, 4 for
- *   DXT3/DXT5). The hardware decompressor extracts its fields by bit position
- *   from the word value, exactly as it does for the channels of an
- *   uncompressed texel. Reversing the bytes of each word therefore restores
- *   every field at once: the two RGB565 endpoints, the 2-bit DXT1 indices, the
- *   DXT3 alpha nibbles, and the DXT5 alpha endpoints plus its 3-bit indices.
- *   (DXT3 alpha: the hardware takes nibble 0 from bits 0..3 of the word, which
- *   after the reversal is the low nibble of the first byte in the file - the
- *   pixel order the DDS spec defines. The same argument holds for DXT5's
- *   48-bit index field.)
+ *   it back as A,R,G,B for GCM_TEXTURE_FORMAT_A8R8G8B8.
+ * - **16-bit colour (R5G6B5/A1R5G5B5) needs its 2 bytes reversed**, same reason.
  *
- * This is a derivation, not a measurement: the first textured demo frame
- * settles it numerically by rendering a known DXT1 texture 1:1 with point
- * sampling and comparing the framebuffer against a CPU decode. If the hardware
- * disagrees, the alternative model is "16-bit fields are big-endian too", which
- * is `swap_payload(block, 4, 2)` for the endpoint word plus
- * `swap_payload(block + 4, 4, 4)` for the index word - expressible with the
- * same primitive, so only the caller changes.
+ * This was wrong in the first version of this module: it assumed the RSX reads
+ * texel *words* big-endian for every format, which is true for the uncompressed
+ * ones (their channels live inside a 32-bit word) but not for the block formats,
+ * where the hardware's decompressor takes the block as bytes.
  *
  * Deliberately free of PSL1GHT so tools/dds-selftest.cpp can build it on the
  * host: RsxFormat is this module's own enum, and the demo (which includes
@@ -79,10 +75,10 @@ RsxFormat rsx_format(Format format);
 
 const char* rsx_format_name(RsxFormat format);
 
-// Bytes of the payload that form one byte-reversal unit: 4 for DXT blocks and
-// 32-bit colour, 2 for 16-bit colour, 0 when the format is not uploadable as
-// is. For a compressed format this is the unit *within* a block, not the block
-// size - a DXT1 block is two units, a DXT3/DXT5 block is four.
+// Bytes of the payload that form one byte-reversal unit: 0 for the DXT formats
+// (their bytes are the DDS bytes), 4 for 32-bit colour, 2 for 16-bit colour, and
+// 0 as well for the formats with no RSX equivalent. A 0 unit means "copy as is",
+// which is not an error - see rsx_format() to tell the two cases apart.
 std::uint32_t rsx_swap_unit(Format format);
 
 // Reverses the bytes of every `unit`-byte group of the payload, in place.
