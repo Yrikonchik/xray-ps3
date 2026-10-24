@@ -714,6 +714,26 @@ void test_vertex_repack()
           "  the diffuse v adds the binormal alpha byte and scales by 1/1024");
     check(vertices.size() == 2 && vertices[1].uv[0] == -4.0f && vertices[1].uv[1] == 4.0f,
           "  a vertex without a fraction keeps the plain 1/1024 scale");
+    check(vertices.size() == 2 && vertices[0].uv_lmap[0] == 0.0f && vertices[0].uv_lmap[1] == 0.0f,
+          "  a declaration without texcoord1 gives a zero lightmap UV");
+
+    // texcoord1 as its own s16 pair: the lightmap UV is tc1 / 32768.
+    ps3geom::VertexBuffer lmap = buffer;
+    lmap.stride = 32;
+    lmap.decl.push_back(element(28, ps3geom::VertexType::Short2, ps3geom::VertexUsage::TexCoord, 1));
+    std::vector<std::uint8_t> lmap_payload(std::size_t(lmap.stride) * 2, 0);
+    for (std::uint32_t v = 0; v < 2; ++v)
+        std::memcpy(lmap_payload.data() + std::size_t(v) * 32, payload.data() + std::size_t(v) * 28, 24);
+    put_be_s16(lmap_payload, 20, 1024);
+    put_be_s16(lmap_payload, 22, -2048);
+    put_be_s16(lmap_payload, 28, 16384); // 0.5 of the page
+    put_be_s16(lmap_payload, 30, 32767); // just under 1.0
+    std::vector<ps3geom::FloatVertex> lmap_vertices;
+    check(ps3geom::repack_vertices(lmap_payload.data(), lmap_payload.size(), lmap, lmap_vertices, error),
+          "a texcoord1 element converts");
+    check(lmap_vertices.size() == 2 && lmap_vertices[0].uv_lmap[0] == 0.5f
+              && std::fabs(lmap_vertices[0].uv_lmap[1] - 32767.0f / 32768.0f) < 1e-7f,
+          "  the lightmap UV is tc1 / 32768");
 
     // The same bytes declared as one SHORT4 (the form level.geom uses for
     // VB 0-4) must convert identically.
@@ -735,6 +755,8 @@ void test_vertex_repack()
     check(short4_vertices.size() == 2 && short4_vertices[0].uv[0] == vertices[0].uv[0]
               && short4_vertices[0].uv[1] == vertices[0].uv[1],
           "  and gives the same UV as the SHORT2 form for the same bytes");
+    check(short4_vertices.size() == 2 && std::fabs(short4_vertices[0].uv_lmap[0] - 999.0f / 32768.0f) < 1e-7f,
+          "  a SHORT4 texcoord0 gives its upper half as the lightmap UV");
 
     // No tangent/binormal: the fraction is zero.
     ps3geom::VertexBuffer plain = buffer;
