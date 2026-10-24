@@ -442,12 +442,28 @@ void clear_frame(u32 argb)
     rsxClearSurface(g_context, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A | GCM_CLEAR_S | GCM_CLEAR_Z);
 }
 
+/* PS3-DEMO: flip strategies, measured by the probe in main(). Step 17 showed the
+ * frame is ~23 ms even with almost nothing drawn, and the rate jitters between 24
+ * and 43 fps instead of locking - the signature of a wait that sometimes misses a
+ * vblank. Our flip matches the PSL1GHT sample (rsxutil.cpp:186-203), so the
+ * candidates are the 200 us poll in waitflip and the pre-flip wait itself.
+ *   0 = sample order: wait previous flip (usleep 200 poll), setFlip, waitFlip
+ *   1 = no pre-flip wait: setFlip, waitFlip
+ *   2 = pre-flip wait with a tight poll instead of usleep
+ */
+u32 g_flip_mode = 0;
+
 void flip()
 {
-    if (!g_first_flip)
+    if (!g_first_flip && g_flip_mode != 1)
     {
         while (gcmGetFlipStatus() != 0)
-            usleep(200);
+        {
+            if (g_flip_mode == 2)
+                ; /* tight poll: no sleep between status reads */
+            else
+                usleep(200);
+        }
         gcmResetFlipStatus();
     }
     else
@@ -736,6 +752,7 @@ u32 g_frame_binds = 0;
  * the front faces is therefore the configuration that keeps them, and that is what
  * phase 2/3 now measure. */
 u32 g_cull_mode = 0;
+
 
 /* Fragment-program constant buffers: one per colour group (the colour is
  * rewritten between MT0 and MT2, and the GPU may still be reading the first)
@@ -2023,14 +2040,19 @@ int main()
                     const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
                     emit("[ps3] cull phase %u (%s): %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
                         (unsigned)cull_phase,
-                        cull_phase == 1 ? "off" : (cull_phase == 2 ? "cull back" : "cull front"), (unsigned)taken,
+                        cull_phase == 1 ? "flip: sample order"
+                                        : (cull_phase == 2 ? "flip: no pre-wait" : "flip: tight poll"),
+                        (unsigned)taken,
                         (unsigned long)(cull_phase_us / 1000),
                         taken != 0 ? (float)cull_phase_us / (float)taken / 1000.0f : 0.0f, fps);
                 }
                 cull_phase = phase;
                 cull_phase_start = total_frames;
                 cull_phase_us = 0;
-                g_cull_mode = cull_phase == 1 ? 0u : (cull_phase == 2 ? 1u : 2u);
+                /* Phase 1 = the sample's flip order, 2 = no pre-flip wait,
+                 * 3 = tight poll. Culling stays off: both cull modes removed the
+                 * level on this hardware (STATUS step 17), so it is parked. */
+                g_flip_mode = cull_phase >= 3 ? 2u : (cull_phase == 2 ? 1u : 0u);
             }
 
             const u64 phase_begin = now_us();
@@ -2040,8 +2062,7 @@ int main()
             draw_us += phase_end - phase_begin;
             ++draw_frames;
 
-            if (phase_start && cull_phase >= 2)
-                report_framebuffer(g_current_frame_buffer);
+
         }
         else
         {
