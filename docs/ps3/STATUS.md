@@ -2262,3 +2262,56 @@ wrong, the remaining suspect is the level's *pitch alignment* for the small
 levels (an 8x8 texture has pitch 16, far below the 64-byte alignment render
 targets need) - which would show as the smallest textures being wrong while the
 large ones are right, and can be tested by raising every pitch to 64.
+
+## 2026-10-24 - Milestone 6, step 10: lightmaps (built, not yet run)
+
+Step 9's run closed the mip layout question with the numbers the host test
+predicted - `texture 4: DXT1 512x512, 10 mips, 263168 bytes (174776 stored), pitch
+1024` (1024 x 257) and `texture 3: DXT1 8x8, 4 mips, 80 bytes (56 stored)` (16 x
+5) - 254 textures / 68,441 KiB, and the backdrop renders like the rest of the
+level at 60.0 fps. The 2x memory of linear mipmapped textures is real and
+affordable: RSX is at ~120 MiB of 256.
+
+This step adds the baked lighting, i.e. DEMO.md entry 2.
+
+Master work - `ps3/geom/vertex_repack`:
+- `FloatVertex` is 28 bytes now: position, diffuse UV, lightmap UV.
+- `repack_vertices()` reads texcoord1 as `tc1 / 32768` (the engine's
+  `s16_tc_lmap`), in both forms level.geom uses: its own SHORT2 at 28, or the
+  upper half of the SHORT4 at 24 that covers tc0 and tc1 together. No texcoord1
+  gives (0,0).
+- Checked on the real dump: **922,250 of 1,165,444 vertices carry a lightmap UV
+  and every one stays inside 0..1** - a lightmap addresses one page, unlike the
+  tiled diffuse UV, which is exactly the property that proves the decoding.
+  `level-verify`: 16 checks, 0 failures.
+
+Demo (`ps3-demo`):
+- The fragment program samples two textures and outputs
+  `diffuse * (lightmap * 2)`. X-Ray stores lightmaps at half brightness and the
+  game's shaders double them, so the baked term is `* 2`; a material with no
+  lightmap is bound to a 16x16 128-grey page, which makes the multiply a no-op.
+  That keeps one shader and one bind path - no per-draw flag, no second program.
+- The upload loop became a lambda called twice (diffuse, then lightmaps), so
+  both maps go through exactly the same code: resolve, parse, lay out, repack,
+  upload. Lightmap names resolve under `$game_levels$\l01_escape\` through
+  `ps3geom::texture_path_for`, which already handled `lmap#`.
+- Lightmap binds use `GCM_TEXTURE_CLAMP_TO_EDGE` (a lightmap UV stays inside one
+  page; wrapping would sample the neighbouring page) while diffuse keeps
+  `GCM_TEXTURE_REPEAT`.
+- If RSX memory runs out during the lightmap pass the level keeps its diffuse
+  textures and the log names the page that stopped it, instead of failing.
+
+Budget: the diffuse set is 68.4 MiB; the 10 lightmap pages are 26 MiB at level 0
+and up to ~52 MiB once mip chains and the linear layout are applied, so the RSX
+total lands somewhere between 146 and 172 MiB of 256. The log reports the real
+number (`textures: ... KiB`) and the memory meter after the pass.
+
+Package: `ps3_demo.gnpdrm.pkg` 702,192 B, `USRDIR/EBOOT.BIN` 686,576 B.
+
+Expected next run:
+    shaders: attributes position 0, texcoord 8, lightmap 9; units diffuse 0, lightmap 1
+    textures: 264 uploaded ... (~94 MiB, the 254 diffuse + 10 lightmap pages)
+    and a level that looks lit: darker corners, brighter open ground, instead of
+    the flat even brightness of the last screenshot.
+If the picture is washed out or too dark, the `* 2` is the first knob: it is the
+engine's convention, but a lightmap whose mean is not ~0.5 would want 1.0.
