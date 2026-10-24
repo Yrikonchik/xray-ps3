@@ -96,16 +96,19 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
         return false;
     }
 
+    /* The fraction byte is the alpha of a D3DCOLOR; any other type would make
+     * alpha_byte() read a byte of something else and return a plausible-looking
+     * wrong UV, so an unexpected type is refused instead. */
     const DeclElement* const tangent = find_element(buffer.decl, VertexUsage::Tangent, 0);
     const DeclElement* const binormal = find_element(buffer.decl, VertexUsage::Binormal, 0);
-    if (tangent != nullptr && std::size_t(tangent->offset) + 4 > buffer.stride)
+    if (tangent != nullptr && (tangent->type != VertexType::D3DColor || std::size_t(tangent->offset) + 4 > buffer.stride))
     {
-        error = "tangent element outside the stride";
+        error = "tangent is not a D3DCOLOR inside the stride";
         return false;
     }
-    if (binormal != nullptr && std::size_t(binormal->offset) + 4 > buffer.stride)
+    if (binormal != nullptr && (binormal->type != VertexType::D3DColor || std::size_t(binormal->offset) + 4 > buffer.stride))
     {
-        error = "binormal element outside the stride";
+        error = "binormal is not a D3DCOLOR inside the stride";
         return false;
     }
 
