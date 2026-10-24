@@ -2612,3 +2612,51 @@ Expected log next run:
   frame; then the culled phases (now working) say whether fill is it.
 - `flip` small and `draw` small but the frame still 33 ms -> the cost is in
   `clear_frame` or the flip bookkeeping, which is the next thing to time.
+
+## 2026-10-24 - Milestone 6, step 17: the capture card was the 30 Hz; culling keeps the wrong face (built, not yet run)
+
+Step 16's run was straight HDMI into the TV, no capture chain:
+
+    video: 1280x720, pitch 5120, resolution id 2, scan 1, refresh mask 0x01 (59.94)
+    timing: draw 1.33 ms, flip 31.53 ms per frame
+    cull phase 1 (off):        draw 1.33 ms/frame, coverage 9.3 %
+    cull phase 2 (CCW front):  draw 1.34 ms/frame, coverage 0.4 %
+    cull phase 3 (CW front):   draw 1.34 ms/frame, coverage 0.5 %
+    frame 228: 43.3 fps, draw loop 1.34 ms of 23.1 ms
+
+Three conclusions, in order of value:
+
+1. **The capture card was the 30 Hz.** With it in the chain every earlier run was
+   locked at exactly 30.0 fps; straight into the TV the display reports
+   `refresh mask 0x01` = 59.94 Hz. The user's suspicion was right, and the demo was
+   never rendering at 30 because of its own work. Worth remembering for every future
+   measurement: a locked "half refresh" rate is a display-path symptom, not a
+   renderer one, and `videoGetState().displayMode.refreshRates` says which.
+
+2. **The GPU is a real cost, and culling is the lever.** As culling dropped the drawn
+   coverage, the frame rate rose 24.4 -> 34.4 -> 43.3 fps and the flip wait fell
+   31.5 -> 27.6 -> 23.1 ms. So fill does matter (3 samplers per fragment, no culling,
+   no frustum culling) - it was simply invisible behind the card's 30 Hz cap.
+
+3. **`rsxSetFrontFace` has no effect here.** With `GCM_CULL_BACK` the level vanished
+   (6.6 % -> 0.4 %) under *both* `GCM_FRONTFACE_CCW` and `_CW`, which cannot happen
+   if the register worked and the geometry had one winding. So the RSX classifies the
+   level's visible faces as **back** faces, and the configuration that keeps them is
+   `GCM_CULL_FRONT`. The probe's two culled phases now compare cull *modes* (back vs
+   front) instead of front-face values, and the coverage line decides which is right:
+   `GCM_CULL_FRONT` should hold coverage at ~6.6 % and keep the frame-rate gain.
+
+What the numbers also say about the remaining budget: with almost nothing drawn
+(0.4 % coverage) the frame is still 23 ms, so after culling there is a second,
+smaller fixed cost to chase - the flip wait alone was 23 ms with an empty screen,
+which is not a vsync multiple. Once culling is settled, the next measurement is
+where that 23 ms goes (`gcmSetWaitFlip` vs the GPU), not another guess.
+
+Package: `ps3_demo.gnpdrm.pkg` 707,184 B, `USRDIR/EBOOT.BIN` 691,568 B.
+
+Expected next run:
+    cull phase 2 (cull back):  coverage ~0.4 %   (the level is gone - known)
+    cull phase 3 (cull front): coverage ~6.6 %   (the level is back)
+    frame N: 4x.x fps with draw ~1.3 ms
+If phase 3 holds coverage, culling goes on permanently with `GCM_CULL_FRONT`, the
+probe comes out, and the tree step starts from a measured baseline.
