@@ -2164,3 +2164,40 @@ Open items this step did not touch, in the order they are worth doing:
 - **Culling** (DEMO.md 1 and 4): winding is now visible on screen, so
   `GCM_FRONTFACE_CCW/CW` can be settled from one screenshot; sector/portal
   traversal replaces the flat 3,272-draw list.
+
+## 2026-10-24 - Milestone 6, step 8: mip chains (built, not yet run)
+
+DEMO.md 2b closed. `upload_textures()` now uploads the whole mip chain instead
+of level 0: `ps3tex::mip_chain_bytes()` for the size, `gcmTexture.mipmap` = the
+number of levels, and the min filter follows the texture - `LINEAR_MIPMAP_LINEAR`
+when there is a chain, plain `LINEAR` when there is not, because 1,321 of the
+game's 5,305 textures have no mips and would otherwise sample levels that were
+never uploaded.
+
+Facts that made this cheap:
+- A DDS stores its levels back to back, in the order the hardware expects, so
+  the chain is one read and one copy - no per-level loop, no repacking.
+- `gcmTexture.mipmap` is a **count**, not the boolean `gcm_sys.h` documents: it
+  goes into `NV40TCL_TEX_FORMAT_MIPMAP_COUNT` (a 4-bit field, `nv40.h:4867`), and
+  every PSL1GHT sample sets 1 for a single-level texture. Max chain in this game
+  is 12 levels, so the field cannot overflow.
+- The survey already measured the cost: 1,632 MiB level 0 vs 1,958 MiB with
+  chains game-wide, i.e. +20 %. For l01_escape's 254 base textures that is
+  34.3 -> ~42 MiB.
+
+Robustness: a file whose header claims more levels than it stores now falls back
+to level 0 (and says so in the log) instead of being dropped by the size check -
+the texture still draws, just without mips.
+
+Memory: RSX ~94 MiB of 256 (23.3 vertices + 18.4 indices + ~42 textures + 10.5
+display); the staging buffer grows from 4 to 8 MiB in main RAM for the largest
+chain (2048x2048 DXT5 + mips = 5.3 MiB).
+
+Package: `ps3_demo.gnpdrm.pkg` 700,272 B, `USRDIR/EBOOT.BIN` 687,344 B.
+
+Expected in the log next run:
+    texture 1: DXT5 256x64 DXT45, 6 mips, 20480 bytes, pitch 1024
+    textures: 254 uploaded for 396 shader entries, ~42 MiB, 0 missing, ...
+    (and no "holds N bytes but M levels need K" lines unless a file is short)
+Visual: the shimmer on distant surfaces should be gone, and the fps should not
+move - mip sampling is free, and the texture cache working set gets *smaller*.
