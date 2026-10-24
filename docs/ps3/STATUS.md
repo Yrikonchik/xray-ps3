@@ -2824,3 +2824,45 @@ work starts:
 The same probe also bounds fill: with the level culled to 0.4 % coverage the frame
 was 23 ms, so the level's pixels cost ~10 ms of a 36 ms frame at 720p with three
 texture samples per fragment. Batching first, then culling, is the order that pays.
+
+## 2026-10-25 - Milestone 6, step 21: merged index buffers - 3,272 draws to ~370 (built, not yet run)
+
+The fix the draw-call budget asked for (DEMO.md 4). Built in `load_level()`:
+
+- **Plan before the uploads.** The MT0/MT2 visuals are grouped by (type, vertex
+  buffer, shader) and each visual's index range is recorded with its `v_base`.
+  Host estimate from the dump: 370 groups for 3,272 visuals.
+- **Merge while the source is staged.** The per-visual index buffers are no longer
+  uploaded; each is read and byte-swapped as before, and its ranges are appended to
+  their group's merged buffer with every index rebased by `v_base`. The whole group
+  then draws against the vertex buffer's base with one `rsxDrawIndexArray`.
+  u16 stays sufficient because a vertex buffer holds at most 65,532 vertices; the
+  plan refuses a visual whose rebased range would not fit, and also refuses ranges
+  that fall outside their buffers (the check the per-visual path used to do).
+- **One copy to RSX.** The merged indices are built in one main-RAM buffer and copied
+  into per-group RSX allocations after the loop.
+- **18.4 MiB of RSX memory freed**: the per-visual index buffers are gone, so the
+  geometry upload drops from 41,640 KiB to 32.6 MiB of vertices + ~7.7 MiB of merged
+  indices. RSX total is now ~32.6 + 7.7 + 82.8 (textures) + 10.5 (display) = 134 MiB
+  of 256.
+- The three-phase probe is off (`kCullProbeStart = 0`), so this run is a plain demo.
+
+Package: `ps3_demo.gnpdrm.pkg` 709,680 B, `USRDIR/EBOOT.BIN` 694,064 B.
+
+Expected next run:
+    merge: 3xx draws for 11538 visuals, 4020045 indices, ~7852 KiB
+    uploaded ~41200 KiB to RSX in ... ms        (vertices + merged indices)
+    MT0: 1xx draws, ... triangles
+    MT2: 1xx draws, ... triangles
+    frame N: 59.9 fps, ~150 texture binds, draw loop ~1 ms of 16.7 ms
+
+Two things to check in the log, both visible without a screenshot:
+- `merge: 3xx draws` - if it is ~370, the grouping is as sized; a much larger number
+  means the (type, vb, shader) key splits more than the (vb, shader) estimate did.
+- `59.9 fps` with the whole level drawn - that closes the performance question for
+  the demo and gives the tree step a clean baseline. If it is still ~30, the merged
+  draws are not the only per-draw cost and the next suspect is the number of *texture
+  binds* (which scale with draws), not the draws themselves.
+
+For the port proper this is the pattern to keep: batch by material and vertex buffer,
+then draw. 370 draws for a whole level is 14 % of the measured ceiling.
