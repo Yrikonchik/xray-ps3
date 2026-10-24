@@ -2794,3 +2794,33 @@ The merge itself is the next change (not in this build):
 
 Package unchanged this step (`ps3_demo.gnpdrm.pkg` 706,928 B): the verdict is
 recorded, the fix is the next build.
+
+## 2026-10-25 - Design constraint for the port: the draw-call budget
+
+Measured on hardware, not estimated: **~6 us per draw call**, i.e. about
+**2,700 draws fit in one 16.7 ms frame** on this GPU, and 3,272 do not (36 ms).
+The number comes from the draw-count probe (step 20): the same geometry, the same
+textures and the same fill at 1/10 of the draws locked to 59.9 fps at 16.7 ms, while
+the full 3,272 took 36.2 ms, with the draw loop itself at 0.3-1.4 ms - so the cost is
+in the GPU's per-draw work, not in the submission, the textures, the flip or the
+pixels.
+
+What this means for the port proper, and it is worth stating before any `xrRender`
+work starts:
+
+- **Batching is a first-class requirement, not an optimisation.** A level section
+  that would be 3,000 individual draws has to become a few hundred. X-Ray's own
+  design does this with `CBackend`'s state sorting and the sector/portal traversal;
+  both have to exist from the start rather than be retrofitted, or the port will
+  stall at 27 fps on the first level it draws.
+- **The budget is per frame, and it competes with everything else.** 2,700 draws is
+  the ceiling with nothing else happening; shadows, the sun cascade, particles and
+  the UI all spend from the same 16.7 ms.
+- **The demo's number to beat is 370.** Merging MT0/MT2 by (vertex buffer, material)
+  gives 370 draws for the whole of `l01_escape`, which is 14 % of the ceiling - so
+  the merged path is the shape the real renderer should aim for: batch by material
+  and by vertex buffer, then draw.
+
+The same probe also bounds fill: with the level culled to 0.4 % coverage the frame
+was 23 ms, so the level's pixels cost ~10 ms of a 36 ms frame at 720p with three
+texture samples per fragment. Batching first, then culling, is the order that pays.
