@@ -2565,3 +2565,50 @@ If the coverage holds in phase 2 and the rate doubles, the winding is CCW and fi
 was the whole story - then culling goes on permanently and the probe comes out.
 If the draw loop is only a few ms of the 33, the next step is to time the flip and
 the wait, because the renderer is not the cost.
+
+## 2026-10-24 - Milestone 6, step 16: the frame is not the renderer (built, not yet run)
+
+Step 15's run gave the number that matters and exposed two bugs in my own probe.
+
+**The number: `draw loop 1.28 ms of 37.4 ms`.** Submitting 3,272 draws costs
+1.3 ms; the frame takes 37 ms. So the fill hypothesis is dead - the renderer is
+not the cost - and the time is in `clear` + `flip`, i.e. waiting for the display
+or for the GPU to finish. That is the opposite of what the last two steps assumed,
+which is exactly why it was worth measuring instead of guessing again.
+
+**Two bugs in the culling probe, both mine:**
+- `draw_frame()` re-asserted `rsxSetCullFaceEnable(GCM_FALSE)` every frame, so the
+  probe's state never took effect. Culling now goes through `g_cull_mode`, which
+  `draw_frame()` applies (and `rsxSetCullFace(GCM_CULL_BACK)` is set explicitly).
+- The probe read the framebuffer right after `clear_frame`, so every phase reported
+  `0.0 %` coverage - it was measuring a cleared buffer. The readback now happens
+  after the draw and before the flip, like the frame-30 one.
+
+**New measurements:**
+- The flip is timed separately, so the log splits a frame into `draw X ms` and
+  `flip Y ms`. If `flip` is ~35 ms, the wait is the frame.
+- `init_video` logs the display's refresh-rate mask from `videoGetState`
+  (`VIDEO_REFRESH_59_94HZ/60HZ/50HZ/30HZ` bits, `video.h:52-56`). A capture card in
+  the HDMI path can advertise only 30 Hz, which would make every flip wait 33 ms
+  and look exactly like a slow renderer - the user asked, and it is now a logged
+  fact rather than a suspicion.
+- The culling phases still run (100 frames each: off, CCW front, CW front) and now
+  actually cull, with coverage read at the right moment. If fill were the cost the
+  culled phases would show it; if `flip` stays ~35 ms with culling on and the draw
+  time unchanged, the GPU is not the limit either.
+
+Package: `ps3_demo.gnpdrm.pkg` 707,184 B, `USRDIR/EBOOT.BIN` 691,568 B.
+
+Expected log next run:
+    video: 1280x720, pitch 5120, resolution id 2, scan 0, refresh mask 0x?? (60 ...)
+    frame N: 30.0 fps, 395 texture binds, draw loop 1.2x ms of 3x.x ms
+    timing: draw 1.28 ms, flip 3x.xx ms per frame
+    cull phase 2 (CCW front): ... draw ... ms/frame
+    framebuffer 1: ... 6.x % (same coverage as off = CCW is the right winding)
+
+- `refresh mask` without 60/59.94 and `flip` ~33 ms -> the display path (capture
+  card) is the limit, and the renderer is fine. Nothing to fix in the demo.
+- `refresh mask` with 60 but `flip` ~33 ms -> the GPU is taking 33 ms to finish the
+  frame; then the culled phases (now working) say whether fill is it.
+- `flip` small and `draw` small but the frame still 33 ms -> the cost is in
+  `clear_frame` or the flip bookkeeping, which is the next thing to time.
