@@ -53,9 +53,16 @@ one shader covers every case with no per-draw flags:
 No dynamic lighting, no sun, no shadowing, no fog, no alpha blending, and no
 shader of the game's own.
 
-Cost: the level looks like its baked lighting and nothing more - no shadows from
-the (missing) trees, no view-dependent effects, and anything the game draws with
-alpha (glass, foliage) is opaque. Lightmaps add ~26 MiB of RSX memory.
+Cost: the level looks like its baked lighting and nothing more, with one visible
+consequence that is expected rather than a bug: **the playable area is dark with
+long streaky shadows cast by trees that are not drawn**. Those shadows are baked
+into the level's lightmaps by the level compiler, so they are real data - the
+forested middle of the Cordon is shaded, the open ring around it is lit. They look
+smeared because a lightmap page is 1024x1024 over a whole region of the level, so
+a tree shadow covers only a few texels. Drawing MT7/MT11 (entry 3) is what
+explains them to the eye. Also no view-dependent effects, and anything the game
+draws with alpha (glass, foliage) is opaque. Lightmaps add ~14 MiB of RSX memory
+(11 pages, 1024x1024 DXT5, 1 MiB each).
 
 Replaced by: the port's own RSX renderer with the level's real shader set
 (needs shader conversion and the R2 lighting model).
