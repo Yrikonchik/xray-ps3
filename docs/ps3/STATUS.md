@@ -2947,3 +2947,40 @@ If the surviving triangle count is well under ~700 k, the restructure is the nex
 change and should land the demo at 60 fps with the whole level drawn. If it is close
 to 1.34 M (i.e. the bboxes overlap the frustum even when the triangles do not), then
 culling will not pay for this camera and MT2 LOD is the better lever.
+
+## 2026-10-25 - Milestone 6, step 24: frustum culling has nothing to cull for this camera
+
+    frustum: 3272 of 407 draws and 1340015 of 1340015 triangles would survive culling
+
+**Every triangle survives.** That is not a broken test, it is the camera: the orbit
+radius is 1.1 x the level extent (2,660 m for l01_escape) and the vertical FOV is 60
+degrees, so the frustum is ~3,071 m tall and ~5,460 m wide at the level's distance -
+the whole 2,417 m level fits inside it. The picture covers only 6.6 % of the screen
+because the level is *small in the view*, not because it is clipped. (The "3272 of 407"
+in the line is a counting slip: the total counts merged draws, the visible count counts
+visuals. Cosmetic; the triangle pair is the meaningful one.)
+
+So the step-23 decision rule applies: **frustum culling will not pay for this camera,
+and the restructure it would need is not worth building now.** That closes the
+performance investigation with a complete account of the frame:
+
+    1.34 M triangles         ~16 ms   <- the cost
+    407 draws                ~0.4 ms
+    texture binds (395)      ~0
+    clear + flip             1 vsync floor (16.7 ms)
+    capture card             was a 30 Hz cap, gone with straight HDMI
+
+Levers left, and their honest price:
+- **MT2 LOD**: 752,994 of the 1.34 M triangles are the "progressive" type, which the
+  engine draws through a progressive mesh. Halving the frame's triangles needs the
+  engine's LOD data, which is a level-format job on `master`, not a demo tweak.
+- **Backface culling**: 2x, but both cull modes currently remove the level and the
+  winding question is unresolved.
+- **A closer camera**: the demo could orbit at 0.6 x extent instead of 1.1 x, which
+  would fill the screen (better-looking shot) but cull nothing and cost *more* fill.
+
+Recommendation: accept ~30 fps for the demo at this geometry budget, and go to the
+trees next - they are the last big visual gap. Trees add ~4,510 visuals and their own
+triangles, so the frame will get slower unless LOD or culling lands first; the tree
+step should therefore start with a triangle budget measurement of MT7/MT11 rather than
+with drawing them.
