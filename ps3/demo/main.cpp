@@ -131,7 +131,9 @@ constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTyp
  * keeps the coverage and (if fill is the cost) doubles the frame rate; the wrong
  * one collapses the coverage to nothing. The screenshot is then a confirmation,
  * not the measurement. */
-constexpr u32 kCullProbeStart = 30;
+/* Off: the merge is what this build is for, and the fps line reports it. Set to a
+ * frame number to run the three-phase probe again (draw stride 1 / 2 / 10). */
+constexpr u32 kCullProbeStart = 0;
 constexpr u32 kCullProbePhaseFrames = 100;
 
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 7. The marker gets its own
@@ -658,6 +660,35 @@ void* gpu_alloc(std::size_t size, const char* what)
         g_rsx_high = address + size;
     return memory;
 }
+
+/* PS3-DEMO: 4 - one merged draw per (vertex buffer, material). The GPU costs ~6 us
+ * per draw call (docs/ps3/STATUS.md, the draw-call budget), so 3,272 per-visual
+ * draws cost ~20 ms of a 16.7 ms frame. Grouping the visuals that share a vertex
+ * buffer and a shader and concatenating their indices into one buffer gives 370
+ * draws for all of l01_escape.
+ *
+ * The concatenation rebases each visual's indices by its own v_base, so the whole
+ * group can be drawn against the vertex buffer's base. u16 is still enough: a
+ * vertex buffer holds at most 65,532 vertices. */
+struct MergeRange
+{
+    std::uint32_t ib_index;
+    std::uint32_t i_base;
+    std::uint32_t i_count;
+    std::uint32_t v_base;
+    std::uint32_t dst_index; // first index in the merged buffer
+};
+
+struct MergedDraw
+{
+    std::uint8_t type = 0;
+    std::uint32_t vb_index = 0;
+    std::uint32_t shader_id = 0;
+    std::uint32_t index_count = 0;
+    std::uint32_t rsx_offset = 0;
+    std::uint32_t cpu_offset = 0; // byte offset in the merged staging buffer
+    std::vector<MergeRange> ranges;
+};
 
 /* One draw: the container ranges of one visual. */
 struct Draw
@@ -1470,6 +1501,90 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
     /* --- upload to RSX -------------------------------------------------- */
 
+    /* PS3-DEMO: 4 - plan the merged draws before the uploads, because the merged
+     * index buffers are filled while each source index buffer is still in the
+     * staging buffer. Key: (visual type, vertex buffer, shader). */
+    std::vector<MergedDraw> merged;
+    {
+        std::map<std::uint64_t, std::size_t> by_key;
+        for (const ps3geom::Visual& visual : level.visuals)
+        {
+            if (!visual.has_container || visual.i_count == 0)
+                continue;
+            bool drawable = false;
+            for (std::uint8_t type : kDrawableTypes)
+                drawable = drawable || visual.type == type;
+            if (!drawable)
+                continue;
+            if (visual.vb_index >= geometry.vertex_buffers.size() || visual.ib_index >= geometry.index_buffers.size())
+                continue;
+            /* The merge copies these ranges verbatim, so they have to fit - and the
+             * rebased index has to fit in u16. */
+            const ps3geom::VertexBuffer& source_vb = geometry.vertex_buffers[visual.vb_index];
+            const ps3geom::IndexBuffer& source_ib = geometry.index_buffers[visual.ib_index];
+            if (std::uint64_t(visual.v_base) + visual.v_count > source_vb.vertex_count ||
+                std::uint64_t(visual.i_base) + visual.i_count > source_ib.index_count ||
+                std::uint64_t(visual.v_base) + visual.v_count > 65535)
+            {
+                emit("[ps3] merge: visual out of range, skipped (VB %u %u+%u of %u, IB %u %u+%u of %u)\n",
+                    visual.vb_index, visual.v_base, visual.v_count, source_vb.vertex_count, visual.ib_index,
+                    visual.i_base, visual.i_count, source_ib.index_count);
+                continue;
+            }
+
+            const std::uint64_t key = (std::uint64_t(visual.type) << 48) | (std::uint64_t(visual.vb_index) << 24) |
+                                      std::uint64_t(visual.shader_id);
+            std::size_t index;
+            const auto known = by_key.find(key);
+            if (known == by_key.end())
+            {
+                index = merged.size();
+                by_key[key] = index;
+                MergedDraw fresh;
+                fresh.type = visual.type;
+                fresh.vb_index = visual.vb_index;
+                fresh.shader_id = visual.shader_id;
+                merged.push_back(fresh);
+            }
+            else
+            {
+                index = known->second;
+            }
+
+            MergeRange range;
+            range.ib_index = visual.ib_index;
+            range.i_base = visual.i_base;
+            range.i_count = visual.i_count;
+            range.v_base = visual.v_base;
+            range.dst_index = merged[index].index_count;
+            merged[index].ranges.push_back(range);
+            merged[index].index_count += visual.i_count;
+        }
+    }
+
+    std::size_t merged_indices = 0;
+    for (MergedDraw& draw : merged)
+    {
+        draw.cpu_offset = (std::uint32_t)(merged_indices * 2);
+        merged_indices += draw.index_count;
+    }
+    std::uint8_t* merged_cpu = static_cast<std::uint8_t*>(memalign(128, merged_indices * 2));
+    if (merged_cpu == nullptr)
+    {
+        emit("[ps3] out of memory for the %lu KiB merged index buffer\n",
+            (unsigned long)(merged_indices * 2 / 1024));
+        return false;
+    }
+    struct MergedGuard
+    {
+        void* pointer = nullptr;
+        ~MergedGuard() { free(pointer); }
+    } merged_guard{merged_cpu};
+
+    emit("[ps3] merge: %lu draws for %lu visuals, %lu indices, %lu KiB\n", (unsigned long)merged.size(),
+        (unsigned long)level.visuals.size(), (unsigned long)merged_indices,
+        (unsigned long)(merged_indices * 2 / 1024));
+
     /* The RSX fetches vertex and index data big-endian (PSL1GHT's own samples
      * reorder bytes for it), and level.geom stores its payloads little-endian
      * like every other engine file, so nothing can be copied to RSX memory as
@@ -1586,27 +1701,50 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         GpuBuffer& target = index_buffers[i];
 
         target.size = source.data_size;
-        emit("[ps3] >> index buffer %lu/%lu: %lu bytes\n", (unsigned long)(i + 1),
+        emit("[ps3] >> index buffer %lu/%lu: %lu bytes (merged, not uploaded)\n", (unsigned long)(i + 1),
             (unsigned long)geometry.index_buffers.size(), (unsigned long)source.data_size);
-        target.memory = gpu_alloc(source.data_size, "index buffer");
-        if (target.memory == nullptr)
-            return false;
         if (!geom_source.read(source.data_offset, staging, source.data_size))
         {
             emit("[ps3] reading index buffer %lu failed\n", (unsigned long)i);
             return false;
         }
         ps3geom::swap_index_payload(staging, source.index_count);
-        std::memcpy(target.memory, staging, source.data_size);
-        if (rsxAddressToOffset(target.memory, &target.offset) != 0)
+
+        /* PS3-DEMO: 4 - append this buffer's ranges to their merged buffers,
+         * rebasing every index by its visual's v_base. The staging buffer is in
+         * the PPU's byte order, so the u16 reads and writes are direct. */
+        const std::uint16_t* const source_indices = static_cast<const std::uint16_t*>(staging);
+        for (const MergedDraw& draw : merged)
         {
-            emit("[ps3] rsxAddressToOffset failed for index buffer %lu\n", (unsigned long)i);
-            return false;
+            for (const MergeRange& range : draw.ranges)
+            {
+                if (range.ib_index != i)
+                    continue;
+                std::uint16_t* const destination =
+                    reinterpret_cast<std::uint16_t*>(merged_cpu + draw.cpu_offset + range.dst_index * 2);
+                for (std::uint32_t index = 0; index < range.i_count; ++index)
+                    destination[index] = (std::uint16_t)(source_indices[range.i_base + index] + range.v_base);
+            }
         }
-        total_uploaded += source.data_size;
+
     }
 
     FS.r_close(geom_stream);
+
+    for (MergedDraw& draw : merged)
+    {
+        const std::size_t bytes = std::size_t(draw.index_count) * 2;
+        void* memory = gpu_alloc(bytes, "merged index buffer");
+        if (memory == nullptr)
+            return false;
+        std::memcpy(memory, merged_cpu + draw.cpu_offset, bytes);
+        if (rsxAddressToOffset(memory, &draw.rsx_offset) != 0)
+        {
+            emit("[ps3] rsxAddressToOffset failed for a merged index buffer\n");
+            return false;
+        }
+        total_uploaded += bytes;
+    }
 
     emit("[ps3] uploaded %lu KiB to RSX in %lu ms (payload converted to the RSX byte order)\n",
         (unsigned long)(total_uploaded / 1024), (unsigned long)(SDL_GetTicks() - upload_start));
@@ -1641,62 +1779,59 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         groups[group].type = kDrawableTypes[group];
         const std::uint8_t type = kDrawableTypes[group];
 
-        for (const ps3geom::Visual& visual : level.visuals)
+        for (const MergedDraw& source : merged)
         {
-            if (visual.type != type || !visual.has_container)
-                continue;
-            if (visual.vb_index >= vertex_buffers.size() || visual.ib_index >= index_buffers.size())
-                continue;
-            if (visual.i_count == 0)
+            if (source.type != type || source.index_count == 0)
                 continue;
 
-            /* Bounds were proved by tools/level-verify.cpp; re-check anyway so a
-             * different level cannot make the GPU read out of a buffer. */
-            const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[visual.vb_index];
-            const ps3geom::IndexBuffer& ib = geometry.index_buffers[visual.ib_index];
-            if (std::uint64_t(visual.v_base) + visual.v_count > vb.vertex_count
-                || std::uint64_t(visual.i_base) + visual.i_count > ib.index_count)
-            {
-                emit("[ps3] visual out of range, skipped (VB %u %u+%u of %u, IB %u %u+%u of %u)\n",
-                    visual.vb_index, visual.v_base, visual.v_count, vb.vertex_count, visual.ib_index,
-                    visual.i_base, visual.i_count, ib.index_count);
+            /* The merge already proved the ranges fit (it built them from the same
+             * visuals), so the only thing to re-check is the vertex range. */
+            const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[source.vb_index];
+            if (vb.vertex_count == 0)
                 continue;
-            }
 
             Draw draw;
-            draw.vertex_offset = vertex_buffers[visual.vb_index].offset + visual.v_base * kVertexStride;
-            draw.index_offset = index_buffers[visual.ib_index].offset + visual.i_base * 2;
-            draw.index_count = visual.i_count;
-            draw.texture_index = visual.shader_id < shader_texture.size() ? shader_texture[visual.shader_id]
-                                                                         : kNoTexture;
-            const u32 sun = visual.shader_id < shader_sun.size() ? shader_sun[visual.shader_id] : kNoTexture;
-            const u32 hemi = visual.shader_id < shader_hemi.size() ? shader_hemi[visual.shader_id] : kNoTexture;
+            draw.vertex_offset = vertex_buffers[source.vb_index].offset;
+            draw.index_offset = source.rsx_offset;
+            draw.index_count = source.index_count;
+            draw.texture_index =
+                source.shader_id < shader_texture.size() ? shader_texture[source.shader_id] : kNoTexture;
+            const u32 sun = source.shader_id < shader_sun.size() ? shader_sun[source.shader_id] : kNoTexture;
+            const u32 hemi = source.shader_id < shader_hemi.size() ? shader_hemi[source.shader_id] : kNoTexture;
             draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
             draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
             groups[group].draws.push_back(draw);
-            groups[group].triangle_count += visual.i_count / 3;
+            groups[group].triangle_count += source.index_count / 3;
+        }
+    }
 
-            if (!visual.has_header)
-                continue;
-
-            if (!has_bbox)
+    /* The drawable bbox comes from the visuals, not the merged draws. */
+    for (const ps3geom::Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || !visual.has_header)
+            continue;
+        bool drawable = false;
+        for (std::uint8_t type : kDrawableTypes)
+            drawable = drawable || visual.type == type;
+        if (!drawable)
+            continue;
+        if (!has_bbox)
+        {
+            for (int axis = 0; axis < 3; ++axis)
             {
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    bbox_min[axis] = visual.bb_min[axis];
-                    bbox_max[axis] = visual.bb_max[axis];
-                }
-                has_bbox = true;
+                bbox_min[axis] = visual.bb_min[axis];
+                bbox_max[axis] = visual.bb_max[axis];
             }
-            else
+            has_bbox = true;
+        }
+        else
+        {
+            for (int axis = 0; axis < 3; ++axis)
             {
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    if (visual.bb_min[axis] < bbox_min[axis])
-                        bbox_min[axis] = visual.bb_min[axis];
-                    if (visual.bb_max[axis] > bbox_max[axis])
-                        bbox_max[axis] = visual.bb_max[axis];
-                }
+                if (visual.bb_min[axis] < bbox_min[axis])
+                    bbox_min[axis] = visual.bb_min[axis];
+                if (visual.bb_max[axis] > bbox_max[axis])
+                    bbox_max[axis] = visual.bb_max[axis];
             }
         }
     }
