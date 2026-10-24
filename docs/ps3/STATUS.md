@@ -2866,3 +2866,53 @@ Two things to check in the log, both visible without a screenshot:
 
 For the port proper this is the pattern to keep: batch by material and vertex buffer,
 then draw. 370 draws for a whole level is 14 % of the measured ceiling.
+
+## 2026-10-25 - Milestone 6, step 22: the merge worked; the cost is triangles, not draws (correction to step 20)
+
+Step 21's run:
+
+    merge: 407 draws for 11538 visuals, 4020045 indices, 7851 KiB
+    MT0: 340 draws, 587021 triangles      MT2: 67 draws, 752994 triangles
+    uploaded 39719 KiB to RSX in 2318 ms
+    frame 136: 27.2 fps, 395 texture binds, draw loop 0.40 ms of 36.8 ms
+    frame 150: 30.0 fps, ... draw loop 0.41 ms of 33.4 ms
+
+The merge did what it was built to do - 3,272 draws became **407**, the geometry
+upload fell to 39,719 KiB and 18.4 MiB of per-visual index buffers are gone from RSX
+memory - and the frame rate did **not** move: 33.4 ms against 36.2 ms before.
+
+**Step 20's conclusion was wrong, and this corrects it.** The draw-count probe cut
+the draw count *and* the geometry by 10x, so it could not tell the two apart. Putting
+all four measurements side by side separates them:
+
+    before merge:  3,272 draws, 1.34 M triangles, 36.2 ms
+    after merge:     407 draws, 1.34 M triangles, 33.4 ms
+    probe, 1/10:     327 draws, ~0.13 M triangles, 16.7 ms
+    culling probe: 3,272 draws, ~0.09 M triangles, 23 ms
+
+- **per draw ≈ 1 us**, not 6: removing 2,865 draws bought 2.8 ms.
+- **geometry ≈ 16 ms for 1.34 M triangles**, i.e. ~12 ns per triangle or ~84 M
+  triangles/s at 720p with three texture samples per fragment. That is the cost.
+- the floor is one vsync (16.7 ms), which the 1/10 probe sat exactly on.
+
+So the demo's remaining problem is **triangle count**, and reaching 60 fps needs the
+frame under ~700 k triangles (half of what it draws now). The levers, in the order
+they are worth trying:
+
+1. **Frustum culling per visual.** The camera orbits outside the level and the picture
+   covers 6.6 % of the screen, so most of the 1.34 M triangles are off screen and
+   still submitted. Every visual has a bbox (`has_header`, `bb_min`/`bb_max`), so this
+   is a CPU-side test per visual against the six clip planes. The merged index buffers
+   stay useful: each visual's indices are one contiguous range inside its group's
+   buffer, so the visible ranges can be drawn - coalescing consecutive ranges of the
+   same group into one draw.
+2. **MT2 LOD.** MT2 is the "progressive" type and contributes 752,994 of the 1.34 M
+   triangles. The engine draws it through a progressive mesh; drawing its full
+   triangle set is the single biggest over-draw in the demo.
+3. **Culling** (2x) once the winding question is settled - still blocked on why both
+   cull modes remove the level.
+
+The draw-call budget recorded earlier stands as a port constraint (~2,700 draws per
+frame), but it is not what limits this demo: 407 draws is 15 % of it, and the geometry
+is what fills the frame. Batching remains right for the port; geometry reduction is
+right for the demo.
