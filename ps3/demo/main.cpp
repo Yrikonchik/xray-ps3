@@ -993,8 +993,29 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         const ps3tex::RsxFormat format = ps3tex::rsx_format(header.format);
         const u8 gcm_format = gcm_texture_format(format);
         /* The whole chain, not just level 0: DDS stores the levels back to back in
-         * the order the hardware expects, so this is one read and one copy. */
-        const std::size_t size = static_cast<std::size_t>(ps3tex::mip_chain_bytes(header));
+         * the order the hardware expects, so this is one read and one copy. A file
+         * that claims more levels than it holds falls back to level 0 rather than
+         * being dropped - it still draws, just without mips. */
+        std::size_t size = static_cast<std::size_t>(ps3tex::mip_chain_bytes(header));
+        u16 mip_count = (u16)(header.mip_count != 0 ? header.mip_count : 1);
+        if (std::uint64_t(header.data_offset) + size > stream->length())
+        {
+            const std::size_t level0 = static_cast<std::size_t>(ps3tex::level0_bytes(header));
+            if (std::uint64_t(header.data_offset) + level0 > stream->length())
+            {
+                ++unreadable;
+                emit("[ps3] texture shorter than its level 0 (%lu + %lu > %lu): %s\n",
+                    (unsigned long)header.data_offset, (unsigned long)level0, (unsigned long)stream->length(),
+                    path.c_str());
+                FS.r_close(stream);
+                continue;
+            }
+            emit("[ps3] texture holds %lu bytes but %u levels need %lu: uploading level 0 only: %s\n",
+                (unsigned long)(stream->length() - header.data_offset), (unsigned)header.mip_count,
+                (unsigned long)size, path.c_str());
+            size = level0;
+            mip_count = 1;
+        }
         const u32 pitch = texture_pitch(header);
         if (gcm_format == 0 || pitch == 0)
         {
@@ -1011,19 +1032,6 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             FS.r_close(stream);
             continue;
         }
-        /* CStreamReader::r() has no end-of-entry guard and the VERIFY in map()
-         * is compiled out in release, so a header that overstates its size would
-         * read neighbouring archive bytes into the upload. */
-        if (std::uint64_t(header.data_offset) + size > stream->length())
-        {
-            ++unreadable;
-            emit("[ps3] texture header overstates its size (%lu + %lu > %lu): %s\n",
-                (unsigned long)header.data_offset, (unsigned long)size, (unsigned long)stream->length(),
-                path.c_str());
-            FS.r_close(stream);
-            continue;
-        }
-
         stream->seek(static_cast<int>(header.data_offset));
         stream->r(staging, size);
         /* DXT payloads have no swap unit (their bytes are the RSX bytes); the
@@ -1057,7 +1065,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         texture.format = gcm_format;
         texture.width = (u16)header.width;
         texture.height = (u16)header.height;
-        texture.mip_count = (u16)(header.mip_count != 0 ? header.mip_count : 1);
+        texture.mip_count = mip_count;
         texture.alias = alias;
         texture.path = path;
 
