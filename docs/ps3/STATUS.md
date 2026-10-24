@@ -2707,3 +2707,50 @@ Expected next run:
 - All three at ~23 ms means the wait is inherent to `gcmSetWaitFlip` at this refresh,
   and the next step is to measure the GPU's own completion time (a `rsxFinish`
   label read) to see whether the RSX is still busy when we wait.
+
+## 2026-10-24 - Milestone 6, step 19: the flip was never the cost - the GPU is (built, not yet run)
+
+Step 18's run, three flip strategies over 100-frame phases:
+
+    cull phase 1 (flip: sample order):  draw  1.35 ms/frame
+    frame 135: 27.0 fps, draw loop 2.07 ms of 37.0 ms
+    timing: draw 2.07 ms, flip 30.97 ms per frame
+    cull phase 2 (flip: no pre-wait):   draw 32.68 ms/frame (30.6 fps)
+    frame 150: 30.0 fps, draw loop 18.51 ms of 33.4 ms
+    timing: draw 18.51 ms, flip 14.68 ms per frame
+    cull phase 3 (flip: tight poll):    draw 33.31 ms/frame (30.0 fps)
+    timing: draw 23.62..26.10 ms, flip 9.62..7.16 ms per frame
+
+Read together, those numbers say one thing: **the flip was waiting for the GPU, and
+the GPU is the limit.** Removing the pre-flip wait did not make the frame faster - it
+moved exactly the same wait into the draw loop (2 ms -> 33 ms of "draw"), because the
+CPU then runs ahead of the RSX and blocks on FIFO space. The frame rate stayed at
+**30.0 fps = exactly two vsyncs at 59.94 Hz**: the frame's work is a little over one
+vsync (16.7 ms), so it quantises to two. That also explains the earlier "locked 30"
+runs without the capture card, and why culling appeared to give 43 fps - a frame just
+under a vsync boundary lands differently.
+
+Consequences:
+- The flip keeps the PSL1GHT sample's order; the other two variants are strictly
+  worse (they only move the wait). No pre-flip wait is *not* a speedup.
+- **The remaining work is to get the GPU frame under 16.7 ms.** What is known: with
+  the level culled to 0.4 % coverage the frame was still 23 ms, so a nearly empty
+  frame is already over one vsync - fill of the level accounts for ~10 ms of the
+  ~33, and something else accounts for the rest.
+- The probe now submits all / every 2nd / every 10th draw, which separates a
+  **per-draw** cost from a **fill** cost. 3,272 draws in a 23 ms empty-ish frame
+  would be ~7 us per draw, which is plausible for the RSX and would mean the fix is
+  fewer, bigger draws (the merged-buffer option already listed in DEMO.md 4) rather
+  than anything about pixels.
+
+Package: `ps3_demo.gnpdrm.pkg` 706,928 B, `USRDIR/EBOOT.BIN` 691,568 B.
+
+Expected next run:
+    cull phase 1: 100 frames ... (2x.x fps)   all draws
+    cull phase 2: 100 frames ... (?? fps)     every 2nd draw
+    cull phase 3: 100 frames ... (?? fps)     every 10th draw
+- If every 10th draw reaches ~60 fps, the cost is per draw and the answer is merging
+  (fewer draws, bigger index ranges), not culling.
+- If every 10th draw is still ~30 fps, the cost is per frame and independent of both
+  draws and pixels: the next suspect is the clear/surface setup or the RSX's own
+  frame overhead, and the next measurement is a frame that draws nothing at all.
