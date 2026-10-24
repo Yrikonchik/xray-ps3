@@ -2108,3 +2108,59 @@ compared against a pattern computed on the PPU, printing all 16 pixels read per
 quad. Expected: quads 0 and 2 at 16 of 16, quads 1 and 3 not, and a textured
 Cordon. If quad 2 fails while quad 0 passes, the sampler/pitch setup is at fault
 and the log says so without another experiment.
+
+## 2026-10-24 - Milestone 6, step 7: **texture formats measured on hardware**
+
+Ran the step-6 package (`ps3_demo.log`, `xrdemo_playstation 3 user.log`). The
+four synthetic 1:1 quads answered the question completely, with no derivation
+left in the texture path:
+
+    check 0 (DXT1 unchanged):             16 of 16 texels match, worst channel error 0
+    check 1 (DXT1 32-bit words reversed):  0 of 16 texels match, worst channel error 231
+    check 2 (A8R8G8B8 4-byte swap):       16 of 16 texels match, worst channel error 0
+    check 3 (A8R8G8B8 unchanged):          8 of 16 texels match, worst channel error 255
+
+- **DXT1/DXT3/DXT5: the .dds bytes are the RSX bytes.** A block decoded by the
+  hardware equals a PC decode exactly (error 0 on all 16 texels), and reversing
+  the 32-bit words produces `18e300 001cc6 10a142 085e84` - the green/cyan
+  scramble that was the "coloured static" of step 6. That is the number behind
+  the old bug.
+- **A8R8G8B8/X8R8G8B8: the 4 bytes are reversed** (error 0). Uploaded unchanged,
+  8 of 16 texels still "match" because the pattern is symmetric under R/B swap
+  (`00ffff` where `ff0000` was due) - which is why the check compares all 16
+  against distinct colours instead of just looking at one.
+- So `ps3/tex/rsx_texture.h`'s rule is now a measurement: unit 0 for DXT, 4 for
+  32-bit colour, 2 for 16-bit colour. The RPCS3 reference that predicted it
+  (`swap_bytes = false` for s3tc, `true` for rgba8/bgra8) is recorded in the
+  header as the *reason*, not as the proof.
+- The Cordon renders textured. Nothing else in the log moved: 254 textures in
+  5.7 s, `uploaded 41640 KiB to RSX in 2152 ms`, 3,272 draws at a locked
+  59.9 fps with 643 texture binds per frame.
+
+Corrected number: the base texture set is **35,081 KiB for 254 textures**, not
+the ~18 MiB estimated in step 5. The estimate subtracted the level-local files
+as if they were all lightmaps; some are base textures (the terrain ones), and
+the drawable shader entries also reference textures outside the level folder.
+RSX total is therefore ~86 MiB of 256: 23.3 (vertices) + 18.4 (indices) + 34.3
+(textures) + 10.5 (display).
+
+Cleanup in the same step: the check quads are deleted (DEMO.md entry 9 closed -
+their result is the table above and their code is in the branch history), along
+with their fragment-constant buffer and draw. The magenta marker stays for now,
+deliberately: it is one draw call and it answers "is the draw path alive" while
+the pipeline still changes every step; it goes when the demo stops being the
+bring-up vehicle.
+
+Open items this step did not touch, in the order they are worth doing:
+- **Mip chains** (DEMO.md 2b): 11 MiB more, removes the shimmer on distant
+  surfaces. Needs `mipmap` = the level count and a `..._MIPMAP_LINEAR` min
+  filter; the layout of a DDS chain is already contiguous.
+- **Lightmaps** (26 MiB): a second sampler and a second UV (`tc1 / 32768`,
+  which `vertex_repack` currently drops), which is what makes the level look
+  lit rather than evenly bright.
+- **Trees** (MT7/MT11, DEMO.md 3): per-instance transforms from `OGF_TREEDEF2`;
+  the containers are already proven shared (`level-verify` counts 79 and 97
+  distinct tuples for 4,510 visuals).
+- **Culling** (DEMO.md 1 and 4): winding is now visible on screen, so
+  `GCM_FRONTFACE_CCW/CW` can be settled from one screenshot; sector/portal
+  traversal replaces the flat 3,272-draw list.
