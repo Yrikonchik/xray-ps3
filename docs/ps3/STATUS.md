@@ -2984,3 +2984,46 @@ trees next - they are the last big visual gap. Trees add ~4,510 visuals and thei
 triangles, so the frame will get slower unless LOD or culling lands first; the tree
 step should therefore start with a triangle budget measurement of MT7/MT11 rather than
 with drawing them.
+
+## 2026-10-25 - Next step: MT2 LOD (handoff notes, nothing built yet)
+
+The frame is triangle-bound (~16 ms for 1.34 M triangles) and 752,994 of those are
+MT2, the "progressive" type. The data for LOD is **already parsed and unused**:
+`level.geom`'s `fsL_SWIS` chunk, which `ps3geom` keeps as `Geometry::swis` (97 items,
+45,910 windows on l01_escape) plus `Geometry::swi_windows`:
+
+    struct SwiWindow { u32 offset; u16 num_tris; u16 num_verts; };  // FSlideWindow
+    struct SwiItem   { u32 reserved[4]; u32 first_window; u32 window_count; };
+
+`SwiWindow` is a progressive-mesh step: `offset` is the first vertex of that step and
+`num_tris`/`num_verts` the count, so drawing window *k* instead of the whole range is
+the LOD. The demo already logs the item and window counts (`97 SWI items`, `45910
+windows`) but draws every triangle.
+
+**The missing piece is the visual -> SWI item mapping.** `ps3geom::Visual` has no SWI
+field yet; the engine's `FVisual` gets it from the OGF, so the next session starts by
+finding which OGF chunk carries it (`fsL_VISUALS` is walked in
+`ps3/geom/level_format.cpp::parse_visuals`, which currently stops after
+`OGF_GCONTAINER`; look for `OGF_SWIDATA` / a `swi` id next to the container, and check
+`openxray/src/Layers/xrRender/FVisual.cpp` for how the engine reads it).
+
+First measurement, host only, no console run: extend `tools/level-verify.cpp` to report,
+for the MT2 visuals, how many triangles each SWI window index costs and what the total
+frame would be at a few fixed LOD choices (e.g. always window 0, always the last
+window, and a distance-based pick). That answers "what does LOD buy" the same way step
+23 answered the frustum question - before any rendering change.
+
+Expected shape of the change once measured:
+- `ps3geom`: keep the per-visual SWI index (validated against `swis.size()`), and
+  expose the window range so the demo can pick one.
+- demo: per frame, per MT2 merged group, choose a window index from the visual's
+  distance to the camera and draw only that window's triangle range. The merged index
+  buffers already hold each visual's indices contiguously, so a window is a sub-range of
+  an existing range - no new buffers, and the draw count only grows by the number of
+  distinct windows drawn per group.
+- measure: `frame: N draws, M triangles` and the fps line say what it bought.
+
+Also still open from step 24, in case LOD is not enough: backface culling (2x, blocked
+on the winding question - both cull modes remove the level), and the tree step, which
+should begin with the same kind of triangle measurement for MT7/MT11 before drawing
+4,510 more visuals.
