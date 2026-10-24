@@ -113,7 +113,7 @@ constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTyp
  * may still be reading a buffer that was written for an earlier draw in the same
  * frame, so no two draws that set different constants share one. */
 constexpr u32 kMarkerConstant = kDrawableGroupCount;
-constexpr u32 kDxtConstant = kDrawableGroupCount + 1;
+constexpr u32 kCheckConstant = kDrawableGroupCount + 1;
 constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 2;
 constexpr u32 kMarkerIndexCount = 3;
 constexpr u32 kMarkerVertexCount = 3;
@@ -811,7 +811,7 @@ bool init_shaders()
         }
     }
     emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u %u)\n", (unsigned)g_fp_offset[0],
-        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant], (unsigned)g_fp_offset[kDxtConstant]);
+        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant], (unsigned)g_fp_offset[kCheckConstant]);
     return true;
 }
 
@@ -822,6 +822,8 @@ bool init_shaders()
  * already clip coordinates. */
 constexpr u32 kMarkerBlockBytes = 4096;
 constexpr u32 kMarkerIndexOffset = 128; /* 64-byte aligned, after 3 vertices */
+static_assert(kMarkerVertexCount * kVertexStride <= kMarkerIndexOffset,
+    "the marker's index area must start after its vertices");
 
 bool init_marker()
 {
@@ -1021,13 +1023,14 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
 
         stream->seek(static_cast<int>(header.data_offset));
         stream->r(staging, size);
-        const std::size_t converted =
-            ps3tex::swap_payload(staging, size, ps3tex::rsx_swap_unit(header.format));
-        if (converted != size)
+        /* DXT payloads have no swap unit (their bytes are the RSX bytes); the
+         * colour formats are reversed in 4- or 2-byte units. */
+        const u32 swap_unit = ps3tex::rsx_swap_unit(header.format);
+        if (swap_unit != 0 && ps3tex::swap_payload(staging, size, swap_unit) != size)
         {
             ++unreadable;
-            emit("[ps3] texture payload is not a whole number of %u-byte units: %s\n",
-                (unsigned)ps3tex::rsx_swap_unit(header.format), path.c_str());
+            emit("[ps3] texture payload is not a whole number of %u-byte units: %s\n", (unsigned)swap_unit,
+                path.c_str());
             FS.r_close(stream);
             continue;
         }
@@ -1123,31 +1126,54 @@ void bind_texture(u32 index)
         GCM_TEXTURE_ZFUNC_LESS, 0);
 }
 
-/* --- PS3-DEMO: the DXT payload byte order (docs/ps3/DEMO.md, entry 9) -----
+/* --- PS3-DEMO: the texture layout check (docs/ps3/DEMO.md, entry 9) ------
  *
- * ps3/tex/rsx_texture.h derives the byte order from the RSX reading texel words
- * big-endian: reverse each 32-bit word of a block. The alternative model is
- * that the 16-bit fields are big-endian too, which differs only in the endpoint
- * word of each block. Rather than spend two console runs, both variants are
- * uploaded and drawn side by side at 1:1 with point sampling, and each is
- * compared against a CPU decode of the same bytes. The winner is the model the
- * rest of the port uses. */
+ * The first textured run (STATUS milestone 6 step 6) rendered the level as
+ * coloured static, so "what exactly does the RSX expect in texture memory" is
+ * answered with data this program builds itself: archive bytes cannot help when
+ * the correct interpretation of those bytes is the thing in doubt.
+ *
+ * Four 64x64 textures, each drawn as a 16x16 pixel quad showing 4x4 texels at
+ * 1:1 with point sampling:
+ *
+ *   0: DXT1, every block the same known pattern, uploaded unchanged
+ *   1: the same block with every 32-bit word reversed (what step 6 uploaded)
+ *   2: A8R8G8B8, four colours in a diagonal pattern, 4-byte swap
+ *   3: the same pixels, uploaded unchanged
+ *
+ * Quads 2 and 3 isolate the sampler/format/pitch setup from the DXT question: if
+ * they match and the DXT ones do not, the block layout is the only problem. The
+ * frame-30 readback compares all 16 pixels of each quad against the pattern
+ * computed on the PPU and prints every pixel read, so one run identifies the
+ * layout even if none of the four is right. */
 
-constexpr u32 kDxtQuadPixels = 16; /* 16x16 pixels over 4x4 texels: 4 px per texel */
-constexpr u32 kDxtQuadTexels = 4;
-constexpr u32 kDxtQuadAX = 0;
-constexpr u32 kDxtQuadBX = 16;
-constexpr u32 kDxtQuadY = 0;
-constexpr u32 kDxtVertexCount = 8;
-constexpr u32 kDxtIndexCount = 12;
-constexpr u32 kDxtBlockBytes = 4096;
-constexpr u32 kDxtIndexOffset = 128;
+constexpr u32 kCheckQuads = 4;
+constexpr u32 kCheckQuadPixels = 16; /* 4x4 texels, 4 pixels per texel */
+constexpr u32 kCheckQuadTexels = 4;
+constexpr u32 kCheckTextureSize = 64; /* 16x16 blocks, pitch a multiple of 64 */
+constexpr u32 kCheckVertexCount = kCheckQuads * 4;
+constexpr u32 kCheckIndexCount = kCheckQuads * 6;
+constexpr u32 kCheckBlockBytes = 4096;
+/* The vertices are 16 * 20 = 320 bytes, so the index area starts at 384 (and
+ * the marker's 3 * 20 = 60 bytes are why its own area starts at 128). The first
+ * textured run drew a streak across the screen because this offset was smaller
+ * than the vertex block and the indices overwrote the last vertices. */
+constexpr u32 kCheckIndexOffset = 384;
+static_assert(kCheckVertexCount * kVertexStride <= kCheckIndexOffset,
+    "the check quads' index area must start after their vertices");
+static_assert(kCheckIndexOffset + kCheckIndexCount * 2 <= kCheckBlockBytes,
+    "the check quads must fit in their block");
 
-u32 g_dxt_vertex_offset = 0;
-u32 g_dxt_index_offset = 0;
-u32 g_dxt_texture[2] = {kNoTexture, kNoTexture}; /* A = 32-bit-word model, B = 16-bit-field model */
-u32 g_dxt_expected[16] = {};                     /* 0x00RRGGBB, decoded on the PPU from the file */
-bool g_dxt_ready = false;
+/* The DXT1 pattern block, in DDS order: color0 = 0xF800 (red), color1 = 0x001F
+ * (blue), indices 0,1,2,3 repeating. c0 > c1, so 4-colour mode and the palette
+ * is red, blue, (2*red+blue)/3, (red+2*blue)/3. */
+const std::uint8_t kCheckDxtBlock[8] = {0x00, 0xF8, 0x1F, 0x00, 0xE4, 0xE4, 0xE4, 0xE4};
+
+u32 g_check_vertex_offset = 0;
+u32 g_check_index_offset = 0;
+u32 g_check_texture[kCheckQuads] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture};
+u32 g_check_expected[kCheckQuads][16] = {};
+bool g_check_ready = false;
 
 /* DXT1 block -> 16 pixels, read little-endian exactly as the .dds file stores
  * them (independent of what the upload does to the bytes). */
@@ -1191,130 +1217,131 @@ void dxt1_decode_block(const std::uint8_t* block, u32 out[16])
         out[pixel] = palette[(indices >> (2 * pixel)) & 3];
 }
 
-/* Uploads a second copy of one texture with the alternative byte order, builds
- * the two 1:1 quads and decodes the reference block. */
-bool init_dxt_check()
+/* Uploads one synthetic texture through the same path the level uses. `unit` is
+ * the byte-reversal unit to apply: 0 leaves the payload as it is. */
+bool upload_check_texture(const void* payload, std::size_t size, u8 gcm_format, u32 width, u32 height, u32 pitch,
+    u32 unit, u32& texture_index)
 {
-    trace("dxt: choosing a DXT1 texture");
-
-    u32 source = kNoTexture;
-    for (u32 i = 0; i < g_textures.size(); ++i)
-    {
-        const Texture& texture = g_textures[i];
-        if (texture.format != GCM_TEXTURE_FORMAT_DXT1)
-            continue;
-        /* At least one 4x4 block, or the quad's UVs exceed 1 and REPEAT wraps
-         * instead of showing the block the CPU decoded. */
-        if (texture.width < 4 || texture.height < 4)
-            continue;
-        if (texture.width > 512 || texture.height > 512)
-            continue;
-        source = i;
-        break;
-    }
-    if (source == kNoTexture)
-    {
-        emit("[ps3] dxt: no DXT1 texture of at most 512x512 to check\n");
-        return false;
-    }
-
-    const Texture& texture = g_textures[source];
-    /* Copied out because g_textures is appended to below, which may move it. */
-    const u16 check_width = texture.width;
-    const u16 check_height = texture.height;
-    const std::size_t size = std::size_t(texture.pitch) * ((texture.height + 3) / 4);
-    emit("[ps3] dxt: checking %s (%ux%u, %lu bytes)\n", texture.path.c_str(), (unsigned)check_width,
-        (unsigned)check_height, (unsigned long)size);
-
     std::uint8_t* staging = static_cast<std::uint8_t*>(memalign(128, size));
     if (staging == nullptr)
     {
-        emit("[ps3] dxt: out of memory for the payload\n");
+        emit("[ps3] check: out of memory for a %lu byte payload\n", (unsigned long)size);
         return false;
     }
-    struct Guard
-    {
-        void* pointer = nullptr;
-        ~Guard() { free(pointer); }
-    } guard{staging};
+    std::memcpy(staging, payload, size);
+    if (unit != 0)
+        ps3tex::swap_payload(staging, size, unit);
 
-    /* Read the payload back out of the archive (file byte order). */
-    CStreamReader* stream = FS.rs_open(texture.alias.c_str(), texture.path.c_str());
-    if (stream == nullptr)
-    {
-        emit("[ps3] dxt: cannot reopen %s\n", texture.path.c_str());
-        return false;
-    }
-    std::uint8_t header_bytes[128];
-    stream->seek(0);
-    stream->r(header_bytes, sizeof(header_bytes));
-    ps3tex::Header header;
-    const char* error = nullptr;
-    if (!ps3tex::parse_header(header_bytes, sizeof(header_bytes), header, &error))
-    {
-        emit("[ps3] dxt: %s\n", error);
-        FS.r_close(stream);
-        return false;
-    }
-    if (std::uint64_t(header.data_offset) + size > stream->length())
-    {
-        emit("[ps3] dxt: the header overstates the payload size\n");
-        FS.r_close(stream);
-        return false;
-    }
-    stream->seek(static_cast<int>(header.data_offset));
-    stream->r(staging, size);
-    FS.r_close(stream);
-
-    /* The reference: the first block, decoded from the file bytes. */
-    dxt1_decode_block(staging, g_dxt_expected);
-
-    /* Variant A is what the level already samples; variant B swaps the two
-     * 16-bit halves of every block's endpoint word. */
-    ps3tex::swap_payload(staging, size, 4);
-    for (std::size_t at = 0; at + 8 <= size; at += 8)
-    {
-        const std::uint8_t low = staging[at + 0];
-        const std::uint8_t high = staging[at + 1];
-        staging[at + 0] = staging[at + 2];
-        staging[at + 1] = staging[at + 3];
-        staging[at + 2] = low;
-        staging[at + 3] = high;
-    }
-
-    void* memory = gpu_alloc(size, "dxt check texture");
+    void* memory = gpu_alloc(size, "check texture");
     if (memory == nullptr)
-        return false;
-    std::memcpy(memory, staging, size);
-
-    Texture variant_b = texture;
-    variant_b.path += " (16-bit-field byte order)";
-    if (rsxAddressToOffset(memory, &variant_b.offset) != 0)
     {
-        emit("[ps3] dxt: rsxAddressToOffset failed\n");
+        free(staging);
         return false;
     }
-    g_dxt_texture[0] = source;
-    g_dxt_texture[1] = (u32)g_textures.size();
-    g_textures.push_back(variant_b);
+    std::memcpy(memory, staging, size);
+    free(staging);
 
-    /* Two quads in the float vertex layout, drawn with an identity mvp. */
-    const float u1 = float(kDxtQuadTexels) / float(check_width);
-    const float v1 = float(kDxtQuadTexels) / float(check_height);
+    Texture texture;
+    if (rsxAddressToOffset(memory, &texture.offset) != 0)
+    {
+        emit("[ps3] check: rsxAddressToOffset failed\n");
+        return false;
+    }
+    texture.pitch = pitch;
+    texture.format = gcm_format;
+    texture.width = (u16)width;
+    texture.height = (u16)height;
+    texture.path = "synthetic";
+
+    texture_index = (u32)g_textures.size();
+    g_textures.push_back(texture);
+    return true;
+}
+
+bool init_texture_check()
+{
+    trace("check: building the synthetic textures");
+
+    const std::size_t dxt_size = std::size_t(kCheckTextureSize / 4) * (kCheckTextureSize / 4) * 8;
+    const std::size_t dxt_pitch = (kCheckTextureSize / 4) * 8;
+    std::uint8_t* dxt = static_cast<std::uint8_t*>(memalign(128, dxt_size));
+    if (dxt == nullptr)
+        return false;
+    for (std::size_t at = 0; at + 8 <= dxt_size; at += 8)
+        std::memcpy(dxt + at, kCheckDxtBlock, 8);
+
+    const std::size_t rgba_size = std::size_t(kCheckTextureSize) * kCheckTextureSize * 4;
+    const std::size_t rgba_pitch = std::size_t(kCheckTextureSize) * 4;
+    std::uint8_t* rgba = static_cast<std::uint8_t*>(memalign(128, rgba_size));
+    if (rgba == nullptr)
+    {
+        free(dxt);
+        return false;
+    }
+    /* Four opaque colours in a diagonal pattern, stored the way a .dds stores
+     * A8R8G8B8: B,G,R,A per pixel. */
+    const std::uint8_t palette[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
+    for (u32 y = 0; y < kCheckTextureSize; ++y)
+    {
+        for (u32 x = 0; x < kCheckTextureSize; ++x)
+        {
+            const std::uint8_t* colour = palette[(x + y) & 3];
+            std::uint8_t* pixel = rgba + (std::size_t(y) * kCheckTextureSize + x) * 4;
+            pixel[0] = colour[2]; /* B */
+            pixel[1] = colour[1]; /* G */
+            pixel[2] = colour[0]; /* R */
+            pixel[3] = 0xff;      /* A */
+        }
+    }
+
+    bool ok = upload_check_texture(dxt, dxt_size, GCM_TEXTURE_FORMAT_DXT1, kCheckTextureSize, kCheckTextureSize,
+                  (u32)dxt_pitch, 0, g_check_texture[0]) &&
+              upload_check_texture(dxt, dxt_size, GCM_TEXTURE_FORMAT_DXT1, kCheckTextureSize, kCheckTextureSize,
+                  (u32)dxt_pitch, 4, g_check_texture[1]) &&
+              upload_check_texture(rgba, rgba_size, GCM_TEXTURE_FORMAT_A8R8G8B8, kCheckTextureSize,
+                  kCheckTextureSize, (u32)rgba_pitch, 4, g_check_texture[2]) &&
+              upload_check_texture(rgba, rgba_size, GCM_TEXTURE_FORMAT_A8R8G8B8, kCheckTextureSize,
+                  kCheckTextureSize, (u32)rgba_pitch, 0, g_check_texture[3]);
+    free(dxt);
+    free(rgba);
+    if (!ok)
+        return false;
+
+    /* What the 4x4 window of each quad should show. */
+    u32 dxt_pixels[16];
+    dxt1_decode_block(kCheckDxtBlock, dxt_pixels);
+    for (u32 texel = 0; texel < 16; ++texel)
+    {
+        g_check_expected[0][texel] = dxt_pixels[texel];
+        g_check_expected[1][texel] = dxt_pixels[texel];
+        const u32 x = texel & 3;
+        const u32 y = texel >> 2;
+        const std::uint8_t* colour = palette[(x + y) & 3];
+        g_check_expected[2][texel] = ((u32)colour[0] << 16) | ((u32)colour[1] << 8) | colour[2];
+        g_check_expected[3][texel] = g_check_expected[2][texel];
+    }
+
+    /* Four quads in a row, top left, drawn with an identity mvp. */
+    ps3geom::FloatVertex vertices[kCheckVertexCount];
+    std::memset(vertices, 0, sizeof(vertices));
+    u16 indices[kCheckIndexCount];
+    const float u1 = float(kCheckQuadTexels) / float(kCheckTextureSize);
     const auto ndc_x = [](float pixels) { return pixels * 2.0f / float(g_display_width) - 1.0f; };
     const auto ndc_y = [](float pixels) { return 1.0f - pixels * 2.0f / float(g_display_height); };
 
-    ps3geom::FloatVertex vertices[kDxtVertexCount];
-    std::memset(vertices, 0, sizeof(vertices));
-    const u32 left[2] = {kDxtQuadAX, kDxtQuadBX};
-    for (u32 quad = 0; quad < 2; ++quad)
+    for (u32 quad = 0; quad < kCheckQuads; ++quad)
     {
-        const float x0 = ndc_x(float(left[quad]));
-        const float x1 = ndc_x(float(left[quad] + kDxtQuadPixels));
-        const float y0 = ndc_y(float(kDxtQuadY));
-        const float y1 = ndc_y(float(kDxtQuadY + kDxtQuadPixels));
-        const float corners[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
-        const float uvs[4][2] = {{0.0f, 0.0f}, {u1, 0.0f}, {u1, v1}, {0.0f, v1}};
+        const float left = float(quad * kCheckQuadPixels);
+        const float right = left + float(kCheckQuadPixels);
+        const float top = 0.0f;
+        const float bottom = float(kCheckQuadPixels);
+        const float corners[4][2] = {
+            {ndc_x(left), ndc_y(top)},
+            {ndc_x(right), ndc_y(top)},
+            {ndc_x(right), ndc_y(bottom)},
+            {ndc_x(left), ndc_y(bottom)},
+        };
+        const float uvs[4][2] = {{0.0f, 0.0f}, {u1, 0.0f}, {u1, u1}, {0.0f, u1}};
         for (u32 corner = 0; corner < 4; ++corner)
         {
             ps3geom::FloatVertex& vertex = vertices[quad * 4 + corner];
@@ -1324,57 +1351,69 @@ bool init_dxt_check()
             vertex.uv[0] = uvs[corner][0];
             vertex.uv[1] = uvs[corner][1];
         }
+        const u32 base = quad * 4;
+        u16* const quad_indices = indices + quad * 6;
+        quad_indices[0] = (u16)(base + 0);
+        quad_indices[1] = (u16)(base + 1);
+        quad_indices[2] = (u16)(base + 2);
+        quad_indices[3] = (u16)(base + 0);
+        quad_indices[4] = (u16)(base + 2);
+        quad_indices[5] = (u16)(base + 3);
     }
-    u16 indices[kDxtIndexCount] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
 
-    std::uint8_t* block = static_cast<std::uint8_t*>(rsxMemalign(64, kDxtBlockBytes));
+    std::uint8_t* block = static_cast<std::uint8_t*>(rsxMemalign(64, kCheckBlockBytes));
     if (block == nullptr)
     {
-        emit("[ps3] dxt: out of RSX memory\n");
+        emit("[ps3] check: out of RSX memory\n");
         return false;
     }
     std::memcpy(block, vertices, sizeof(vertices));
-    std::memcpy(block + kDxtIndexOffset, indices, sizeof(indices));
+    std::memcpy(block + kCheckIndexOffset, indices, sizeof(indices));
 
     u32 block_offset = 0;
     if (rsxAddressToOffset(block, &block_offset) != 0)
     {
-        emit("[ps3] dxt: rsxAddressToOffset failed for the quads\n");
+        emit("[ps3] check: rsxAddressToOffset failed for the quads\n");
         return false;
     }
-    g_dxt_vertex_offset = block_offset;
-    g_dxt_index_offset = block_offset + kDxtIndexOffset;
-    g_dxt_ready = true;
+    g_check_vertex_offset = block_offset;
+    g_check_index_offset = block_offset + kCheckIndexOffset;
+    g_check_ready = true;
 
-    emit("[ps3] dxt: quads ready, expected first texel 0x%06x, second 0x%06x, block 0x%06x\n",
-        (unsigned)g_dxt_expected[0], (unsigned)g_dxt_expected[1], (unsigned)g_dxt_expected[4]);
+    emit("[ps3] check: quads ready, DXT expected 0x%06x 0x%06x 0x%06x 0x%06x\n", (unsigned)g_check_expected[0][0],
+        (unsigned)g_check_expected[0][1], (unsigned)g_check_expected[0][2], (unsigned)g_check_expected[0][3]);
+    emit("[ps3] check: A8R8G8B8 expected 0x%06x 0x%06x 0x%06x 0x%06x\n", (unsigned)g_check_expected[2][0],
+        (unsigned)g_check_expected[2][1], (unsigned)g_check_expected[2][2], (unsigned)g_check_expected[2][3]);
     return true;
 }
 
-/* Compares the two quads' pixels against the CPU decode. */
-void report_dxt_check(u32 index)
+/* Compares each quad's pixels against the pattern and prints what was read. */
+void report_texture_check(u32 index)
 {
-    if (!g_dxt_ready)
+    if (!g_check_ready)
         return;
     wait_rsx_idle();
 
     const u32* pixels = static_cast<const u32*>(g_color_buffer[index]);
     const u32 stride = g_color_pitch / 4;
-    const u32 left[2] = {kDxtQuadAX, kDxtQuadBX};
+    const char* const names[kCheckQuads] = {"DXT1 unchanged", "DXT1 32-bit words reversed", "A8R8G8B8 4-byte swap",
+        "A8R8G8B8 unchanged"};
 
-    for (u32 variant = 0; variant < 2; ++variant)
+    for (u32 quad = 0; quad < kCheckQuads; ++quad)
     {
         u32 matches = 0;
         u32 worst = 0;
-        for (u32 ty = 0; ty < kDxtQuadTexels; ++ty)
+        u32 read[16];
+        for (u32 ty = 0; ty < kCheckQuadTexels; ++ty)
         {
-            for (u32 tx = 0; tx < kDxtQuadTexels; ++tx)
+            for (u32 tx = 0; tx < kCheckQuadTexels; ++tx)
             {
                 /* Well inside the 4x4 pixels that share one texel. */
-                const u32 x = left[variant] + tx * (kDxtQuadPixels / kDxtQuadTexels) + 1;
-                const u32 y = kDxtQuadY + ty * (kDxtQuadPixels / kDxtQuadTexels) + 1;
+                const u32 x = quad * kCheckQuadPixels + tx * (kCheckQuadPixels / kCheckQuadTexels) + 1;
+                const u32 y = ty * (kCheckQuadPixels / kCheckQuadTexels) + 1;
                 const u32 got = pixels[std::size_t(y) * stride + x] & 0x00ffffffu;
-                const u32 want = g_dxt_expected[ty * kDxtQuadTexels + tx];
+                const u32 want = g_check_expected[quad][ty * kCheckQuadTexels + tx];
+                read[ty * kCheckQuadTexels + tx] = got;
                 u32 error = 0;
                 for (int shift = 0; shift < 24; shift += 8)
                 {
@@ -1387,15 +1426,14 @@ void report_dxt_check(u32 index)
                 worst = std::max(worst, error);
             }
         }
-        emit("[ps3] dxt check %c (%s byte order): %u of %u texels match, worst channel error %u\n",
-            variant == 0 ? 'A' : 'B', variant == 0 ? "32-bit word" : "16-bit field", (unsigned)matches,
-            (unsigned)(kDxtQuadTexels * kDxtQuadTexels), (unsigned)worst);
+        emit("[ps3] check %u (%s): %u of %u texels match, worst channel error %u\n", (unsigned)quad, names[quad],
+            (unsigned)matches, (unsigned)(kCheckQuadTexels * kCheckQuadTexels), (unsigned)worst);
+        emit("[ps3] check %u read: %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x %06x\n",
+            (unsigned)quad, (unsigned)read[0], (unsigned)read[1], (unsigned)read[2], (unsigned)read[3],
+            (unsigned)read[4], (unsigned)read[5], (unsigned)read[6], (unsigned)read[7], (unsigned)read[8],
+            (unsigned)read[9], (unsigned)read[10], (unsigned)read[11], (unsigned)read[12], (unsigned)read[13],
+            (unsigned)read[14], (unsigned)read[15]);
     }
-
-    const u32 first_a = pixels[std::size_t(kDxtQuadY + 1) * stride + kDxtQuadAX + 1] & 0x00ffffffu;
-    const u32 first_b = pixels[std::size_t(kDxtQuadY + 1) * stride + kDxtQuadBX + 1] & 0x00ffffffu;
-    emit("[ps3] dxt check: expected 0x%06x, A read 0x%06x, B read 0x%06x\n", (unsigned)g_dxt_expected[0],
-        (unsigned)first_a, (unsigned)first_b);
 }
 
 bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3])
@@ -1820,32 +1858,32 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
             GCM_LOCATION_RSX);
     }
 
-    /* PS3-DEMO: the two DXT byte-order quads, 1:1 and point sampled, in the top
-     * left corner (docs/ps3/DEMO.md, entry 9). */
-    if (g_dxt_ready)
+    /* PS3-DEMO: the four texture layout quads, 1:1 and point sampled, along the
+     * top edge (docs/ps3/DEMO.md, entry 9). */
+    if (g_check_ready)
     {
         const Mat4 identity = mat4_identity();
         const float tint[3] = {1.0f, 1.0f, 1.0f};
         const float flat_colour[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, identity.m);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tint, g_fp_offset[kDxtConstant],
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tint, g_fp_offset[kCheckConstant],
             GCM_LOCATION_RSX);
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, flat_colour,
-            g_fp_offset[kDxtConstant], GCM_LOCATION_RSX);
-        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kDxtConstant], GCM_LOCATION_RSX);
-        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_dxt_vertex_offset, kVertexStride, 3,
+            g_fp_offset[kCheckConstant], GCM_LOCATION_RSX);
+        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kCheckConstant], GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_check_vertex_offset, kVertexStride, 3,
             GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, g_dxt_vertex_offset + 12,
+        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, g_check_vertex_offset + 12,
             kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        for (u32 variant = 0; variant < 2; ++variant)
+        for (u32 quad = 0; quad < kCheckQuads; ++quad)
         {
-            bind_texture(g_dxt_texture[variant]);
+            bind_texture(g_check_texture[quad]);
             rsxTextureFilter(g_context, g_texture_unit, 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST,
                 GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, g_dxt_index_offset + variant * 6 * 2, 6,
+            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, g_check_index_offset + quad * 6 * 2, 6,
                 GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
         }
-        bound_texture = g_dxt_texture[1];
+        bound_texture = g_check_texture[kCheckQuads - 1];
     }
 }
 
@@ -1967,9 +2005,9 @@ int main()
         return demo_exit(1);
     }
 
-    /* PS3-DEMO: the DXT byte-order check needs the uploaded textures. */
-    if (!init_dxt_check())
-        emit("[ps3] demo: no DXT byte-order check this run\n");
+    /* PS3-DEMO: the texture layout check does not depend on the archive. */
+    if (!init_texture_check())
+        emit("[ps3] demo: no texture layout check this run\n");
 
     /* The marker is created late on purpose: it is an aid, and a fault in it
      * must not be able to hide the level, which is the thing being measured. */
@@ -2018,8 +2056,8 @@ int main()
         {
             trace("frame 30: framebuffer readback");
             report_framebuffer(g_current_frame_buffer);
-            trace("frame 30: dxt byte-order check");
-            report_dxt_check(g_current_frame_buffer);
+            trace("frame 30: texture layout check");
+            report_texture_check(g_current_frame_buffer);
         }
 
         if (!marker_initialised && total_frames == kMarkerFrame)

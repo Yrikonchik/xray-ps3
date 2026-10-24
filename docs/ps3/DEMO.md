@@ -189,25 +189,36 @@ console in step 11 - and read back byte-exact, which is why
 two things changed between the failing and the working run (creation frame and
 the write method), so neither is proven to be the cause.
 
-## 9. The DXT byte-order check quads
+## 9. The texture layout check quads
 
-`ps3/demo/main.cpp`, `init_dxt_check()` / `report_dxt_check()`, drawn at the top
-left corner: two 16x16 pixel quads, each showing 4x4 texels of the same DXT1
-texture at 1:1 with `GCM_TEXTURE_NEAREST`, the second one uploaded with the
-*alternative* byte order (16-bit fields big-endian instead of 32-bit words
-reversed). On frame 30 both are read back and compared against a DXT1 block
-decoded on the PPU straight from the file bytes, and the log says how many of
-the 16 texels matched for each.
+`ps3/demo/main.cpp`, `init_texture_check()` / `report_texture_check()`, drawn
+along the top edge: four 16x16 pixel quads, each showing 4x4 texels at 1:1 with
+`GCM_TEXTURE_NEAREST`, from textures this program builds itself (64x64, so the
+pitch is a multiple of 64):
 
-Why it exists: `ps3/tex/rsx_texture.h` derives the payload byte order from the
-RSX reading texel words big-endian, which is a derivation, not a measurement.
-Two console runs (one per hypothesis) would settle it; this settles it in one
-run, with numbers instead of a screenshot.
+| quad | texture | upload |
+|---|---|---|
+| 0 | DXT1, every block the same known pattern | unchanged |
+| 1 | the same block | every 32-bit word reversed |
+| 2 | A8R8G8B8, four colours in a diagonal pattern | 4-byte swap |
+| 3 | the same pixels | unchanged |
 
-Cost: 12 constant bytes, two draw calls and ~128 KiB of RSX memory while the
-check is present, plus one 16x16 patch in the corner of the picture.
+On frame 30 all four are read back and compared against the pattern computed on
+the PPU, and the log prints all 16 pixels of each quad.
 
-Replaced by: nothing - deleted once the byte order is recorded in STATUS.md.
+Why it exists: the first textured run (STATUS, milestone 6 step 6) came out as
+coloured static, and "what does the RSX expect in texture memory" cannot be
+answered from archive bytes when the interpretation of those bytes is the thing
+in doubt. Quads 2 and 3 separate the sampler/format/pitch setup from the block
+layout: if they match and the DXT ones do not, only the block layout is wrong.
+
+Cost: 4 draw calls, ~18 KiB of RSX memory and four lines of log per frame-30
+readback.
+
+Replaced by: nothing - deleted once the layout is recorded in STATUS.md. The
+rule the code now implements is "DXT unchanged, colour formats reversed", which
+this check is meant to confirm (quad 0 and 2 should match 16 of 16, quad 1 and 3
+should not).
 
 ## 10. The texture set is loaded with `rs_open` only
 
