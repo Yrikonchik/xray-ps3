@@ -2754,3 +2754,43 @@ Expected next run:
 - If every 10th draw is still ~30 fps, the cost is per frame and independent of both
   draws and pixels: the next suspect is the clear/surface setup or the RSX's own
   frame overhead, and the next measurement is a frame that draws nothing at all.
+
+## 2026-10-25 - Milestone 6, step 20: the cost is per draw call - merge is the fix
+
+Step 19's run (draw-count probe):
+
+    cull phase 1 (all 3,272 draws):  draw 1.40 ms/frame, frame 36.2 ms -> 27.6 fps
+    cull phase 2 (every 2nd):        draw 0.86 ms/frame
+    cull phase 3 (every 10th):       draw 0.33 ms/frame
+    frame 300: 59.9 fps, 154 texture binds, draw loop 0.77 ms of 16.7 ms
+    timing: draw 0.77 ms, flip 20.82 ms per frame
+
+**With 327 draws the frame locks to 59.9 fps at 16.7 ms; with 3,272 it is 36 ms.**
+So the GPU is bound by the *number of draw calls* (~6 us each), not by fill, not by
+the flip, not by texture binds (154 with 1/10 of the draws). Every earlier hypothesis
+is now settled: capture card = the old 30 Hz cap, flip = waiting for the GPU, fill =
+~10 ms of the 36, draws = the other ~20 ms.
+
+Sized the fix on the host, from the same dump:
+
+    draws 3272, indices 4,020,045
+    distinct (vertex buffer, shader) pairs: 370   <- the merged draw count
+    vertex buffers used by MT0/MT2: 14
+
+So merging per (vertex buffer, material) takes 3,272 draws to **370**, a 9x
+reduction, and the probe already showed 327 draws fitting inside one vsync. That is
+DEMO.md entry 4's "merged index buffer per vertex buffer", now with a number behind
+it instead of a guess.
+
+The merge itself is the next change (not in this build):
+- group the MT0/MT2 visuals by (vertex buffer, shader) - 370 groups;
+- for each group allocate one index buffer and copy each visual's range into it,
+  adding `v_base` to every index so the whole group can be drawn against the vertex
+  buffer's base (u16 indices still fit: a vertex buffer is <= 65,532 vertices);
+- one draw per group, with that group's diffuse/sun/hemi textures;
+- cost: 4.02 M indices x 2 = 8.0 MiB of extra RSX memory (152 MiB total of 256), and
+  the original index buffers can be released later once the node/tree types are
+  drawn through the same path.
+
+Package unchanged this step (`ps3_demo.gnpdrm.pkg` 706,928 B): the verdict is
+recorded, the fix is the next build.
