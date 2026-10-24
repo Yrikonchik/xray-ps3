@@ -26,20 +26,28 @@ correct one. Measured effect: fps in the demo log.
 Replaced by: enable `GCM_FRONT_FACE_CCW` (or `CW`) once the winding is known
 from a screenshot, and re-measure.
 
-## 2. The level's diffuse texture and nothing else
+## 2. The level's diffuse texture times its baked lightmap, nothing else
 
-`ps3/demo/main.cpp`, `draw_frame()` and `ps3/demo/shaders/demo.fcg`: each draw
-samples the diffuse texture its shader entry names (`shader/texture_list`, first
-name, `lmap#` entries are the lightmaps and are not bound) and multiplies it by
-a white tint. No lighting, no lightmaps, no sun, no shadowing, no fog, no
-alpha blending, and no shader of the game's own: one fragment program for the
-whole level.
+`ps3/demo/main.cpp`, `draw_frame()` and `ps3/demo/shaders/demo.{vcg,fcg}`: each
+draw samples the diffuse texture its shader entry names and the lightmap page the
+same entry names (`shader/texture_list`: the first plain name is the diffuse map,
+the first `lmap#N_M` is the lightmap), and outputs
+`diffuse * (lightmap * 2)`.
 
-Cost: the level looks flat and evenly lit, and anything the game draws with
-alpha (glass, foliage) is opaque here.
+The `* 2` is X-Ray's own convention: lightmaps are stored at half brightness and
+the game's shaders double them. A draw whose material has no lightmap is bound to
+a 16x16 128-grey page, so the multiply is a no-op and one shader covers both
+cases - no per-draw flag, no second program.
+
+No dynamic lighting, no sun, no shadowing, no fog, no alpha blending, and no
+shader of the game's own.
+
+Cost: the level looks like its baked lighting and nothing more - no shadows from
+the (missing) trees, no view-dependent effects. Anything the game draws with
+alpha (glass, foliage) is opaque here. Lightmaps add ~26 MiB of RSX memory.
 
 Replaced by: the port's own RSX renderer with the level's real shader set
-(needs shader conversion, lightmaps, and the R2 lighting model).
+(needs shader conversion and the R2 lighting model).
 
 ## 2a. Vertex buffers are repacked to position + diffuse UV
 

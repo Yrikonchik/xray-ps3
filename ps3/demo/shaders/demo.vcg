@@ -2,9 +2,10 @@
 //
 // One draw = one visual from level's fsL_VISUALS. The vertex data is the demo's
 // float layout (ps3/geom/vertex_repack.h): position float3 at byte 0, diffuse
-// UV float2 at byte 12, 20 bytes per vertex. The UV already carries the
-// engine's 24-bit rule ((tc0 + fraction) / 1024, fraction in the tangent and
-// binormal alpha bytes), so none of the packed s16 form reaches the GPU.
+// UV float2 at byte 12, lightmap UV float2 at byte 20, 28 bytes per vertex.
+// Both UVs are already unpacked - the diffuse one carries the engine's 24-bit
+// rule ((tc0 + fraction) / 1024), the lightmap one is tc1 / 32768 - so none of
+// the packed s16 form reaches the GPU.
 //
 // mvp is built on the PPU as projection * view (row major, so mul(mvp, v)
 // applies view then projection), the same convention as the PSL1GHT sample.
@@ -13,13 +14,16 @@ void main
 (
 	float3 vertexPosition : POSITION,
 	float2 vertexTexCoord : TEXCOORD0,
+	float2 vertexLightmap : TEXCOORD1,
 
 	uniform float4x4 mvp,
 
 	out float4 oPosition : POSITION,
-	out float2 oTexCoord : TEXCOORD0
+	out float2 oTexCoord : TEXCOORD0,
+	out float2 oLightmap : TEXCOORD1
 )
 {
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
 	oTexCoord = vertexTexCoord;
+	oLightmap = vertexLightmap;
 }
