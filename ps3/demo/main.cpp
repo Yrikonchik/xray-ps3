@@ -1100,6 +1100,42 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         }
         stream->seek(static_cast<int>(header.data_offset));
         stream->r(staging, layout.dds_total);
+
+        /* PS3-DEMO: bring-up probe. A lightmap page that is black where the props
+         * are would explain black props, and the cheapest way to know is to
+         * decode a few of its blocks here. DXT1 only, level 0, every 64th block
+         * (the file order is the .dds order - no swap for DXT). */
+        if (which != 0 && ps3tex::bytes_per_block(header.format) == 8)
+        {
+            const std::uint8_t* const blocks = static_cast<const std::uint8_t*>(staging);
+            const std::uint32_t block_bytes = (std::uint32_t)ps3tex::bytes_per_block(header.format);
+            const std::uint32_t blocks_across = (header.width + 3) / 4;
+            const std::uint32_t rows = (header.height + 3) / 4;
+            const std::uint32_t total_blocks = blocks_across * rows;
+            const std::uint32_t stride = total_blocks > 256 ? total_blocks / 256 : 1;
+            unsigned long long sum = 0;
+            unsigned samples = 0;
+            unsigned black = 0;
+            for (std::uint32_t b = 0; b + 1 <= total_blocks; b += stride)
+            {
+                const std::uint8_t* const block = blocks + std::size_t(b) * block_bytes;
+                const std::uint32_t c0 = (std::uint32_t)block[0] | ((std::uint32_t)block[1] << 8);
+                const std::uint32_t c1 = (std::uint32_t)block[2] | ((std::uint32_t)block[3] << 8);
+                const auto expand = [](std::uint32_t colour) {
+                    const std::uint32_t r = (colour >> 11) & 0x1f;
+                    const std::uint32_t g = (colour >> 5) & 0x3f;
+                    const std::uint32_t bb = colour & 0x1f;
+                    return (((r << 3) | (r >> 2)) + ((g << 2) | (g >> 4)) + ((bb << 3) | (bb >> 2))) / 3;
+                };
+                const std::uint32_t level = (expand(c0) + expand(c1)) / 2;
+                sum += level;
+                ++samples;
+                if (level < 8)
+                    ++black;
+            }
+            emit("[ps3] probe %s: %u blocks sampled, mean %.1f of 255, %u near black\n", path.c_str(),
+                (unsigned)samples, samples != 0 ? (float)sum / (float)samples : 0.0f, (unsigned)black);
+        }
         /* DXT payloads have no swap unit (their bytes are the RSX bytes); the
          * colour formats are reversed in 4- or 2-byte units. The swap runs on
          * the stored chain, before the rows are padded. */
@@ -1157,10 +1193,10 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         g_textures.push_back(texture);
         bytes += size;
 
-        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu\n",
+        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, %s\n",
             (unsigned long)g_textures.size(), ps3tex::format_name(header.format), (unsigned)header.width,
             (unsigned)header.height, ps3tex::rsx_format_name(format), (unsigned)texture.mip_count,
-            (unsigned long)size, (unsigned long)layout.dds_total, (unsigned long)texture.pitch);
+            (unsigned long)size, (unsigned long)layout.dds_total, (unsigned long)texture.pitch, path.c_str());
         FS.r_close(stream);
     }
     return true;
@@ -1210,6 +1246,10 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     if (!upload_pass(2, shader_hemi))
         return false;
 
+    /* The uploads wrote texture memory through the PPU mapping; the texture
+     * cache has to be told once, now that every texture is in place. */
+    rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
+
     emit("[ps3] textures: %lu uploaded for %lu shader entries, %lu KiB, %lu missing, %lu unmapped, "
          "%lu unreadable, %lu too big, in %lu ms\n",
         (unsigned long)g_textures.size(), (unsigned long)level.shaders.size(), (unsigned long)(bytes / 1024),
@@ -1257,7 +1297,9 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
     description.pitch = texture.pitch;
     description.offset = texture.offset;
 
-    rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
+    /* No cache invalidate here: the texture *data* never changes after the
+     * upload, and invalidating per bind (716 a frame) is what pushed the frame
+     * time over the vsync step (60 -> 30 fps). It runs once after the uploads. */
     rsxLoadTexture(g_context, unit, &description);
     rsxTextureControl(g_context, unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
     rsxTextureFilter(g_context, unit, 0,
