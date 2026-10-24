@@ -1,10 +1,14 @@
 // Fragment program for the textured level demo: the level's diffuse texture
-// multiplied by its baked lightmap. No dynamic lighting, no sun, no shadowing,
-// no fog, no alpha blending, and no shader of the game's own.
+// times its two baked lightmaps. No dynamic lighting, no sun, no shadowing, no
+// fog, no alpha blending, and no shader of the game's own.
 //
-// X-Ray stores lightmaps at half brightness and the shaders double them, so the
-// baked term is `lightMap * 2`. A draw whose material has no lightmap is given a
-// neutral 128-grey page, which makes the multiply a no-op.
+// X-Ray's R1 level pass binds three textures (BlenderDefault.cpp):
+//   s_base  = the diffuse map
+//   s_lmap  = lmap#N_1, the direct/sun lightmap
+//   s_hemi  = lmap#N_2, the ambient ("hemi") lightmap
+// and the fragment colour is base * lmap * hemi. Both lightmaps are stored at
+// half brightness and doubled, as the game's shaders do. A slot the material
+// does not fill is bound to a 128-grey page, which makes its factor a no-op.
 //
 // flatColour.a = 1 makes the output a flat colour instead of the textures. That
 // is what the bring-up marker uses: its UVs are meaningless and it must not
@@ -16,7 +20,8 @@ void main
 	float2 lightmapCoord : TEXCOORD1,
 
 	uniform sampler2D diffuseMap,
-	uniform sampler2D lightMap,
+	uniform sampler2D sunMap,
+	uniform sampler2D hemiMap,
 	uniform float4 flatColour,
 	uniform float3 tint,
 
@@ -24,8 +29,9 @@ void main
 )
 {
 	float3 texel = tex2D(diffuseMap, texCoord).rgb;
-	float3 baked = tex2D(lightMap, lightmapCoord).rgb * 2.0f;
-	float3 colour = lerp(texel * tint * baked, flatColour.rgb, flatColour.a);
+	float3 sun = tex2D(sunMap, lightmapCoord).rgb * 2.0f;
+	float3 hemi = tex2D(hemiMap, lightmapCoord).rgb * 2.0f;
+	float3 colour = lerp(texel * tint * sun * hemi, flatColour.rgb, flatColour.a);
 
 	oColor = float4(colour, 1.0f);
 }

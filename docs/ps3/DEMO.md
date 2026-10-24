@@ -26,25 +26,36 @@ correct one. Measured effect: fps in the demo log.
 Replaced by: enable `GCM_FRONT_FACE_CCW` (or `CW`) once the winding is known
 from a screenshot, and re-measure.
 
-## 2. The level's diffuse texture times its baked lightmap, nothing else
+## 2. The level's diffuse texture times its two baked lightmaps, nothing else
 
 `ps3/demo/main.cpp`, `draw_frame()` and `ps3/demo/shaders/demo.{vcg,fcg}`: each
-draw samples the diffuse texture its shader entry names and the lightmap page the
-same entry names (`shader/texture_list`: the first plain name is the diffuse map,
-the first `lmap#N_M` is the lightmap), and outputs
-`diffuse * (lightmap * 2)`.
+draw samples three textures, exactly as X-Ray's R1 level pass does
+(`blenders/BlenderDefault.cpp`, `SE_R1_NORMAL_HQ`: `s_base`, `s_lmap`, `s_hemi`):
 
-The `* 2` is X-Ray's own convention: lightmaps are stored at half brightness and
-the game's shaders double them. A draw whose material has no lightmap is bound to
-a 16x16 128-grey page, so the multiply is a no-op and one shader covers both
-cases - no per-draw flag, no second program.
+| slot | texture | meaning |
+|---|---|---|
+| `diffuseMap` | texture 0 of the material | the diffuse map |
+| `sunMap` | texture 1 (`lmap#N_1`) | direct/sun lightmap |
+| `hemiMap` | texture 2 (`lmap#N_2`) | ambient ("hemi") lightmap |
+
+and outputs `diffuse * (sun * 2) * (hemi * 2)`. Both lightmaps are stored at half
+brightness and doubled, as the game's shaders do. A slot the material does not
+fill is bound to a 16x16 128-grey page, so its factor is a no-op - which is why
+one shader covers every case with no per-draw flags:
+
+- 1,200 draws (vertex-lit props: `def_shaders\def_vertex`, `def_aref_v`,
+  `def_trans_v`, `selflight`) have no lightmap at all and keep their diffuse
+  colour;
+- 674 draws (terrain: `levels\escape_grass` and friends) have one extra name,
+  the combined `*_lm` map, which fills the sun slot;
+- 1,398 draws (the `default` material) have both `lmap#N_1` and `lmap#N_2`.
 
 No dynamic lighting, no sun, no shadowing, no fog, no alpha blending, and no
 shader of the game's own.
 
 Cost: the level looks like its baked lighting and nothing more - no shadows from
-the (missing) trees, no view-dependent effects. Anything the game draws with
-alpha (glass, foliage) is opaque here. Lightmaps add ~26 MiB of RSX memory.
+the (missing) trees, no view-dependent effects, and anything the game draws with
+alpha (glass, foliage) is opaque. Lightmaps add ~26 MiB of RSX memory.
 
 Replaced by: the port's own RSX renderer with the level's real shader set
 (needs shader conversion and the R2 lighting model).

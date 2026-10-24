@@ -620,8 +620,9 @@ struct Draw
     std::uint32_t vertex_offset; // RSX offset of v_base's first vertex
     std::uint32_t index_offset;  // RSX offset of i_base's first index
     std::uint32_t index_count;
-    std::uint32_t texture_index;  // index into g_textures (diffuse)
-    std::uint32_t lightmap_index; // index into g_textures, or the neutral page
+    std::uint32_t texture_index; // index into g_textures (diffuse)
+    std::uint32_t sun_index;     // s_lmap: the direct-light lightmap, or neutral
+    std::uint32_t hemi_index;    // s_hemi: the ambient lightmap, or neutral
 };
 
 /* --- textures ----------------------------------------------------------- */
@@ -690,6 +691,7 @@ rsxProgramConst* g_tint_const = nullptr;
  * sampler2D parameter, which is what rsxLoadTexture() takes. */
 u8 g_texture_unit = 0;
 u8 g_lightmap_unit = 0;
+u8 g_hemi_unit = 0;
 
 /* Texture binds issued by the last frame: each one invalidates the texture cache
  * and writes ~17 RSX words, and the draws are in file order (DEMO.md 4), so this
@@ -751,24 +753,26 @@ bool init_shaders()
      * the texture unit rsxLoadTexture() binds to (PSL1GHT rsxtest does the
      * same with its "texture" parameter). */
     rsxProgramAttrib* const sampler = rsxFragmentProgramGetAttrib(g_fpo, "diffuseMap");
-    rsxProgramAttrib* const lightmap_sampler = rsxFragmentProgramGetAttrib(g_fpo, "lightMap");
-    if (sampler == nullptr || lightmap_sampler == nullptr)
+    rsxProgramAttrib* const sun_sampler = rsxFragmentProgramGetAttrib(g_fpo, "sunMap");
+    rsxProgramAttrib* const hemi_sampler = rsxFragmentProgramGetAttrib(g_fpo, "hemiMap");
+    if (sampler == nullptr || sun_sampler == nullptr || hemi_sampler == nullptr)
     {
-        emit("[ps3] shaders: the fragment program is missing a sampler (diffuseMap %d, lightMap %d)\n",
-            sampler != nullptr ? 1 : 0, lightmap_sampler != nullptr ? 1 : 0);
+        emit("[ps3] shaders: a sampler is missing (diffuseMap %d, sunMap %d, hemiMap %d)\n",
+            sampler != nullptr ? 1 : 0, sun_sampler != nullptr ? 1 : 0, hemi_sampler != nullptr ? 1 : 0);
         return false;
     }
     g_texture_unit = (u8)sampler->index;
-    g_lightmap_unit = (u8)lightmap_sampler->index;
+    g_lightmap_unit = (u8)sun_sampler->index;
+    g_hemi_unit = (u8)hemi_sampler->index;
 
     /* Microcode lengths, not the blob sizes: the vpo and fpo carry the header
      * and the constant/attribute tables in front of the code, so these numbers
      * are always smaller (and are not a build mismatch). */
     emit("[ps3] shaders: vp microcode %u bytes, fp microcode %u bytes\n", (unsigned)g_vp_ucode_size,
         (unsigned)g_fp_ucode_size);
-    emit("[ps3] shaders: attributes position %u, texcoord %u, lightmap %u; units diffuse %u, lightmap %u\n",
+    emit("[ps3] shaders: attributes position %u, texcoord %u, lightmap %u; units diffuse %u, sun %u, hemi %u\n",
         (unsigned)g_position_attrib, (unsigned)g_texcoord_attrib->index, (unsigned)g_lightmap_attrib->index,
-        (unsigned)g_texture_unit, (unsigned)g_lightmap_unit);
+        (unsigned)g_texture_unit, (unsigned)g_lightmap_unit, (unsigned)g_hemi_unit);
 
     if (g_mvp_const == nullptr || g_flat_colour_const == nullptr || g_tint_const == nullptr)
     {
@@ -884,20 +888,28 @@ bool init_marker()
     return true;
 }
 
-/* The lightmap page a shader entry binds: the first "lmap#N_M" in its texture
- * list, which lives in the level's own folder (ps3geom::is_lightmap_name). */
-std::string first_lightmap_name(const std::string& entry)
+/* The baked-light textures a shader entry binds. X-Ray's R1 level pass takes
+ * three (blenders/BlenderDefault.cpp): texture 0 is the diffuse map, 1 is
+ * "s_lmap" (the direct/sun lightmap, lmap#N_1) and 2 is "s_hemi" (the ambient
+ * lightmap, lmap#N_2). Terrain materials carry only one extra name, the
+ * combined "terrain_escape_lm" - that is the sun slot, with a neutral hemi.
+ *
+ * Measured on l01_escape: 1,200 draws have no lightmap at all (vertex-lit
+ * props), 674 have one name (*_lm, the terrain) and 1,398 have two
+ * (lmap#N_1 + lmap#N_2). */
+void material_maps(const std::string& entry, std::string& sun, std::string& hemi)
 {
+    sun.clear();
+    hemi.clear();
+
     std::string shader;
     std::vector<std::string> textures;
     if (!ps3geom::split_shader_entry(entry, shader, textures))
-        return std::string();
-    for (const std::string& texture : textures)
-    {
-        if (ps3geom::is_lightmap_name(texture.c_str()))
-            return texture;
-    }
-    return std::string();
+        return;
+    if (textures.size() >= 2)
+        sun = textures[1];
+    if (textures.size() >= 3)
+        hemi = textures[2];
 }
 
 /* Uploads the diffuse texture of every shader entry the drawable visuals use.
@@ -908,10 +920,11 @@ std::string first_lightmap_name(const std::string& entry)
  * only for now - 44 MiB instead of 55 MiB with the mip chains, and one less
  * unknown in the first textured frame. */
 bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_texture,
-    std::vector<u32>& shader_lightmap)
+    std::vector<u32>& shader_sun, std::vector<u32>& shader_hemi)
 {
     shader_texture.assign(level.shaders.size(), kNoTexture);
-    shader_lightmap.assign(level.shaders.size(), kNoTexture);
+    shader_sun.assign(level.shaders.size(), kNoTexture);
+    shader_hemi.assign(level.shaders.size(), kNoTexture);
 
     /* Only the shader entries the drawable visuals actually use: that is the
      * 255 base textures + 10 lightmaps measured on hardware (docs/ps3/STATUS.md),
@@ -957,16 +970,24 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     std::size_t bytes = 0;
     const u32 start = SDL_GetTicks();
 
-    /* The same code uploads both maps: pass 0 the diffuse texture, pass 1 the
-     * lightmap page (DEMO.md 2). */
-    auto upload_pass = [&](bool lightmap_pass, std::vector<u32>& out) -> bool
+    /* The same code uploads all three maps: pass 0 the diffuse texture, pass 1
+     * the sun lightmap, pass 2 the hemi lightmap (DEMO.md 2). */
+    auto upload_pass = [&](int which, std::vector<u32>& out) -> bool
     {
     for (std::size_t shader = 0; shader < level.shaders.size(); ++shader)
     {
         if (!used[shader])
             continue;
-        const std::string name = lightmap_pass ? first_lightmap_name(level.shaders[shader])
-                                               : ps3geom::base_texture_name(level.shaders[shader]);
+        std::string name;
+        if (which == 0)
+            name = ps3geom::base_texture_name(level.shaders[shader]);
+        else
+        {
+            std::string sun;
+            std::string hemi;
+            material_maps(level.shaders[shader], sun, hemi);
+            name = which == 1 ? sun : hemi;
+        }
         if (name.empty())
             continue;
 
@@ -977,15 +998,34 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             continue;
         }
 
+        /* ps3geom::texture_path_for knows the two usual places ($game_textures$
+         * for shared maps, $game_levels$/<level>/ for lmap#). A few level-local
+         * maps are named without the lmap# prefix - the terrain's
+         * "terrain_escape_lm" is one - so the level folder is tried with the
+         * bare file name as a second candidate. */
         std::string alias;
         std::string path;
         ps3geom::texture_path_for(name, kLevelDirName, alias, path);
 
         CStreamReader* stream = FS.rs_open(alias.c_str(), path.c_str());
+        if (stream == nullptr && !ps3geom::is_lightmap_name(name.c_str()))
+        {
+            const std::size_t slash = name.find_last_of("\\/");
+            const std::string bare = slash == std::string::npos ? name : name.substr(slash + 1);
+            const std::string local = std::string(kLevelDirName) + "\\" + bare + ".dds";
+            stream = FS.rs_open("$game_levels$", local.c_str());
+            if (stream != nullptr)
+            {
+                alias = "$game_levels$";
+                path = local;
+                emit("[ps3] texture %s resolves in the level folder\n", name.c_str());
+            }
+        }
         if (stream == nullptr)
         {
             ++missing;
-            emit("[ps3] texture missing: %s\n", path.c_str());
+            emit("[ps3] texture missing: %s (also tried %s\\%s.dds)\n", path.c_str(), kLevelDirName,
+                name.c_str());
             continue;
         }
 
@@ -1085,7 +1125,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         if (memory == nullptr)
         {
             FS.r_close(stream);
-            if (lightmap_pass)
+            if (which != 0)
             {
                 /* Lightmaps are 26 MiB of the budget and the diffuse set is
                  * already up; running out here must not lose the level. */
@@ -1126,7 +1166,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     return true;
     };
 
-    if (!upload_pass(false, shader_texture))
+    if (!upload_pass(0, shader_texture))
         return false;
 
     /* A draw whose material has no lightmap samples this instead: 128 grey, which
@@ -1165,7 +1205,9 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         g_textures.push_back(neutral);
     }
 
-    if (!upload_pass(true, shader_lightmap))
+    if (!upload_pass(1, shader_sun))
+        return false;
+    if (!upload_pass(2, shader_hemi))
         return false;
 
     emit("[ps3] textures: %lu uploaded for %lu shader entries, %lu KiB, %lu missing, %lu unmapped, "
@@ -1463,8 +1505,9 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
     trace("textures: uploading the level's diffuse set");
     std::vector<u32> shader_texture;
-    std::vector<u32> shader_lightmap;
-    if (!upload_textures(level, shader_texture, shader_lightmap))
+    std::vector<u32> shader_sun;
+    std::vector<u32> shader_hemi;
+    if (!upload_textures(level, shader_texture, shader_sun, shader_hemi))
         return false;
     report_memory("after textures");
 
@@ -1506,9 +1549,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             draw.index_count = visual.i_count;
             draw.texture_index = visual.shader_id < shader_texture.size() ? shader_texture[visual.shader_id]
                                                                          : kNoTexture;
-            const u32 lightmap = visual.shader_id < shader_lightmap.size() ? shader_lightmap[visual.shader_id]
-                                                                           : kNoTexture;
-            draw.lightmap_index = lightmap != kNoTexture ? lightmap : g_neutral_lightmap;
+            const u32 sun = visual.shader_id < shader_sun.size() ? shader_sun[visual.shader_id] : kNoTexture;
+            const u32 hemi = visual.shader_id < shader_hemi.size() ? shader_hemi[visual.shader_id] : kNoTexture;
+            draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
+            draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
             groups[group].draws.push_back(draw);
             groups[group].triangle_count += visual.i_count / 3;
 
@@ -1535,6 +1579,22 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 }
             }
         }
+    }
+
+    /* PS3-DEMO: sort each group by material. The draws are in file order, which
+     * scatters texture and lightmap changes across the frame; grouping them means
+     * each 2048x2048 lightmap page is bound once instead of hundreds of times,
+     * which is what the texture cache cares about (measured: 30-46 fps with
+     * per-visual binds, 60 before lightmaps existed). */
+    for (Group& group : groups)
+    {
+        std::sort(group.draws.begin(), group.draws.end(), [](const Draw& a, const Draw& b) {
+            if (a.texture_index != b.texture_index)
+                return a.texture_index < b.texture_index;
+            if (a.sun_index != b.sun_index)
+                return a.sun_index < b.sun_index;
+            return a.hemi_index < b.hemi_index;
+        });
     }
 
     u32 total_draws = 0;
@@ -1591,7 +1651,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
 
     u32 bound_texture = kNoTexture;
-    u32 bound_lightmap = kNoTexture;
+    u32 bound_sun = kNoTexture;
+    u32 bound_hemi = kNoTexture;
     g_frame_binds = 0;
     for (u32 group = 0; group < groups.size(); ++group)
     {
@@ -1618,10 +1679,16 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
                 bound_texture = wanted;
                 ++g_frame_binds;
             }
-            if (draw.lightmap_index != bound_lightmap)
+            if (draw.sun_index != bound_sun)
             {
-                bind_texture(draw.lightmap_index, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
-                bound_lightmap = draw.lightmap_index;
+                bind_texture(draw.sun_index, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+                bound_sun = draw.sun_index;
+                ++g_frame_binds;
+            }
+            if (draw.hemi_index != bound_hemi)
+            {
+                bind_texture(draw.hemi_index, g_hemi_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+                bound_hemi = draw.hemi_index;
                 ++g_frame_binds;
             }
             rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, draw.vertex_offset, kVertexStride, 3,
@@ -1654,7 +1721,10 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
         if (bound_texture == kNoTexture && !g_textures.empty())
             bind_texture(0, g_texture_unit, GCM_TEXTURE_REPEAT);
         if (g_neutral_lightmap != kNoTexture)
+        {
             bind_texture(g_neutral_lightmap, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+            bind_texture(g_neutral_lightmap, g_hemi_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+        }
         rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_marker_vertex_offset, kVertexStride, 3,
             GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
         rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, g_marker_vertex_offset + 12,
