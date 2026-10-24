@@ -11,13 +11,16 @@
  * Build and run (nothing in the repo is touched):
  *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/geom-selftest \
  *       tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
- *       ps3/geom/level_textures.cpp
+ *       ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp
  *   /tmp/geom-selftest
  */
 
 #include "../ps3/geom/endian_swap.h"
 #include "../ps3/geom/level_format.h"
 #include "../ps3/geom/level_textures.h"
+#include "../ps3/geom/vertex_repack.h"
+
+#include <cmath>
 
 #include <cstdio>
 #include <cstring>
@@ -642,6 +645,138 @@ void test_level_textures()
     check(ps3geom::starts_with_ci("TEXTURES\\sunmask.dds", "textures\\"), "the prefix test folds case");
     check(!ps3geom::starts_with_ci("texture", "textures\\"), "a shorter name does not match a longer prefix");
 }
+// The demo's float vertex layout: position + the engine's 24-bit diffuse UV,
+// read from a big-endian (RSX order) payload.
+void test_vertex_repack()
+{
+    auto put_be32 = [](std::vector<std::uint8_t>& data, std::size_t offset, std::uint32_t value) {
+        data[offset + 0] = (std::uint8_t)(value >> 24);
+        data[offset + 1] = (std::uint8_t)(value >> 16);
+        data[offset + 2] = (std::uint8_t)(value >> 8);
+        data[offset + 3] = (std::uint8_t)value;
+    };
+    auto put_be_float = [&](std::vector<std::uint8_t>& data, std::size_t offset, float value) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        put_be32(data, offset, bits);
+    };
+    auto put_be_s16 = [&](std::vector<std::uint8_t>& data, std::size_t offset, int value) {
+        data[offset + 0] = (std::uint8_t)((value >> 8) & 0xff);
+        data[offset + 1] = (std::uint8_t)(value & 0xff);
+    };
+
+    auto element = [](std::uint16_t offset, ps3geom::VertexType type, ps3geom::VertexUsage usage,
+                       std::uint8_t index = 0) {
+        ps3geom::DeclElement entry;
+        entry.offset = offset;
+        entry.type = type;
+        entry.usage = usage;
+        entry.usage_index = index;
+        return entry;
+    };
+
+    // r1v_lmap with the texcoord declared as two s16: 12 + 4 + 4 + 4 + 4 = 28.
+    ps3geom::VertexBuffer buffer;
+    buffer.stride = 28;
+    buffer.vertex_count = 2;
+    buffer.decl = {
+        element(0, ps3geom::VertexType::Float3, ps3geom::VertexUsage::Position),
+        element(12, ps3geom::VertexType::D3DColor, ps3geom::VertexUsage::Tangent),
+        element(16, ps3geom::VertexType::D3DColor, ps3geom::VertexUsage::Binormal),
+        element(20, ps3geom::VertexType::Short2, ps3geom::VertexUsage::TexCoord),
+    };
+
+    std::vector<std::uint8_t> payload(std::size_t(buffer.stride) * buffer.vertex_count, 0);
+    // v0: position (1.5 -2 3.25), tc (1024 -2048), T.a 255, B.a 128
+    put_be_float(payload, 0, 1.5f);
+    put_be_float(payload, 4, -2.0f);
+    put_be_float(payload, 8, 3.25f);
+    put_be32(payload, 12, 0xff112233u); // A=0xff
+    put_be32(payload, 16, 0x80445566u); // A=0x80
+    put_be_s16(payload, 20, 1024);
+    put_be_s16(payload, 22, -2048);
+    // v1: origin, tc (-4096 4096), no fraction
+    put_be_s16(payload, 28 + 20, -4096);
+    put_be_s16(payload, 28 + 22, 4096);
+
+    std::vector<ps3geom::FloatVertex> vertices;
+    std::string error;
+    check(ps3geom::repack_vertices(payload.data(), payload.size(), buffer, vertices, error),
+          "a level vertex buffer converts to the float layout");
+    check(vertices.size() == 2, "  one float vertex per input vertex");
+    check(vertices.size() == 2 && vertices[0].position[0] == 1.5f && vertices[0].position[1] == -2.0f
+              && vertices[0].position[2] == 3.25f,
+          "  the position is copied as floats");
+    // uv = (primary + fraction) * 32/32768
+    check(vertices.size() == 2 && std::fabs(vertices[0].uv[0] - (1024.0f + 255.0f) / 1024.0f) < 1e-6f,
+          "  the diffuse u adds the tangent alpha byte and scales by 1/1024");
+    check(vertices.size() == 2 && std::fabs(vertices[0].uv[1] - (-2048.0f + 128.0f) / 1024.0f) < 1e-6f,
+          "  the diffuse v adds the binormal alpha byte and scales by 1/1024");
+    check(vertices.size() == 2 && vertices[1].uv[0] == -4.0f && vertices[1].uv[1] == 4.0f,
+          "  a vertex without a fraction keeps the plain 1/1024 scale");
+
+    // The same bytes declared as one SHORT4 (the form level.geom uses for
+    // VB 0-4) must convert identically.
+    ps3geom::VertexBuffer short4 = buffer;
+    short4.decl[3].type = ps3geom::VertexType::Short4;
+    short4.stride = 32;
+    std::vector<std::uint8_t> short4_payload(std::size_t(short4.stride) * 2, 0);
+    for (std::uint32_t v = 0; v < 2; ++v)
+        std::memcpy(short4_payload.data() + std::size_t(v) * 32, payload.data() + std::size_t(v) * 28, 24);
+    put_be_s16(short4_payload, 20, 1024);
+    put_be_s16(short4_payload, 22, -2048);
+    put_be_s16(short4_payload, 24, 999);   // tc1, ignored
+    put_be_s16(short4_payload, 26, 0);
+    put_be_s16(short4_payload, 32 + 20, -4096);
+    put_be_s16(short4_payload, 32 + 22, 4096);
+    std::vector<ps3geom::FloatVertex> short4_vertices;
+    check(ps3geom::repack_vertices(short4_payload.data(), short4_payload.size(), short4, short4_vertices, error),
+          "a SHORT4 texcoord declaration converts too");
+    check(short4_vertices.size() == 2 && short4_vertices[0].uv[0] == vertices[0].uv[0]
+              && short4_vertices[0].uv[1] == vertices[0].uv[1],
+          "  and gives the same UV as the SHORT2 form for the same bytes");
+
+    // No tangent/binormal: the fraction is zero.
+    ps3geom::VertexBuffer plain = buffer;
+    plain.decl.erase(plain.decl.begin() + 1, plain.decl.begin() + 3);
+    plain.decl[1].offset = 12;
+    plain.stride = 16;
+    std::vector<std::uint8_t> plain_payload(32, 0);
+    put_be_float(plain_payload, 0, 1.0f);
+    put_be_s16(plain_payload, 12, 512);
+    put_be_s16(plain_payload, 14, 512);
+    std::vector<ps3geom::FloatVertex> plain_vertices;
+    check(ps3geom::repack_vertices(plain_payload.data(), plain_payload.size(), plain, plain_vertices, error),
+          "a declaration without tangent/binormal converts");
+    check(plain_vertices.size() == 2 && plain_vertices[0].uv[0] == 0.5f && plain_vertices[0].uv[1] == 0.5f,
+          "  with a zero UV fraction");
+
+    // Rejections.
+    ps3geom::VertexBuffer no_texcoord = buffer;
+    no_texcoord.decl.pop_back();
+    std::vector<ps3geom::FloatVertex> rejected;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size(), no_texcoord, rejected, error),
+          "a buffer without texcoord0 is rejected");
+
+    ps3geom::VertexBuffer float_uv = buffer;
+    float_uv.decl[3].type = ps3geom::VertexType::Float2;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size(), float_uv, rejected, error),
+          "a float texcoord is rejected (this conversion is for the s16 form)");
+
+    ps3geom::VertexBuffer short_payload = buffer;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size() - 1, short_payload, rejected, error),
+          "a payload shorter than vertex_count * stride is rejected");
+
+    ps3geom::VertexBuffer no_position = buffer;
+    no_position.decl[0].type = ps3geom::VertexType::Float2;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size(), no_position, rejected, error),
+          "a position that is not float3 is rejected");
+
+    ps3geom::VertexBuffer out_of_stride = buffer;
+    out_of_stride.decl[3].offset = 26;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size(), out_of_stride, rejected, error),
+          "a texcoord element outside the stride is rejected");
+}
 } // namespace
 
 int main()
@@ -652,6 +787,7 @@ int main()
     test_level_errors();
     test_endian_swap();
     test_level_textures();
+    test_vertex_repack();
 
     if (g_failures == 0)
     {

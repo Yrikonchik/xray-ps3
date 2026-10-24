@@ -80,6 +80,7 @@ add_library(ps3geom STATIC
     "${PS3_PLATFORM_DIR}/geom/level_format.cpp"
     "${PS3_PLATFORM_DIR}/geom/endian_swap.cpp"
     "${PS3_PLATFORM_DIR}/geom/level_textures.cpp"
+    "${PS3_PLATFORM_DIR}/geom/vertex_repack.cpp"
 )
 target_include_directories(ps3geom PUBLIC "${PS3_PLATFORM_DIR}/geom")
 target_compile_options(ps3geom PRIVATE -Wall -Wextra)

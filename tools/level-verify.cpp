@@ -23,13 +23,15 @@
  *
  * Build and run (nothing in the repo is touched):
  *   g++ -std=c++17 -O2 -Wall -Wextra -o /tmp/level-verify \
- *       tools/level-verify.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp
+ *       tools/level-verify.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
+ *       ps3/geom/vertex_repack.cpp
  *   /tmp/level-verify <logs>/dump/level \
  *                     <logs>/dump/level.geom
  */
 
 #include "../ps3/geom/endian_swap.h"
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/vertex_repack.h"
 
 #include <algorithm>
 #include <cmath>
@@ -214,6 +216,100 @@ bool vertex_payload_stats(Reader& source, const Geometry& geom, PayloadStats& st
 }
 
 /* One vertex position as the GPU would read it without the swap. */
+/* --- the demo's float vertex layout -------------------------------------- */
+
+struct UVStats
+{
+    float min_u = 1.0e30f;
+    float max_u = -1.0e30f;
+    float min_v = 1.0e30f;
+    float max_v = -1.0e30f;
+    unsigned long long vertices = 0;
+    unsigned long long not_finite = 0;
+    unsigned long long out_of_range = 0;
+    unsigned long long mismatch = 0;
+};
+
+const DeclElement* find_element(const std::vector<DeclElement>& decl, VertexUsage usage, unsigned int index)
+{
+    for (const DeclElement& element : decl)
+    {
+        if (element.stream == 0 && element.usage == usage && element.usage_index == index)
+            return &element;
+    }
+    return nullptr;
+}
+
+/* Converts every vertex buffer into the demo's float layout and cross-checks it
+ * against an independent decode of the same bytes. The two paths differ in
+ * exactly the place a mistake would hide: repack_vertices() reads the payload
+ * after swap_vertex_payload() (native order, alpha byte first), while the check
+ * below reads the file bytes as they are stored (little-endian, alpha byte
+ * last). If the byte-order rule or the 24-bit UV rule is wrong, they disagree. */
+bool vertex_repack_stats(Reader& source, const Geometry& geom, UVStats& stats)
+{
+    for (const VertexBuffer& buffer : geom.vertex_buffers)
+    {
+        std::vector<unsigned char> payload(buffer.data_size);
+        if (!source.read(buffer.data_offset, payload.data(), payload.size()))
+            return false;
+        const std::vector<unsigned char> stored = payload;
+        if (!swap_vertex_payload(payload.data(), buffer.vertex_count, buffer.stride, buffer.decl, 0))
+            return false;
+
+        std::vector<FloatVertex> vertices;
+        std::string error;
+        if (!repack_vertices(payload.data(), payload.size(), buffer, vertices, error))
+        {
+            std::printf("  repack failed: %s\n", error.c_str());
+            return false;
+        }
+
+        const DeclElement* const texcoord = find_element(buffer.decl, VertexUsage::TexCoord, 0);
+        const DeclElement* const tangent = find_element(buffer.decl, VertexUsage::Tangent, 0);
+        const DeclElement* const binormal = find_element(buffer.decl, VertexUsage::Binormal, 0);
+        if (texcoord == nullptr)
+            return false;
+
+        for (std::uint32_t i = 0; i < buffer.vertex_count; ++i)
+        {
+            const FloatVertex& vertex = vertices[i];
+            ++stats.vertices;
+
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                const float uv = vertex.uv[axis];
+                if (!std::isfinite(uv))
+                {
+                    ++stats.not_finite;
+                    continue;
+                }
+                /* s24: +-32 tiles from the s16 part, plus a fraction below 1. */
+                if (uv < -32.5f || uv > 32.5f)
+                    ++stats.out_of_range;
+            }
+            stats.min_u = std::min(stats.min_u, vertex.uv[0]);
+            stats.max_u = std::max(stats.max_u, vertex.uv[0]);
+            stats.min_v = std::min(stats.min_v, vertex.uv[1]);
+            stats.max_v = std::max(stats.max_v, vertex.uv[1]);
+
+            /* Independent decode: little-endian s16 texcoord and the alpha byte
+             * where a little-endian D3DCOLOR keeps it (last). */
+            const unsigned char* const at = stored.data() + std::size_t(i) * buffer.stride;
+            const std::int16_t u = (std::int16_t)(unsigned(at[texcoord->offset]) | (unsigned(at[texcoord->offset + 1]) << 8));
+            const std::int16_t v = (std::int16_t)(unsigned(at[texcoord->offset + 2]) | (unsigned(at[texcoord->offset + 3]) << 8));
+            const float fraction_u = tangent != nullptr ? float(at[tangent->offset + 3]) : 0.0f;
+            const float fraction_v = binormal != nullptr ? float(at[binormal->offset + 3]) : 0.0f;
+            const float expected_u = (float(u) + fraction_u) * kDiffuseUVScale;
+            const float expected_v = (float(v) + fraction_v) * kDiffuseUVScale;
+
+            if (std::fabs(expected_u - vertex.uv[0]) > 1.0e-6f || std::fabs(expected_v - vertex.uv[1]) > 1.0e-6f)
+                ++stats.mismatch;
+        }
+    }
+    return true;
+}
+
 void print_unconverted_position(Reader& source, const VertexBuffer& buffer, unsigned int position_offset)
 {
     unsigned char vertex[12];
@@ -413,6 +509,17 @@ int main(int argc, char** argv)
     }
     check(payload_ok, "every vertex payload converts with its own declaration", 1, payload_ok ? 1 : 0);
     check(payload.insane == 0, "every converted vertex position is a sane coordinate", (long long)payload.insane, 0);
+
+    /* The demo binds position + diffuse UV only; check the conversion and the
+     * 24-bit UV rule against an independent little-endian decode. */
+    UVStats uv;
+    const bool uv_ok = vertex_repack_stats(geom_source, geom, uv);
+    check(uv_ok, "every vertex buffer converts to the float layout", 1, uv_ok ? 1 : 0);
+    check(uv.mismatch == 0, "the float UVs match a direct little-endian decode", (long long)uv.mismatch, 0);
+    check(uv.not_finite == 0, "every float UV is finite", (long long)uv.not_finite, 0);
+    check(uv.out_of_range == 0, "every float UV is inside the s24 range (+-32 tiles)", (long long)uv.out_of_range, 0);
+    std::printf("  note %llu vertices, diffuse UV u %.3f..%.3f, v %.3f..%.3f (tiles)\n", uv.vertices,
+        double(uv.min_u), double(uv.max_u), double(uv.min_v), double(uv.max_v));
 
     std::size_t out_of_buffer = 0;
     std::size_t bad_index_ranges = 0;
