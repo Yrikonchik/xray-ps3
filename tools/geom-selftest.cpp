@@ -772,6 +772,11 @@ void test_vertex_repack()
     check(!ps3geom::repack_vertices(payload.data(), payload.size(), no_position, rejected, error),
           "a position that is not float3 is rejected");
 
+    ps3geom::VertexBuffer float_tangent = buffer;
+    float_tangent.decl[1].type = ps3geom::VertexType::Float4;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size(), float_tangent, rejected, error),
+          "a tangent that is not a D3DCOLOR is rejected");
+
     ps3geom::VertexBuffer out_of_stride = buffer;
     out_of_stride.decl[3].offset = 26;
     check(!ps3geom::repack_vertices(payload.data(), payload.size(), out_of_stride, rejected, error),

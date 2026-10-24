@@ -8,9 +8,10 @@
  *
  * What this module answers is the question the texture budget depends on: which
  * pixel format the game's textures are in. The RSX samples DXT1/DXT3/DXT5
- * natively (GCM_TEXTURE_FORMAT_COMPRESSED_DXT1 and friends), so if the archives
- * are DXT there is no PPU decode step and no uncompressed copy in memory at
- * all - the compressed bytes go straight to RSX memory.
+ * natively (GCM_TEXTURE_FORMAT_DXT1/_DXT23/_DXT45, rsx/gcm_sys.h:262-266 - there
+ * is no "COMPRESSED_DXT1"), so if the archives are DXT there is no PPU decode
+ * step and no uncompressed copy in memory at all - the compressed bytes go
+ * straight to RSX memory.
  *
  * Deliberately free of xrCore and PSL1GHT so tools/dds-selftest.cpp can build
  * it with the host compiler and check it against synthetic headers.
