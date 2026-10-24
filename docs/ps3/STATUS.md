@@ -2517,3 +2517,51 @@ Next, in the order already agreed: **trees (MT7/MT11)**, which need per-instance
 transforms from `OGF_TREEDEF2` - new shared parsing work on `master` first, and
 the containers are already proven shared (79 and 97 distinct tuples for 4,510
 visuals).
+
+## 2026-10-24 - Milestone 6, step 15: measuring the 30 fps instead of guessing (built, not yet run)
+
+Two fixes aimed at the 30 fps lock changed nothing measurable: moving
+`rsxInvalidateTextureCache` out of `bind_texture`, and sorting draws lightmap-first
+(binds 720 -> 395, frame rate identical at a locked 30.0). So this step stops
+guessing and measures, in one run, with no screenshot needed to interpret it.
+
+- **Draw-loop timing.** `CLOCK_MONOTONIC` is the PPU timebase through the ps3compat
+  shim, so it is sub-millisecond; the 5 s line now reads
+  `frame N: X fps, B binds, draw loop A ms of T ms`. If A is most of T the cost is
+  submission or fill; if A is small, the frame time is in presentation and the
+  renderer is innocent. That single number decides which of the two remaining
+  hypotheses to chase.
+- **Culling probe** (DEMO.md entry 1, rewritten). Three phases of 100 frames:
+  culling off, `GCM_FRONTFACE_CCW`, `GCM_FRONTFACE_CW` (with
+  `rsxSetCullFace(GCM_CULL_BACK)`). Each phase reports its own frame rate, and the
+  two culled phases also report the framebuffer coverage from the existing readback
+  (entry 8). The correct winding keeps coverage and, if fill is the cost, doubles
+  the rate; the wrong one collapses coverage. Culling is off outside the probe, so
+  the picture is unchanged if the probe is inconclusive.
+
+The two hypotheses this separates:
+1. **Fill** - no culling and no frustum culling means every back-facing triangle of
+   the level is rasterised with three texture samples each, for a camera that orbits
+   outside the level. Culling should then halve the frame time, and the probe's
+   coverage keeps the picture identical.
+2. **Texture memory traffic** - 11 lightmap pages of 1 MiB (plus one of 4 MiB) against
+   a small RSX texture cache; each draw touching a different page pays a miss. The
+   lightmap-first sort should already have helped here, and did not, which argues
+   against it - but the draw-loop timing will show whether the cost is even in the
+   draw path.
+
+Package: `ps3_demo.gnpdrm.pkg` 706,608 B, `USRDIR/EBOOT.BIN` 690,992 B.
+
+Expected log next run:
+    frame 30+: frame N: 30.0 fps, 395 texture binds, draw loop A ms of 33.3 ms
+    cull phase 1: 100 frames in ... ms (30.0 fps)
+    framebuffer 1: ... 6.x % of 921600 pixels differ          (culling off)
+    cull phase 2: 100 frames in ... ms (?? fps)
+    framebuffer 1: ... (coverage with CCW: same as off = right winding)
+    cull phase 3: 100 frames in ... ms (?? fps)
+    framebuffer 1: ... (coverage with CW: near zero = wrong winding)
+
+If the coverage holds in phase 2 and the rate doubles, the winding is CCW and fill
+was the whole story - then culling goes on permanently and the probe comes out.
+If the draw loop is only a few ms of the 33, the next step is to time the flip and
+the wait, because the renderer is not the cost.
