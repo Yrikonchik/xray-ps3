@@ -1,0 +1,68 @@
+/*
+ * Level vertex payload -> the float layout the demo's vertex program binds.
+ *
+ * level.geom stores 32-byte vertices with the position as float3 but the
+ * texcoords as s16 and the UV fraction inside the alpha bytes of two
+ * D3DCOLOR elements (see level_textures.h and the engine's
+ * src/Common/OGF_GContainer_Vertices.hpp). The RSX can fetch all of that
+ * natively - but PSL1GHT exposes only two vertex fetch types
+ * (GCM_VERTEX_DATA_TYPE_F32 = 2 and _U8 = 4, see rsx/gcm_sys.h and the
+ * NV40TCL_VTXFMT_TYPE_* values in rsx/nv40.h), and neither of them is s16.
+ *
+ * So the demo converts each vertex buffer into float vertices on the PPU:
+ * position + diffuse UV, 20 bytes. That is not a lossy shortcut in any way
+ * that matters here - it *shrinks* the geometry (1.17 M vertices: 37.3 MB
+ * native -> 23.3 MB float) because the normal, tangent, binormal, colour and
+ * lightmap UV are not bound by an unlit demo - and it keeps every byte order
+ * and UV question testable on the host instead of on the console.
+ *
+ * The conversion reads a payload that is in big-endian (RSX) byte order, i.e.
+ * after ps3geom::swap_vertex_payload(), which is what the console has in its
+ * staging buffer. Every value is assembled from bytes rather than reinterpreted
+ * from memory, so the function means the same thing on the big-endian PPU and
+ * on a little-endian host - which is what lets tools/level-verify.cpp check it
+ * against the real level files. xrCore-free and PSL1GHT-free, like the rest of
+ * ps3geom.
+ */
+
+#ifndef PS3GEOM_VERTEX_REPACK_H
+#define PS3GEOM_VERTEX_REPACK_H
+
+#include "level_format.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ps3geom
+{
+// Position and diffuse UV of one vertex. 20 bytes, no padding.
+struct FloatVertex
+{
+    float position[3];
+    float uv[2];
+};
+
+constexpr std::uint32_t kFloatVertexStride = 20;
+
+static_assert(sizeof(FloatVertex) == kFloatVertexStride, "the vertex program binds 20 bytes per vertex");
+
+// The engine's 24-bit diffuse UV rule
+// (r1v_lmap_unpacked::operator=): the s16 texcoord is in units of 1/1024 of a
+// texture tile and its low 8 bits are the alpha bytes of the tangent and
+// binormal D3DCOLOR elements.
+constexpr float kDiffuseUVScale = 32.0f / 32768.0f;
+
+// Converts one vertex buffer's payload (big-endian / RSX byte order) into float
+// vertices.
+// `out` is resized to buffer.vertex_count. Fails with a reason in `error` when
+// the declaration has no float3 position, no texcoord0, a texcoord type other
+// than s16 pairs, an element outside the stride, or a payload shorter than
+// vertex_count * stride.
+bool repack_vertices(const std::uint8_t* payload, std::size_t size, const VertexBuffer& buffer,
+                     std::vector<FloatVertex>& out, std::string& error);
+
+} // namespace ps3geom
+
+#endif // PS3GEOM_VERTEX_REPACK_H
