@@ -2193,7 +2193,7 @@ Memory: RSX ~94 MiB of 256 (23.3 vertices + 18.4 indices + ~42 textures + 10.5
 display); the staging buffer grows from 4 to 8 MiB in main RAM for the largest
 chain (2048x2048 DXT5 + mips = 5.3 MiB).
 
-Package: `ps3_demo.gnpdrm.pkg` 700,272 B, `USRDIR/EBOOT.BIN` 687,344 B.
+Package: `ps3_demo.gnpdrm.pkg` 700,272 B, `USRDIR/EBOOT.BIN` 684,656 B.
 
 Expected in the log next run:
     texture 1: DXT5 256x64 DXT45, 6 mips, 20480 bytes, pitch 1024
