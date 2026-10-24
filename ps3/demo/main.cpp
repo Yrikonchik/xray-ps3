@@ -1,31 +1,37 @@
 /*
- * Milestone 5 demo (branch ps3-demo): untextured l01_escape geometry on RSX.
+ * Milestone 6 demo (branch ps3-demo): textured l01_escape geometry on RSX.
  *
- * The level format work is finished on master (ps3/geom, docs/ps3/STATUS.md
- * step 5), so this program only does the presentation:
+ * The level format and texture work is finished on master (ps3/geom, ps3/tex,
+ * docs/ps3/STATUS.md), so this program only does the presentation:
  *
  *   1. video + RSX context + two frame buffers + a depth buffer,
  *   2. xrCore brings up the locator, which finds the game's .db archives,
- *   3. `level` (4 MB) is read whole and parsed for the visual -> container
- *      references, `level.geom` (57 MB) is streamed and its 19 vertex and 10
- *      index buffers are copied straight into RSX memory,
- *   4. every MT0/MT2 leaf visual is drawn as one indexed draw: the vertex
+ *   3. `level` (4 MB) is read whole and parsed for the visual -> container and
+ *      shader references, `level.geom` (57 MB) is streamed and its 19 vertex
+ *      buffers are converted to the demo's float layout (position + diffuse UV,
+ *      20 bytes) and its 10 index buffers copied into RSX memory,
+ *   4. the level's own diffuse textures (DXT1/3/5, straight from the archive
+ *      bytes, byte order fixed up for the RSX) are uploaded with their level-0
+ *      mip only,
+ *   5. every MT0/MT2 leaf visual is drawn as one indexed draw: the vertex
  *      attribute offset is (vb_offset + v_base * stride) and the index range is
  *      [i_base, i_base + i_count), which is exactly how the indices are
- *      relative to v_base (proved by tools/level-verify.cpp),
- *   5. the camera orbits the level's own bounding box, the colour is a height
- *      ramp, and the program exits after kDemoSeconds.
+ *      relative to v_base (proved by tools/level-verify.cpp), with the texture
+ *      its shader entry names,
+ *   6. the camera orbits the level's own bounding box and the program exits
+ *      after kDemoSeconds.
  *
  * Deliberately not done yet (each is a later step, see docs/ps3/DEMO.md):
  *   - trees (MT7/MT11): model space + per-instance transforms,
- *   - lighting, textures, sky, culling (both faces are drawn),
+ *   - lighting, lightmaps, mip chains, sky, culling (both faces are drawn),
  *   - per-visual culling: all 3,272 draws are issued every frame.
  *
  * Memory budget (720p):
  *   2 x 3.5 MiB colour + 3.5 MiB depth      = 10.5 MiB RSX
- *   19 VBs (36 MiB) + 10 IBs (18 MiB)       = 54.5 MiB RSX  (measured, logged)
- *   2 MiB command buffer + 4 MiB host       = 6 MiB main
- *   level (4 MB) + 8 MiB stream window      = 12 MiB main
+ *   geometry: 23.3 MiB vertices + 18.4 MiB indices = 41.7 MiB RSX
+ *   textures: 44 MiB (level 0 only, measured on hardware)
+ *   1 MiB command buffer + 8 MiB host       = 9 MiB main
+ *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging = 16 MiB main
  *
  * Output goes to stdout and /dev_hdd0/tmp/ps3_demo.log.
  */
@@ -41,6 +47,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -58,7 +65,11 @@
 #include "stream_reader.h"
 
 #include "level_format.h"
+#include "level_textures.h"
 #include "endian_swap.h"
+#include "vertex_repack.h"
+#include "dds.h"
+#include "rsx_texture.h"
 
 /* raw2h output: RSX microcode, compiled from ps3/demo/shaders/demo.{vcg,fcg}.
  * The generated headers have no extern "C", so the arrays are declared here. */
@@ -79,18 +90,28 @@ constexpr u32 kFrameBufferCount = 2;
 constexpr u32 kClearColourDepth = 0xffffff00;
 constexpr u32 kClearColour = 0x00101820;
 constexpr u32 kDemoSeconds = 60;
-constexpr u32 kVertexStride = 32; /* SoC R2 vertex: float3 position at 0 */
+/* The demo's own vertex layout (ps3/geom/vertex_repack.h): position float3 at
+ * byte 0, diffuse UV float2 at byte 12. level.geom's native 32-byte vertex
+ * cannot be bound: PSL1GHT exposes only F32 and U8 vertex fetch types, and the
+ * texcoord is s16 with the UV fraction inside two D3DCOLOR elements. */
+constexpr u32 kVertexStride = ps3geom::kFloatVertexStride;
+
+/* Largest level-0 texture in the game is 2048x2048 DXT5 = 4 MiB; the staging
+ * buffer the payload is converted in has to hold one of them. */
+constexpr u32 kTextureStagingBytes = 4u * 1024 * 1024;
 
 /* MT_NORMAL and MT_PROGRESSIVE: the two types whose vertices are baked world
  * space (docs/ps3/STATUS.md, step 5). */
 constexpr std::uint8_t kDrawableTypes[] = {0, 2};
 constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTypes[0]);
 
-/* PS3-DEMO: bring-up aids, see docs/ps3/DEMO.md entries 7 and 8.
- * kMarkerConstant gets its own fragment-constant buffer because the GPU may
- * still be reading a group's buffer when the marker sets its colour. */
+/* PS3-DEMO: bring-up aids, see docs/ps3/DEMO.md entries 7, 8 and 9. The marker
+ * and the DXT check quads each get their own fragment-constant buffer: the GPU
+ * may still be reading a buffer that was written for an earlier draw in the same
+ * frame, so no two draws that set different constants share one. */
 constexpr u32 kMarkerConstant = kDrawableGroupCount;
-constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 1;
+constexpr u32 kDxtConstant = kDrawableGroupCount + 1;
+constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 2;
 constexpr u32 kMarkerIndexCount = 3;
 constexpr u32 kMarkerVertexCount = 3;
 /* The frame whose readback is reported (0 = none). The first frames are
@@ -592,7 +613,59 @@ struct Draw
     std::uint32_t vertex_offset; // RSX offset of v_base's first vertex
     std::uint32_t index_offset;  // RSX offset of i_base's first index
     std::uint32_t index_count;
+    std::uint32_t texture_index; // index into g_textures
 };
+
+/* --- textures ----------------------------------------------------------- */
+
+constexpr u32 kNoTexture = 0xffffffffu;
+
+struct Texture
+{
+    u32 offset = 0;   // RSX memory offset of level 0
+    u32 pitch = 0;    // bytes of one line (a row of blocks when compressed)
+    u8 format = 0;    // GCM_TEXTURE_FORMAT_*
+    u16 width = 0;
+    u16 height = 0;
+    std::string alias; // fsgame alias it was opened under ($game_textures$ / $game_levels$)
+    std::string path;  // as resolved, for logging and the byte-order check
+};
+
+std::vector<Texture> g_textures;
+
+/* ps3tex::RsxFormat -> the GCM constant. The mapping lives here, not in
+ * ps3/tex, so that module stays buildable on the host (it has no PSL1GHT). */
+u8 gcm_texture_format(ps3tex::RsxFormat format)
+{
+    switch (format)
+    {
+    case ps3tex::RsxFormat::dxt1: return GCM_TEXTURE_FORMAT_DXT1;
+    case ps3tex::RsxFormat::dxt23: return GCM_TEXTURE_FORMAT_DXT23;
+    case ps3tex::RsxFormat::dxt45: return GCM_TEXTURE_FORMAT_DXT45;
+    case ps3tex::RsxFormat::a8r8g8b8: return GCM_TEXTURE_FORMAT_A8R8G8B8;
+    case ps3tex::RsxFormat::d8r8g8b8: return GCM_TEXTURE_FORMAT_D8R8G8B8;
+    case ps3tex::RsxFormat::r5g6b5: return GCM_TEXTURE_FORMAT_R5G6B5;
+    case ps3tex::RsxFormat::a1r5g5b5: return GCM_TEXTURE_FORMAT_A1R5G5B5;
+    case ps3tex::RsxFormat::none: break;
+    }
+    return 0;
+}
+
+/* gcmTexture.pitch is "the size of a texture line in bytes" (rsx/gcm_sys.h):
+ * one row of 4x4 blocks for a compressed texture, one row of pixels otherwise. */
+u32 texture_pitch(const ps3tex::Header& header)
+{
+    const u32 block_bytes = ps3tex::bytes_per_block(header.format);
+    if (block_bytes != 0)
+        return ((header.width + 3) / 4) * block_bytes;
+
+    switch (ps3tex::rsx_swap_unit(header.format))
+    {
+    case 4: return header.width * 4;
+    case 2: return header.width * 2;
+    default: return 0;
+    }
+}
 
 struct Group
 {
@@ -609,15 +682,16 @@ rsxFragmentProgram* g_fpo = nullptr;
 u32 g_vp_ucode_size = 0;
 void* g_vp_ucode = nullptr;
 rsxProgramConst* g_mvp_const = nullptr;
+rsxProgramAttrib* g_texcoord_attrib = nullptr;
 
 u32 g_fp_ucode_size = 0;
 void* g_fp_ucode = nullptr;
-rsxProgramConst* g_base_colour_const = nullptr;
-rsxProgramConst* g_height_range_const = nullptr;
+rsxProgramConst* g_flat_colour_const = nullptr;
+rsxProgramConst* g_tint_const = nullptr;
 
-/* Height range of everything drawn: the fragment program's colour ramp. */
-float g_level_min_y = 0.0f;
-float g_level_max_y = 0.0f;
+/* The texture unit the fragment program samples from: the index of its
+ * sampler2D parameter, which is what rsxLoadTexture() takes. */
+u8 g_texture_unit = 0;
 
 /* Fragment-program constant buffers: one per colour group (the colour is
  * rewritten between MT0 and MT2, and the GPU may still be reading the first)
@@ -629,11 +703,12 @@ u32 g_fp_offset[kFragmentConstantCount] = {};
  * program (rsxVertexProgramGetAttrib) instead of assuming ATTR0. */
 u32 g_position_attrib = GCM_VERTEX_ATTRIB_POS;
 
-/* PS3-DEMO: the clip-space marker triangle (entry 7 of docs/ps3/DEMO.md). */
+/* PS3-DEMO: the clip-space marker triangle (entry 7 of docs/ps3/DEMO.md). Its
+ * UVs are meaningless: the fragment program is told to output a flat colour. */
 struct MarkerVertex
 {
     float position[3];
-    float unused[5];
+    float uv[2];
 };
 static_assert(sizeof(MarkerVertex) == kVertexStride, "the marker vertex must match kVertexStride");
 
@@ -654,30 +729,43 @@ bool init_shaders()
     rsxVertexProgramGetUCode(g_vpo, &g_vp_ucode, &g_vp_ucode_size);
     g_mvp_const = rsxVertexProgramGetConst(g_vpo, "mvp");
 
+    g_texcoord_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexTexCoord");
     const rsxProgramAttrib* position_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexPosition");
-    if (position_attrib == nullptr)
+    if (position_attrib == nullptr || g_texcoord_attrib == nullptr)
     {
-        emit("[ps3] shaders: the vertex program has no vertexPosition attribute\n");
+        emit("[ps3] shaders: the vertex program is missing vertexPosition or vertexTexCoord\n");
         return false;
     }
     g_position_attrib = position_attrib->index;
 
     rsxFragmentProgramGetUCode(g_fpo, &g_fp_ucode, &g_fp_ucode_size);
-    g_base_colour_const = rsxFragmentProgramGetConst(g_fpo, "baseColour");
-    g_height_range_const = rsxFragmentProgramGetConst(g_fpo, "heightRange");
+    g_flat_colour_const = rsxFragmentProgramGetConst(g_fpo, "flatColour");
+    g_tint_const = rsxFragmentProgramGetConst(g_fpo, "tint");
 
-    /* Microcode lengths, not the blob sizes: the 320-byte vpo and 448-byte fpo
-     * carry the header and the constant/attribute tables in front of the code,
-     * so these numbers are always smaller (and are not a build mismatch). */
+    /* A sampler2D parameter is an *attrib* in the compiled program: its index is
+     * the texture unit rsxLoadTexture() binds to (PSL1GHT rsxtest does the
+     * same with its "texture" parameter). */
+    rsxProgramAttrib* const sampler = rsxFragmentProgramGetAttrib(g_fpo, "diffuseMap");
+    if (sampler == nullptr)
+    {
+        emit("[ps3] shaders: the fragment program has no diffuseMap sampler\n");
+        return false;
+    }
+    g_texture_unit = (u8)sampler->index;
+
+    /* Microcode lengths, not the blob sizes: the vpo and fpo carry the header
+     * and the constant/attribute tables in front of the code, so these numbers
+     * are always smaller (and are not a build mismatch). */
     emit("[ps3] shaders: vp microcode %u bytes, fp microcode %u bytes\n", (unsigned)g_vp_ucode_size,
         (unsigned)g_fp_ucode_size);
-    emit("[ps3] shaders: vertexPosition is attribute %u\n", (unsigned)g_position_attrib);
+    emit("[ps3] shaders: vertexPosition attribute %u, vertexTexCoord attribute %u, texture unit %u\n",
+        (unsigned)g_position_attrib, (unsigned)g_texcoord_attrib->index, (unsigned)g_texture_unit);
 
-    if (g_mvp_const == nullptr || g_base_colour_const == nullptr || g_height_range_const == nullptr)
+    if (g_mvp_const == nullptr || g_flat_colour_const == nullptr || g_tint_const == nullptr)
     {
-        emit("[ps3] shaders: a uniform is missing (mvp %d, baseColour %d, heightRange %d)\n",
-            g_mvp_const != nullptr ? 1 : 0, g_base_colour_const != nullptr ? 1 : 0,
-            g_height_range_const != nullptr ? 1 : 0);
+        emit("[ps3] shaders: a uniform is missing (mvp %d, flatColour %d, tint %d)\n",
+            g_mvp_const != nullptr ? 1 : 0, g_flat_colour_const != nullptr ? 1 : 0,
+            g_tint_const != nullptr ? 1 : 0);
         return false;
     }
 
@@ -702,8 +790,8 @@ bool init_shaders()
             return false;
         }
     }
-    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u)\n", (unsigned)g_fp_offset[0],
-        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant]);
+    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u %u)\n", (unsigned)g_fp_offset[0],
+        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant], (unsigned)g_fp_offset[kDxtConstant]);
     return true;
 }
 
@@ -783,6 +871,484 @@ bool init_marker()
         (unsigned)((volatile const u16*)(block + kMarkerIndexOffset))[1]);
     trace("marker: readback returned");
     return true;
+}
+
+/* Uploads the diffuse texture of every shader entry the drawable visuals use.
+ *
+ * The archive bytes are the texture: 95.8 % of this game's textures are DXT and
+ * the RSX decodes DXT1/DXT3/DXT5 in hardware (docs/ps3/STATUS.md, milestone 6),
+ * so the only conversion is the byte order (ps3/tex/rsx_texture.h). Level 0
+ * only for now - 44 MiB instead of 55 MiB with the mip chains, and one less
+ * unknown in the first textured frame. */
+bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_texture)
+{
+    shader_texture.assign(level.shaders.size(), kNoTexture);
+
+    /* Only the shader entries the drawable visuals actually use: that is the
+     * 255 base textures + 10 lightmaps measured on hardware (docs/ps3/STATUS.md),
+     * not every entry in the level's table. */
+    std::vector<bool> used(level.shaders.size(), false);
+    for (const ps3geom::Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || visual.shader_id >= used.size())
+            continue;
+        bool drawable = false;
+        for (std::uint8_t type : kDrawableTypes)
+            drawable = drawable || visual.type == type;
+        if (drawable)
+            used[visual.shader_id] = true;
+    }
+
+    void* staging = memalign(128, kTextureStagingBytes);
+    if (staging == nullptr)
+    {
+        emit("[ps3] out of memory for the %lu KiB texture staging buffer\n",
+            (unsigned long)(kTextureStagingBytes / 1024));
+        return false;
+    }
+    struct Guard
+    {
+        void* pointer = nullptr;
+        ~Guard() { free(pointer); }
+    } guard{staging};
+
+    std::map<std::string, u32> uploaded;
+    unsigned missing = 0;
+    unsigned unmapped = 0;
+    unsigned too_big = 0;
+    unsigned unreadable = 0;
+    std::size_t bytes = 0;
+    const u32 start = SDL_GetTicks();
+
+    for (std::size_t shader = 0; shader < level.shaders.size(); ++shader)
+    {
+        if (!used[shader])
+            continue;
+        const std::string name = ps3geom::base_texture_name(level.shaders[shader]);
+        if (name.empty())
+            continue;
+
+        const auto known = uploaded.find(name);
+        if (known != uploaded.end())
+        {
+            shader_texture[shader] = known->second;
+            continue;
+        }
+
+        std::string alias;
+        std::string path;
+        ps3geom::texture_path_for(name, kLevelDirName, alias, path);
+
+        CStreamReader* stream = FS.rs_open(alias.c_str(), path.c_str());
+        if (stream == nullptr)
+        {
+            ++missing;
+            emit("[ps3] texture missing: %s\n", path.c_str());
+            continue;
+        }
+
+        ps3tex::Header header;
+        const char* error = nullptr;
+        std::uint8_t header_bytes[128];
+        if (stream->length() < sizeof(header_bytes))
+        {
+            ++unreadable;
+            emit("[ps3] texture unreadable (shorter than a DDS header): %s\n", path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
+        stream->seek(0);
+        stream->r(header_bytes, sizeof(header_bytes));
+        if (!ps3tex::parse_header(header_bytes, sizeof(header_bytes), header, &error))
+        {
+            ++unreadable;
+            emit("[ps3] texture unreadable (%s): %s\n", error, path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
+
+        const ps3tex::RsxFormat format = ps3tex::rsx_format(header.format);
+        const u8 gcm_format = gcm_texture_format(format);
+        const std::size_t size = static_cast<std::size_t>(ps3tex::level0_bytes(header));
+        const u32 pitch = texture_pitch(header);
+        if (gcm_format == 0 || pitch == 0)
+        {
+            ++unmapped;
+            emit("[ps3] texture has no RSX format (%s): %s\n", ps3tex::format_name(header.format), path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
+        if (size > kTextureStagingBytes)
+        {
+            ++too_big;
+            emit("[ps3] texture too big for the staging buffer (%lu bytes): %s\n", (unsigned long)size,
+                path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
+
+        stream->seek(static_cast<int>(header.data_offset));
+        stream->r(staging, size);
+        const std::size_t converted =
+            ps3tex::swap_payload(staging, size, ps3tex::rsx_swap_unit(header.format));
+        if (converted != size)
+        {
+            ++unreadable;
+            emit("[ps3] texture payload is not a whole number of %u-byte units: %s\n",
+                (unsigned)ps3tex::rsx_swap_unit(header.format), path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
+
+        void* memory = gpu_alloc(size, "texture");
+        if (memory == nullptr)
+        {
+            FS.r_close(stream);
+            return false;
+        }
+        std::memcpy(memory, staging, size);
+
+        Texture texture;
+        if (rsxAddressToOffset(memory, &texture.offset) != 0)
+        {
+            emit("[ps3] rsxAddressToOffset failed for %s\n", path.c_str());
+            FS.r_close(stream);
+            return false;
+        }
+        texture.pitch = pitch;
+        texture.format = gcm_format;
+        texture.width = (u16)header.width;
+        texture.height = (u16)header.height;
+        texture.alias = alias;
+        texture.path = path;
+
+        uploaded[name] = (u32)g_textures.size();
+        shader_texture[shader] = (u32)g_textures.size();
+        g_textures.push_back(texture);
+        bytes += size;
+
+        emit("[ps3] texture %lu: %s %ux%u %s, %lu bytes, pitch %lu\n", (unsigned long)g_textures.size(),
+            ps3tex::format_name(header.format), (unsigned)header.width, (unsigned)header.height,
+            ps3tex::rsx_format_name(format), (unsigned long)size, (unsigned long)pitch);
+        FS.r_close(stream);
+    }
+
+    emit("[ps3] textures: %lu uploaded for %lu shader entries, %lu KiB, %lu missing, %lu unmapped, "
+         "%lu unreadable, %lu too big, in %lu ms\n",
+        (unsigned long)g_textures.size(), (unsigned long)level.shaders.size(), (unsigned long)(bytes / 1024),
+        (unsigned long)missing, (unsigned long)unmapped, (unsigned long)unreadable, (unsigned long)too_big,
+        (unsigned long)(SDL_GetTicks() - start));
+
+    if (g_textures.empty())
+    {
+        emit("[ps3] no texture uploaded, refusing to draw a textured frame\n");
+        return false;
+    }
+    return true;
+}
+
+/* Binds one texture to the fragment program's sampler. */
+void bind_texture(u32 index)
+{
+    if (index >= g_textures.size())
+        return;
+    const Texture& texture = g_textures[index];
+
+    gcmTexture description;
+    std::memset(&description, 0, sizeof(description));
+    description.format = (u8)(texture.format | GCM_TEXTURE_FORMAT_LIN);
+    description.mipmap = GCM_FALSE; /* level 0 only: no mip chain uploaded yet */
+    description.dimension = GCM_TEXTURE_DIMS_2D;
+    description.cubemap = GCM_FALSE;
+    description.remap = ((GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
+                         (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
+                         (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
+                         (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
+                         (GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
+                         (GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
+                         (GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
+                         (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT));
+    description.width = texture.width;
+    description.height = texture.height;
+    description.depth = 1;
+    description.location = GCM_LOCATION_RSX;
+    description.pitch = texture.pitch;
+    description.offset = texture.offset;
+
+    rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
+    rsxLoadTexture(g_context, g_texture_unit, &description);
+    rsxTextureControl(g_context, g_texture_unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+    rsxTextureFilter(g_context, g_texture_unit, 0, GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR,
+        GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+    /* The level tiles its textures: diffuse UVs span +-32 tiles, so REPEAT is
+     * the only correct wrap mode. */
+    rsxTextureWrapMode(g_context, g_texture_unit, GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, 0,
+        GCM_TEXTURE_ZFUNC_LESS, 0);
+}
+
+/* --- PS3-DEMO: the DXT payload byte order (docs/ps3/DEMO.md, entry 9) -----
+ *
+ * ps3/tex/rsx_texture.h derives the byte order from the RSX reading texel words
+ * big-endian: reverse each 32-bit word of a block. The alternative model is
+ * that the 16-bit fields are big-endian too, which differs only in the endpoint
+ * word of each block. Rather than spend two console runs, both variants are
+ * uploaded and drawn side by side at 1:1 with point sampling, and each is
+ * compared against a CPU decode of the same bytes. The winner is the model the
+ * rest of the port uses. */
+
+constexpr u32 kDxtQuadPixels = 16; /* 16x16 pixels over 4x4 texels: 4 px per texel */
+constexpr u32 kDxtQuadTexels = 4;
+constexpr u32 kDxtQuadAX = 0;
+constexpr u32 kDxtQuadBX = 16;
+constexpr u32 kDxtQuadY = 0;
+constexpr u32 kDxtVertexCount = 8;
+constexpr u32 kDxtIndexCount = 12;
+constexpr u32 kDxtBlockBytes = 4096;
+constexpr u32 kDxtIndexOffset = 128;
+
+u32 g_dxt_vertex_offset = 0;
+u32 g_dxt_index_offset = 0;
+u32 g_dxt_texture[2] = {kNoTexture, kNoTexture}; /* A = 32-bit-word model, B = 16-bit-field model */
+u32 g_dxt_expected[16] = {};                     /* 0x00RRGGBB, decoded on the PPU from the file */
+bool g_dxt_ready = false;
+
+/* DXT1 block -> 16 pixels, read little-endian exactly as the .dds file stores
+ * them (independent of what the upload does to the bytes). */
+void dxt1_decode_block(const std::uint8_t* block, u32 out[16])
+{
+    const auto le16 = [](const std::uint8_t* at) { return (u32)at[0] | ((u32)at[1] << 8); };
+    const auto expand = [](u32 colour) {
+        const u32 r = (colour >> 11) & 0x1f;
+        const u32 g = (colour >> 5) & 0x3f;
+        const u32 b = colour & 0x1f;
+        return (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 3) | (b >> 2));
+    };
+    /* (wa * a + wb * b) / w, per channel. */
+    const auto mix = [](u32 a, u32 b, u32 wa, u32 wb, u32 w) {
+        u32 result = 0;
+        for (int shift = 0; shift < 24; shift += 8)
+        {
+            const u32 ca = (a >> shift) & 0xff;
+            const u32 cb = (b >> shift) & 0xff;
+            result |= (((wa * ca + wb * cb) / w) & 0xff) << shift;
+        }
+        return result;
+    };
+
+    const u32 c0 = le16(block);
+    const u32 c1 = le16(block + 2);
+    const u32 indices = (u32)block[4] | ((u32)block[5] << 8) | ((u32)block[6] << 16) | ((u32)block[7] << 24);
+
+    u32 palette[4] = {expand(c0), expand(c1), 0, 0};
+    if (c0 > c1)
+    {
+        palette[2] = mix(palette[0], palette[1], 2, 1, 3);
+        palette[3] = mix(palette[0], palette[1], 1, 2, 3);
+    }
+    else
+    {
+        palette[2] = mix(palette[0], palette[1], 1, 1, 2);
+        palette[3] = 0; /* transparent black in 3-colour mode */
+    }
+    for (int pixel = 0; pixel < 16; ++pixel)
+        out[pixel] = palette[(indices >> (2 * pixel)) & 3];
+}
+
+/* Uploads a second copy of one texture with the alternative byte order, builds
+ * the two 1:1 quads and decodes the reference block. */
+bool init_dxt_check()
+{
+    trace("dxt: choosing a DXT1 texture");
+
+    u32 source = kNoTexture;
+    for (u32 i = 0; i < g_textures.size(); ++i)
+    {
+        const Texture& texture = g_textures[i];
+        if (texture.format != GCM_TEXTURE_FORMAT_DXT1)
+            continue;
+        if (texture.width > 512 || texture.height > 512)
+            continue;
+        source = i;
+        break;
+    }
+    if (source == kNoTexture)
+    {
+        emit("[ps3] dxt: no DXT1 texture of at most 512x512 to check\n");
+        return false;
+    }
+
+    const Texture& texture = g_textures[source];
+    /* Copied out because g_textures is appended to below, which may move it. */
+    const u16 check_width = texture.width;
+    const u16 check_height = texture.height;
+    const std::size_t size = std::size_t(texture.pitch) * ((texture.height + 3) / 4);
+    emit("[ps3] dxt: checking %s (%ux%u, %lu bytes)\n", texture.path.c_str(), (unsigned)check_width,
+        (unsigned)check_height, (unsigned long)size);
+
+    std::uint8_t* staging = static_cast<std::uint8_t*>(memalign(128, size));
+    if (staging == nullptr)
+    {
+        emit("[ps3] dxt: out of memory for the payload\n");
+        return false;
+    }
+    struct Guard
+    {
+        void* pointer = nullptr;
+        ~Guard() { free(pointer); }
+    } guard{staging};
+
+    /* Read the payload back out of the archive (file byte order). */
+    CStreamReader* stream = FS.rs_open(texture.alias.c_str(), texture.path.c_str());
+    if (stream == nullptr)
+    {
+        emit("[ps3] dxt: cannot reopen %s\n", texture.path.c_str());
+        return false;
+    }
+    std::uint8_t header_bytes[128];
+    stream->seek(0);
+    stream->r(header_bytes, sizeof(header_bytes));
+    ps3tex::Header header;
+    const char* error = nullptr;
+    if (!ps3tex::parse_header(header_bytes, sizeof(header_bytes), header, &error))
+    {
+        emit("[ps3] dxt: %s\n", error);
+        FS.r_close(stream);
+        return false;
+    }
+    stream->seek(static_cast<int>(header.data_offset));
+    stream->r(staging, size);
+    FS.r_close(stream);
+
+    /* The reference: the first block, decoded from the file bytes. */
+    dxt1_decode_block(staging, g_dxt_expected);
+
+    /* Variant A is what the level already samples; variant B swaps the two
+     * 16-bit halves of every block's endpoint word. */
+    ps3tex::swap_payload(staging, size, 4);
+    for (std::size_t at = 0; at + 8 <= size; at += 8)
+    {
+        const std::uint8_t low = staging[at + 0];
+        const std::uint8_t high = staging[at + 1];
+        staging[at + 0] = staging[at + 2];
+        staging[at + 1] = staging[at + 3];
+        staging[at + 2] = low;
+        staging[at + 3] = high;
+    }
+
+    void* memory = gpu_alloc(size, "dxt check texture");
+    if (memory == nullptr)
+        return false;
+    std::memcpy(memory, staging, size);
+
+    Texture variant_b = texture;
+    variant_b.path += " (16-bit-field byte order)";
+    if (rsxAddressToOffset(memory, &variant_b.offset) != 0)
+    {
+        emit("[ps3] dxt: rsxAddressToOffset failed\n");
+        return false;
+    }
+    g_dxt_texture[0] = source;
+    g_dxt_texture[1] = (u32)g_textures.size();
+    g_textures.push_back(variant_b);
+
+    /* Two quads in the float vertex layout, drawn with an identity mvp. */
+    const float u1 = float(kDxtQuadTexels) / float(check_width);
+    const float v1 = float(kDxtQuadTexels) / float(check_height);
+    const auto ndc_x = [](float pixels) { return pixels * 2.0f / float(g_display_width) - 1.0f; };
+    const auto ndc_y = [](float pixels) { return 1.0f - pixels * 2.0f / float(g_display_height); };
+
+    ps3geom::FloatVertex vertices[kDxtVertexCount];
+    std::memset(vertices, 0, sizeof(vertices));
+    const u32 left[2] = {kDxtQuadAX, kDxtQuadBX};
+    for (u32 quad = 0; quad < 2; ++quad)
+    {
+        const float x0 = ndc_x(float(left[quad]));
+        const float x1 = ndc_x(float(left[quad] + kDxtQuadPixels));
+        const float y0 = ndc_y(float(kDxtQuadY));
+        const float y1 = ndc_y(float(kDxtQuadY + kDxtQuadPixels));
+        const float corners[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+        const float uvs[4][2] = {{0.0f, 0.0f}, {u1, 0.0f}, {u1, v1}, {0.0f, v1}};
+        for (u32 corner = 0; corner < 4; ++corner)
+        {
+            ps3geom::FloatVertex& vertex = vertices[quad * 4 + corner];
+            vertex.position[0] = corners[corner][0];
+            vertex.position[1] = corners[corner][1];
+            vertex.position[2] = 0.0f; /* NDC z = 0: in front of the level */
+            vertex.uv[0] = uvs[corner][0];
+            vertex.uv[1] = uvs[corner][1];
+        }
+    }
+    u16 indices[kDxtIndexCount] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+
+    std::uint8_t* block = static_cast<std::uint8_t*>(rsxMemalign(64, kDxtBlockBytes));
+    if (block == nullptr)
+    {
+        emit("[ps3] dxt: out of RSX memory\n");
+        return false;
+    }
+    std::memcpy(block, vertices, sizeof(vertices));
+    std::memcpy(block + kDxtIndexOffset, indices, sizeof(indices));
+
+    u32 block_offset = 0;
+    if (rsxAddressToOffset(block, &block_offset) != 0)
+    {
+        emit("[ps3] dxt: rsxAddressToOffset failed for the quads\n");
+        return false;
+    }
+    g_dxt_vertex_offset = block_offset;
+    g_dxt_index_offset = block_offset + kDxtIndexOffset;
+    g_dxt_ready = true;
+
+    emit("[ps3] dxt: quads ready, expected first texel 0x%06x, second 0x%06x, block 0x%06x\n",
+        (unsigned)g_dxt_expected[0], (unsigned)g_dxt_expected[1], (unsigned)g_dxt_expected[4]);
+    return true;
+}
+
+/* Compares the two quads' pixels against the CPU decode. */
+void report_dxt_check(u32 index)
+{
+    if (!g_dxt_ready)
+        return;
+    wait_rsx_idle();
+
+    const u32* pixels = static_cast<const u32*>(g_color_buffer[index]);
+    const u32 stride = g_color_pitch / 4;
+    const u32 left[2] = {kDxtQuadAX, kDxtQuadBX};
+
+    for (u32 variant = 0; variant < 2; ++variant)
+    {
+        u32 matches = 0;
+        u32 worst = 0;
+        for (u32 ty = 0; ty < kDxtQuadTexels; ++ty)
+        {
+            for (u32 tx = 0; tx < kDxtQuadTexels; ++tx)
+            {
+                /* Well inside the 4x4 pixels that share one texel. */
+                const u32 x = left[variant] + tx * (kDxtQuadPixels / kDxtQuadTexels) + 1;
+                const u32 y = kDxtQuadY + ty * (kDxtQuadPixels / kDxtQuadTexels) + 1;
+                const u32 got = pixels[std::size_t(y) * stride + x] & 0x00ffffffu;
+                const u32 want = g_dxt_expected[ty * kDxtQuadTexels + tx];
+                u32 error = 0;
+                for (int shift = 0; shift < 24; shift += 8)
+                {
+                    const int a = int((got >> shift) & 0xff);
+                    const int b = int((want >> shift) & 0xff);
+                    error = std::max(error, (u32)(a > b ? a - b : b - a));
+                }
+                if (error <= 2)
+                    ++matches;
+                worst = std::max(worst, error);
+            }
+        }
+        emit("[ps3] dxt check %c (%s byte order): %u of %u texels match, worst channel error %u\n",
+            variant == 0 ? 'A' : 'B', variant == 0 ? "32-bit word" : "16-bit field", (unsigned)matches,
+            (unsigned)(kDxtQuadTexels * kDxtQuadTexels), (unsigned)worst);
+    }
+
+    const u32 first_a = pixels[std::size_t(kDxtQuadY + 1) * stride + kDxtQuadAX + 1] & 0x00ffffffu;
+    const u32 first_b = pixels[std::size_t(kDxtQuadY + 1) * stride + kDxtQuadBX + 1] & 0x00ffffffu;
+    emit("[ps3] dxt check: expected 0x%06x, A read 0x%06x, B read 0x%06x\n", (unsigned)g_dxt_expected[0],
+        (unsigned)first_a, (unsigned)first_b);
 }
 
 bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3])
@@ -873,7 +1439,11 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
      * it comes out of the archive - see docs/ps3/STATUS.md, step 7. The swap
      * runs on a cached staging buffer: RSX memory is mapped uncached, so
      * reading it back to convert in place would be the slow way round. One
-     * buffer, sized for the largest payload, serves all 29 of them. */
+     * buffer, sized for the largest payload, serves all 29 of them.
+     *
+     * A second buffer holds the float vertices the repack produces (position +
+     * diffuse UV, 20 bytes); the native payload and its conversion are alive at
+     * the same time. */
     std::size_t staging_size = 0;
     for (const ps3geom::VertexBuffer& buffer : geometry.vertex_buffers)
         staging_size = std::max(staging_size, static_cast<std::size_t>(buffer.data_size));
@@ -889,8 +1459,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     }
     emit("[ps3] >> upload: staging buffer %lu KiB at %lx\n", (unsigned long)(staging_size / 1024),
         (unsigned long)(std::uintptr_t)staging);
-    /* Every failure path below returns early; the size is stated as a budget
-     * (2,048 KiB for l01_escape), so it is always released. */
+    /* Every failure path below returns early; the sizes are stated as a budget
+     * (2,048 KiB for l01_escape), so they are always released. */
     struct StagingGuard
     {
         void* pointer = nullptr;
@@ -907,66 +1477,48 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     std::size_t total_uploaded = 0;
     const u32 upload_start = SDL_GetTicks();
 
+    std::vector<ps3geom::FloatVertex> float_vertices;
     for (std::size_t i = 0; i < geometry.vertex_buffers.size(); ++i)
     {
         const ps3geom::VertexBuffer& source = geometry.vertex_buffers[i];
         GpuBuffer& target = vertex_buffers[i];
 
-        /* The draw loop binds one stride for every buffer. l01_escape uses 32
-         * bytes for all 19 of them; a level that does not is not drawable by
-         * this program. */
-        if (source.stride != kVertexStride)
-        {
-            emit("[ps3] vertex buffer %lu has stride %lu, the demo binds %lu\n", (unsigned long)i,
-                (unsigned long)source.stride, (unsigned long)kVertexStride);
-            return false;
-        }
+        const std::size_t converted_size = std::size_t(source.vertex_count) * kVertexStride;
+        emit("[ps3] >> vertex buffer %lu/%lu: %lu vertices, %lu native -> %lu float bytes\n",
+            (unsigned long)(i + 1), (unsigned long)geometry.vertex_buffers.size(),
+            (unsigned long)source.vertex_count, (unsigned long)source.data_size, (unsigned long)converted_size);
 
-        target.size = source.data_size;
-        emit("[ps3] >> vertex buffer %lu/%lu: %lu bytes\n", (unsigned long)(i + 1),
-            (unsigned long)geometry.vertex_buffers.size(), (unsigned long)source.data_size);
-        target.memory = gpu_alloc(source.data_size, "vertex buffer");
-        if (target.memory == nullptr)
-            return false;
         if (!geom_source.read(source.data_offset, staging, source.data_size))
         {
             emit("[ps3] reading vertex buffer %lu failed\n", (unsigned long)i);
             return false;
         }
+        /* File byte order -> the order the RSX (and the PPU) reads. */
         if (!ps3geom::swap_vertex_payload(staging, source.vertex_count, source.stride, source.decl, 0))
         {
             emit("[ps3] vertex buffer %lu: declaration does not convert\n", (unsigned long)i);
             return false;
         }
 
-        /* Read the converted positions back on the PPU, which is big-endian
-         * like the RSX: the same four bytes give the same float as the GPU
-         * fetches. A byte order mistake shows up here, before the first frame,
-         * instead of as a triangle soup. */
-        unsigned int position_offset = 0;
-        bool have_position = false;
-        for (const ps3geom::DeclElement& element : source.decl)
+        /* Position + the engine's 24-bit diffuse UV, as floats: the RSX can only
+         * be given F32/U8 attributes through PSL1GHT, so the packed s16 form is
+         * unpacked here (ps3/geom/vertex_repack.h). */
+        std::string repack_error;
+        if (!ps3geom::repack_vertices(static_cast<const std::uint8_t*>(staging), source.data_size, source,
+                float_vertices, repack_error))
         {
-            if (element.stream == 0 && element.usage == ps3geom::VertexUsage::Position)
-            {
-                position_offset = element.offset;
-                have_position = true;
-                break;
-            }
-        }
-        if (!have_position || position_offset + 12 > source.stride)
-        {
-            emit("[ps3] vertex buffer %lu has no usable position element\n", (unsigned long)i);
+            emit("[ps3] vertex buffer %lu: %s\n", (unsigned long)i, repack_error.c_str());
             return false;
         }
-        const unsigned char* bytes = static_cast<const unsigned char*>(staging);
-        for (u32 vertex = 0; vertex < source.vertex_count; ++vertex)
+
+        /* The converted positions are read back on the PPU, which is
+         * big-endian like the RSX: a byte order or layout mistake shows up here,
+         * before the first frame, instead of as a triangle soup. */
+        for (const ps3geom::FloatVertex& vertex : float_vertices)
         {
-            const unsigned char* at = bytes + std::size_t(vertex) * source.stride + position_offset;
             for (int axis = 0; axis < 3; ++axis)
             {
-                float value = 0.0f;
-                std::memcpy(&value, at + axis * 4, sizeof(value));
+                const float value = vertex.position[axis];
                 /* False for NaN and for both infinities. */
                 if (!(value >= -100000.0f && value <= 100000.0f))
                 {
@@ -978,13 +1530,17 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             }
         }
 
-        std::memcpy(target.memory, staging, source.data_size);
+        target.size = converted_size;
+        target.memory = gpu_alloc(converted_size, "vertex buffer");
+        if (target.memory == nullptr)
+            return false;
+        std::memcpy(target.memory, float_vertices.data(), converted_size);
         if (rsxAddressToOffset(target.memory, &target.offset) != 0)
         {
             emit("[ps3] rsxAddressToOffset failed for vertex buffer %lu\n", (unsigned long)i);
             return false;
         }
-        total_uploaded += source.data_size;
+        total_uploaded += converted_size;
     }
 
     for (std::size_t i = 0; i < geometry.index_buffers.size(); ++i)
@@ -1028,12 +1584,18 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     }
     report_memory("after upload");
 
+    /* --- textures ------------------------------------------------------- */
+
+    trace("textures: uploading the level's diffuse set");
+    std::vector<u32> shader_texture;
+    if (!upload_textures(level, shader_texture))
+        return false;
+    report_memory("after textures");
+
     /* --- build the draw lists ------------------------------------------- */
 
     groups.resize(kDrawableGroupCount);
     bool has_bbox = false;
-    g_level_min_y = 0.0f;
-    g_level_max_y = 0.0f;
 
     for (u32 group = 0; group < kDrawableGroupCount; ++group)
     {
@@ -1066,6 +1628,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             draw.vertex_offset = vertex_buffers[visual.vb_index].offset + visual.v_base * kVertexStride;
             draw.index_offset = index_buffers[visual.ib_index].offset + visual.i_base * 2;
             draw.index_count = visual.i_count;
+            draw.texture_index = visual.shader_id < shader_texture.size() ? shader_texture[visual.shader_id]
+                                                                         : kNoTexture;
             groups[group].draws.push_back(draw);
             groups[group].triangle_count += visual.i_count / 3;
 
@@ -1079,8 +1643,6 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     bbox_min[axis] = visual.bb_min[axis];
                     bbox_max[axis] = visual.bb_max[axis];
                 }
-                g_level_min_y = visual.bb_min[1];
-                g_level_max_y = visual.bb_max[1];
                 has_bbox = true;
             }
             else
@@ -1092,10 +1654,6 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     if (visual.bb_max[axis] > bbox_max[axis])
                         bbox_max[axis] = visual.bb_max[axis];
                 }
-                if (visual.bb_min[1] < g_level_min_y)
-                    g_level_min_y = visual.bb_min[1];
-                if (visual.bb_max[1] > g_level_max_y)
-                    g_level_max_y = visual.bb_max[1];
             }
         }
     }
@@ -1153,24 +1711,32 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
 
+    u32 bound_texture = kNoTexture;
     for (u32 group = 0; group < groups.size(); ++group)
     {
-        /* PS3-DEMO: one colour per geometry kind, so MT0 and MT2 stay
-         * distinguishable without any lighting. */
-        const float colour[3] = {group == 0 ? 0.72f : 0.45f, group == 0 ? 0.70f : 0.62f,
-            group == 0 ? 0.66f : 0.35f};
-        const float height_range[4] = {g_level_min_y, g_level_max_y, 0.0f, 0.0f};
+        /* PS3-DEMO: a slight tint per geometry kind, so MT0 and MT2 stay
+         * distinguishable without any lighting. flatColour.a = 0 means "use the
+         * texture". */
+        const float tint[3] = {1.0f, 1.0f, 1.0f};
+        const float flat_colour[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_base_colour_const, colour, g_fp_offset[group],
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tint, g_fp_offset[group],
             GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_height_range_const, height_range, g_fp_offset[group],
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, flat_colour, g_fp_offset[group],
             GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
 
         for (const Draw& draw : groups[group].draws)
         {
+            if (draw.texture_index != bound_texture)
+            {
+                bind_texture(draw.texture_index);
+                bound_texture = draw.texture_index;
+            }
             rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, draw.vertex_offset, kVertexStride, 3,
                 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+            rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, draw.vertex_offset + 12,
+                kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, draw.index_offset, draw.index_count, GCM_INDEX_TYPE_16B,
                 GCM_LOCATION_RSX);
         }
@@ -1182,18 +1748,52 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     if (g_marker_ready)
     {
         const Mat4 identity = mat4_identity();
-        const float marker_colour[3] = {1.0f, 0.0f, 1.0f};
-        const float marker_height[4] = {-1000.0f, -1000.0f, 0.0f, 0.0f}; /* t saturates to 1 */
+        const float marker_colour[4] = {1.0f, 0.0f, 1.0f, 1.0f}; /* a = 1: flat, not the texture */
+        const float marker_tint[3] = {1.0f, 1.0f, 1.0f};
         rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, identity.m);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_base_colour_const, marker_colour,
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, marker_tint,
             g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_height_range_const, marker_height,
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, marker_colour,
             g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
+        /* The sampler still has to point at a valid texture even though the
+         * fragment program ignores it. */
+        if (bound_texture == kNoTexture && !g_textures.empty())
+            bind_texture(0);
         rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_marker_vertex_offset, kVertexStride, 3,
             GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, g_marker_vertex_offset + 12,
+            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
         rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, g_marker_index_offset, kMarkerIndexCount, GCM_INDEX_TYPE_16B,
             GCM_LOCATION_RSX);
+    }
+
+    /* PS3-DEMO: the two DXT byte-order quads, 1:1 and point sampled, in the top
+     * left corner (docs/ps3/DEMO.md, entry 9). */
+    if (g_dxt_ready)
+    {
+        const Mat4 identity = mat4_identity();
+        const float tint[3] = {1.0f, 1.0f, 1.0f};
+        const float flat_colour[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, identity.m);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tint, g_fp_offset[kDxtConstant],
+            GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, flat_colour,
+            g_fp_offset[kDxtConstant], GCM_LOCATION_RSX);
+        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kDxtConstant], GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_dxt_vertex_offset, kVertexStride, 3,
+            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, g_dxt_vertex_offset + 12,
+            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        for (u32 variant = 0; variant < 2; ++variant)
+        {
+            bind_texture(g_dxt_texture[variant]);
+            rsxTextureFilter(g_context, g_texture_unit, 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST,
+                GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, g_dxt_index_offset + variant * 6 * 2, 6,
+                GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+        }
+        bound_texture = g_dxt_texture[1];
     }
 }
 
@@ -1315,6 +1915,10 @@ int main()
         return demo_exit(1);
     }
 
+    /* PS3-DEMO: the DXT byte-order check needs the uploaded textures. */
+    if (!init_dxt_check())
+        emit("[ps3] demo: no DXT byte-order check this run\n");
+
     /* The marker is created late on purpose: it is an aid, and a fault in it
      * must not be able to hide the level, which is the thing being measured. */
     bool marker_initialised = kMarkerFrame == 0;
@@ -1361,6 +1965,8 @@ int main()
         {
             trace("frame 30: framebuffer readback");
             report_framebuffer(g_current_frame_buffer);
+            trace("frame 30: dxt byte-order check");
+            report_dxt_check(g_current_frame_buffer);
         }
 
         if (!marker_initialised && total_frames == kMarkerFrame)

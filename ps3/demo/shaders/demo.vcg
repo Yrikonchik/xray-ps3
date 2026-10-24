@@ -1,8 +1,10 @@
-// Vertex program for the untextured level demo.
+// Vertex program for the textured level demo.
 //
-// One draw = one visual from level's fsL_VISUALS. The vertex data is the
-// 32-byte SoC format (position float3 at offset 0); only the position is
-// bound, because nothing else is needed to show the geometry.
+// One draw = one visual from level's fsL_VISUALS. The vertex data is the demo's
+// float layout (ps3/geom/vertex_repack.h): position float3 at byte 0, diffuse
+// UV float2 at byte 12, 20 bytes per vertex. The UV already carries the
+// engine's 24-bit rule ((tc0 + fraction) / 1024, fraction in the tangent and
+// binormal alpha bytes), so none of the packed s16 form reaches the GPU.
 //
 // mvp is built on the PPU as projection * view (row major, so mul(mvp, v)
 // applies view then projection), the same convention as the PSL1GHT sample.
@@ -10,13 +12,14 @@
 void main
 (
 	float3 vertexPosition : POSITION,
+	float2 vertexTexCoord : TEXCOORD0,
 
 	uniform float4x4 mvp,
 
 	out float4 oPosition : POSITION,
-	out float3 oWorld : TEXCOORD0
+	out float2 oTexCoord : TEXCOORD0
 )
 {
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
-	oWorld = vertexPosition;
+	oTexCoord = vertexTexCoord;
 }

@@ -370,6 +370,7 @@ function(ps3_add_demo)
         xrCore
         xrMiscMath
         ps3geom
+        ps3tex
         ps3sdl
         ps3compat
         ps3lzo

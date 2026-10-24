@@ -1,22 +1,23 @@
-// Fragment program for the untextured level demo: no textures, no lights.
+// Fragment program for the textured level demo: the level's own diffuse
+// texture, no lighting, no lightmaps.
 //
-// The colour is a height ramp inside the level's own bounding box, tinted per
-// draw group (MT0 vs MT2), so the shape of the terrain reads without any
-// lighting and the two geometry kinds stay distinguishable.
+// flatColour.a = 1 makes the output a flat colour instead of the texture. That
+// is what the bring-up marker uses: its UVs are meaningless and it must not
+// depend on a sensible texture being bound.
 
 void main
 (
-	float3 worldPosition : TEXCOORD0,
+	float2 texCoord : TEXCOORD0,
 
-	uniform float3 baseColour,
-	uniform float4 heightRange, // x = level min y, y = level max y
+	uniform sampler2D diffuseMap,
+	uniform float4 flatColour,
+	uniform float3 tint,
 
 	out float4 oColor
 )
 {
-	float span = max(heightRange.y - heightRange.x, 1.0f);
-	float t = saturate((worldPosition.y - heightRange.x) / span);
-	float3 colour = lerp(baseColour * 0.25f, baseColour, t);
+	float3 texel = tex2D(diffuseMap, texCoord).rgb;
+	float3 colour = lerp(texel * tint, flatColour.rgb, flatColour.a);
 
 	oColor = float4(colour, 1.0f);
 }

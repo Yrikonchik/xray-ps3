@@ -1912,3 +1912,104 @@ Next:
 - `ps3-demo`: new Cg shaders with a `sampler2D`, upload the 264 textures
   (55 MiB) from the archive bytes, bind tc0 + T.a/B.a (and tc1 when present),
   draw textured, and settle the DXT byte order numerically on a known texture.
+
+## 2026-10-24 - Milestone 6, step 5: textured l01_escape (built, not yet run)
+
+Branch `ps3-demo`, `master` merged in first (the float-vertex repack and the
+texture-name rules are master work). Every shortcut added here is listed in
+`docs/ps3/DEMO.md` (entries 2, 2a, 2b, 9, 10).
+
+Master work in this step - `ps3/geom/vertex_repack.{h,cpp}`:
+- `repack_vertices()` converts one `level.geom` vertex buffer into the demo's
+  float layout: position + diffuse UV, 20 bytes, applying the engine's 24-bit UV
+  rule. It exists because **PSL1GHT exposes only two vertex fetch types** -
+  `GCM_VERTEX_DATA_TYPE_F32 = 2` and `_U8 = 4` in `rsx/gcm_sys.h`, and the same
+  two values as `NV40TCL_VTXFMT_TYPE_FLOAT/UBYTE` in `rsx/nv40.h`. The level's
+  texcoord is an s16 pair and its UV fraction lives in the alpha bytes of two
+  D3DCOLOR elements, so neither can be bound through this API.
+- Every value is assembled from bytes with the payload read as **big-endian
+  (RSX order)**, not reinterpreted from memory. That is what makes it testable
+  on a little-endian host: the first version used `memcpy` and read the swapped
+  payload as little-endian on the PC, which turned `tc0 = 1695` into `-24826`
+  and made 99.8 % of the level's UVs look wrong. `tools/level-verify.cpp` now
+  compares the conversion against an independent little-endian decode of the
+  same bytes, so the byte-order assumption is checked on real data instead of
+  restated.
+- Verified on the real dump: 1,165,444 vertices convert, UVs match the
+  independent decode, all finite and inside the s24 range
+  (u -32.000..32.248, v -32.000..32.248 tiles). `level-verify`: **15 checks, 0
+  failures**. `geom-selftest` covers the SHORT2 and SHORT4 declaration forms,
+  a declaration without tangent/binormal, and five rejection paths.
+- The float layout *shrinks* the geometry: 37.3 MB native -> 23.3 MB, because
+  the unlit demo binds no normal, tangent, binormal, colour or lightmap UV.
+
+Shaders (`ps3/demo/shaders/demo.{vcg,fcg}`, regenerated with
+`tools/ps3-shaders.sh` and the `LD_PRELOAD`-libCg trick):
+- Vertex program: `vertexPosition` + `vertexTexCoord` in, clip position and UV
+  out, one `mvp` uniform. Fragment program: `sampler2D diffuseMap`,
+  `float4 flatColour` (a = 1 means "output the flat colour", used by the
+  marker) and `float3 tint`, `tex2D` and a lerp.
+- The sampler is bound through its *attrib* index
+  (`rsxFragmentProgramGetAttrib(fpo, "diffuseMap")->index`), which is the
+  texture unit `rsxLoadTexture` takes - the same shape as PSL1GHT's `rsxtest`
+  (`rsxFragmentProgramGetAttrib(fpo, "texture")`). Microcode: vp 128 B, fp 320 B
+  (the blobs are 352 B each).
+
+Textures (`ps3/demo/main.cpp`, `upload_textures()` / `bind_texture()`):
+- Only the shader entries the MT0/MT2 visuals use are uploaded, one
+  `gcmTexture` per distinct *base* texture name, level 0 only for this run. The
+  lightmaps are not uploaded at all yet (nothing binds them), so this is the 255
+  base textures and about 18 MiB - the measured 44 MiB level-0 total minus the
+  level's own 26 MiB of lightmaps - rather than the 55 MiB of the full set with
+  mip chains.
+- The archive bytes are the texture: `rs_open` -> 128-byte header ->
+  `ps3tex::parse_header` -> `rsx_format`/`rsx_swap_unit` -> payload read into a
+  4 MiB staging buffer -> `swap_payload` -> `memcpy` into RSX memory. Pitch is
+  "one line in bytes" (`gcm_sys.h`), i.e. a row of 4x4 blocks for DXT and a row
+  of pixels otherwise; format is `GCM_TEXTURE_FORMAT_DXT*|_LIN`; wrap mode is
+  `GCM_TEXTURE_REPEAT` because the level's diffuse UVs span +-32 tiles.
+- Draw loop: `rsxBindVertexArrayAttrib` for position (F32x3 at 0) and texcoord
+  (F32x2 at 12) at stride 20, and `bind_texture()` whenever the draw's texture
+  differs from the last one bound.
+
+DXT byte-order check (`init_dxt_check()`, `report_dxt_check()`, DEMO.md entry 9):
+- The 32-bit-word rule in `ps3/tex/rsx_texture.h` is a derivation, so the run
+  settles it numerically in one console session: the first DXT1 texture up to
+  512x512 is uploaded twice - as the level uses it, and with the *alternative*
+  model (16-bit fields big-endian) - drawn as two 16x16 quads at 1:1 with
+  `GCM_TEXTURE_NEAREST`, read back on frame 30, and compared against a DXT1
+  block decoded on the PPU from the file bytes. The log prints
+  `dxt check A/B: N of 16 texels match, worst channel error N` plus
+  expected/read values for the first texel.
+
+Build: `ps3_demo` ELF 2,039,952 B, `ps3_demo.gnpdrm.pkg` 702,640 B,
+`USRDIR/EBOOT.BIN` 687,024 B, TLS unchanged at 0x227d8. `ps3_tex_test` and the
+other probes still build.
+
+Expected log next run, and what each line decides:
+    level: 4094604 bytes, 11538 visuals, ... parsed in ~200 ms
+    geom: 19 VBs (1165444 verts), 10 IBs (9665442 indices), 97 SWI items
+    vertex buffer 1/19: 65532 vertices, 2097024 native -> 1310640 float bytes
+    uploaded 42690 KiB to RSX in ... ms      (23.3 + 18.4 MiB, down from 55.3)
+    vertex positions: (-706.3 -96.9 -1132.8) .. (791.9 115.4 1285.0)
+    textures: 25x uploaded for 396 shader entries, ~18 MiB, 1 missing, ...
+    dxt: quads ready, expected first texel 0x......
+    frame 0: presented
+    dxt check A (32-bit word byte order): 16 of 16 texels match, worst channel error 0..2
+    dxt check B (16-bit field byte order): 0 of 16 texels match, worst channel error N
+    framebuffer 1: <large> of 921600 pixels differ ..., x 0..1279, y ... (now coloured)
+    frame N: 5x.x fps
+
+- If `A` matches and `B` does not, the model in `ps3/tex/rsx_texture.h` is
+  confirmed and recorded here as measured, not derived.
+- If `B` matches instead, the payload rule is "16-bit fields are big-endian" and
+  only the swap unit changes (`unit=2` for the endpoint word, `unit=4` for the
+  index word) - a one-line change in the upload.
+- If neither matches, the CPU decode and the texture setup are both suspect, and
+  the logged expected/read values say which way to look.
+
+Memory budget, now measured against the meter in the log: geometry 23.3 MiB +
+textures ~18 MiB + display 10.5 MiB + the 128 KiB check copy = ~52 MiB of the
+256 MiB of RSX memory, plus a 4 MiB texture staging buffer in main RAM. The
+lightmaps (26 MiB) and the mip chains (another 11 MiB) are the next 37 MiB when
+lighting lands, which still fits.
