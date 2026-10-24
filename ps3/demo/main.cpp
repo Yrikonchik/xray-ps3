@@ -29,9 +29,9 @@
  * Memory budget (720p), measured against the meter in the log:
  *   2 x 3.5 MiB colour + 3.5 MiB depth      = 10.5 MiB RSX
  *   geometry: 23.3 MiB float vertices + 18.4 MiB indices = 41.7 MiB RSX
- *   textures: 34.3 MiB - 254 base textures at level 0, measured on hardware
- *     (docs/ps3/STATUS.md step 6). Lightmaps and mip chains are not uploaded
- *     yet (DEMO.md 2b), and would add ~26 MiB and ~11 MiB.
+ *   textures: 254 base textures with their mip chains (34.3 MiB at level 0,
+ *     measured on hardware, plus ~25 % for the smaller levels). The lightmaps
+ *     are not uploaded yet (DEMO.md 2b) and would add ~26 MiB.
  *   1 MiB command buffer + 8 MiB host       = 9 MiB main
  *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging
  *     + 2 MiB geometry staging + 1.31 MiB float vertices = 19.3 MiB main
@@ -100,9 +100,9 @@ constexpr u32 kDemoSeconds = 60;
 /* PS3-DEMO: 2a - the native 32-byte vertex is repacked, see the comment above. */
 constexpr u32 kVertexStride = ps3geom::kFloatVertexStride;
 
-/* Largest level-0 texture in the game is 2048x2048 DXT5 = 4 MiB; the staging
- * buffer the payload is converted in has to hold one of them. */
-constexpr u32 kTextureStagingBytes = 4u * 1024 * 1024;
+/* Largest chain in the game is a 2048x2048 DXT5 with its mips: 4 MiB plus a
+ * third for the smaller levels. The staging buffer has to hold one whole chain. */
+constexpr u32 kTextureStagingBytes = 8u * 1024 * 1024;
 
 /* MT_NORMAL and MT_PROGRESSIVE: the two types whose vertices are baked world
  * space (docs/ps3/STATUS.md, step 5). */
@@ -631,6 +631,7 @@ struct Texture
     u8 format = 0;    // GCM_TEXTURE_FORMAT_*
     u16 width = 0;
     u16 height = 0;
+    u16 mip_count = 1; // levels uploaded; 1 means the min filter must not use mips
     std::string alias; // fsgame alias it was opened under ($game_textures$ / $game_levels$)
     std::string path;  // as resolved, for logging and the byte-order check
 };
@@ -991,7 +992,9 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
 
         const ps3tex::RsxFormat format = ps3tex::rsx_format(header.format);
         const u8 gcm_format = gcm_texture_format(format);
-        const std::size_t size = static_cast<std::size_t>(ps3tex::level0_bytes(header));
+        /* The whole chain, not just level 0: DDS stores the levels back to back in
+         * the order the hardware expects, so this is one read and one copy. */
+        const std::size_t size = static_cast<std::size_t>(ps3tex::mip_chain_bytes(header));
         const u32 pitch = texture_pitch(header);
         if (gcm_format == 0 || pitch == 0)
         {
@@ -1054,6 +1057,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         texture.format = gcm_format;
         texture.width = (u16)header.width;
         texture.height = (u16)header.height;
+        texture.mip_count = (u16)(header.mip_count != 0 ? header.mip_count : 1);
         texture.alias = alias;
         texture.path = path;
 
@@ -1062,9 +1066,10 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         g_textures.push_back(texture);
         bytes += size;
 
-        emit("[ps3] texture %lu: %s %ux%u %s, %lu bytes, pitch %lu\n", (unsigned long)g_textures.size(),
+        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes, pitch %lu\n", (unsigned long)g_textures.size(),
             ps3tex::format_name(header.format), (unsigned)header.width, (unsigned)header.height,
-            ps3tex::rsx_format_name(format), (unsigned long)size, (unsigned long)pitch);
+            ps3tex::rsx_format_name(format), (unsigned)texture.mip_count, (unsigned long)size,
+            (unsigned long)pitch);
         FS.r_close(stream);
     }
 
@@ -1092,12 +1097,12 @@ void bind_texture(u32 index)
     gcmTexture description;
     std::memset(&description, 0, sizeof(description));
     description.format = (u8)(texture.format | GCM_TEXTURE_FORMAT_LIN);
-    /* PS3-DEMO: level 0 only (DEMO.md 2b). gcm_sys.h documents this field as a
-     * boolean, but librsx writes it into NV40TCL_TEX_FORMAT_MIPMAP_COUNT (a
-     * count, nv40.h:4867) and every PSL1GHT sample sets 1 for a single-level
-     * texture, so 1 is what this uses; the min filter is non-mipmap LINEAR, so
-     * no level above 0 can be sampled. */
-    description.mipmap = 1;
+    /* gcm_sys.h documents this field as a boolean, but librsx writes it into
+     * NV40TCL_TEX_FORMAT_MIPMAP_COUNT (a count, nv40.h:4867) and every PSL1GHT
+     * sample sets 1 for a single-level texture - so it is the number of levels
+     * uploaded. A texture without mips must also use a non-mipmap min filter,
+     * or the hardware samples levels that are not there. */
+    description.mipmap = (u8)texture.mip_count;
     description.dimension = GCM_TEXTURE_DIMS_2D;
     description.cubemap = GCM_FALSE;
     description.remap = ((GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
@@ -1118,7 +1123,8 @@ void bind_texture(u32 index)
     rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
     rsxLoadTexture(g_context, g_texture_unit, &description);
     rsxTextureControl(g_context, g_texture_unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
-    rsxTextureFilter(g_context, g_texture_unit, 0, GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR,
+    rsxTextureFilter(g_context, g_texture_unit, 0,
+        texture.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR,
         GCM_TEXTURE_CONVOLUTION_QUINCUNX);
     /* The level tiles its textures: diffuse UVs span +-32 tiles, so REPEAT is
      * the only correct wrap mode. */

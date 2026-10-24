@@ -60,21 +60,25 @@ costs one pass over 37 MB and *saves* 14 MB of RSX memory (23.3 MB instead of
 Replaced by: binding the native declaration once the port has its own RSX layer
 (the hardware supports it; only the PSL1GHT header does not name the types).
 
-## 2b. Level 0 of every texture, no mip chains
+## 2b. Mip chains - closed, the chains are uploaded now
 
-`ps3/demo/main.cpp`, `upload_textures()`: only the top mip of each texture is
-uploaded (`gcmTexture.mipmap = 1`, which is what every PSL1GHT sample uses for a
-single-level texture - `gcm_sys.h` calls the field a boolean but librsx writes it
-into `NV40TCL_TEX_FORMAT_MIPMAP_COUNT`), and only the base textures - the
-lightmaps are not uploaded because nothing binds them yet. Measured on hardware:
-**254 textures, 35,081 KiB** (docs/ps3/STATUS.md step 6), against 55 MiB for the
-full set with mip chains.
+Was: only the top mip of every texture (`gcmTexture.mipmap = 1`), 34.3 MiB
+instead of ~44 MiB, so the first textured frame had one less unknown in it.
 
-Cost: visible aliasing on distant surfaces, and textures shimmer while the
-camera moves.
+Now: the whole chain, which is one read and one copy because a DDS stores its
+levels back to back in the order the hardware expects. Two details that matter
+and are easy to get wrong:
 
-Replaced by: uploading the full chain (`mipmap` = the level count, min filter
-`..._MIPMAP_LINEAR`) once the level-0 path is confirmed.
+- `gcmTexture.mipmap` is a **count**, not a boolean. `gcm_sys.h` documents it as
+  a boolean, but librsx writes it into `NV40TCL_TEX_FORMAT_MIPMAP_COUNT`
+  (`nv40.h:4867`), and every PSL1GHT sample sets 1 for a single-level texture.
+- A texture that has no mips must use a **non-mipmap min filter**, or the
+  hardware samples levels that were never uploaded. 1,321 of the game's 5,305
+  textures have no chain.
+
+Cost: ~25 % more texture memory (~44 MiB for the level's base set).
+
+Replaced by: nothing - this is the final form of the upload.
 
 ## 3. Only `l01_escape`, only MT0/MT2
 
