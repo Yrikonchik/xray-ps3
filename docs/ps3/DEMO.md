@@ -49,21 +49,21 @@ alpha (glass, foliage) is opaque here. Lightmaps add ~26 MiB of RSX memory.
 Replaced by: the port's own RSX renderer with the level's real shader set
 (needs shader conversion and the R2 lighting model).
 
-## 2a. Vertex buffers are repacked to position + diffuse UV
+## 2a. Vertex buffers are repacked to position + both UVs
 
 `ps3/demo/main.cpp` (upload loop) and `ps3/geom/vertex_repack.h` (shared, on
-master): every vertex buffer is converted to 20-byte float vertices (position,
-diffuse UV) instead of being uploaded in its native 32-byte form.
+master): every vertex buffer is converted to 28-byte float vertices (position,
+diffuse UV, lightmap UV) instead of being uploaded in its native 32-byte form.
 
 This is forced by the toolchain, not chosen: PSL1GHT exposes only
 `GCM_VERTEX_DATA_TYPE_F32` and `_U8` (`rsx/gcm_sys.h`, and the same two values
 in `NV40TCL_VTXFMT_TYPE_*`), and the level's texcoord is an s16 pair with the UV
 fraction hidden in the alpha bytes of the tangent/binormal colours.
 
-Cost: the normal, tangent, binormal, vertex colour and lightmap UV are dropped
-(they cannot be bound anyway), so lighting needs a new upload path. The repack
-costs one pass over 37 MB and *saves* 14 MB of RSX memory (23.3 MB instead of
-37.3 MB for l01_escape).
+Cost: the normal, tangent, binormal and vertex colour are dropped (they cannot
+be bound anyway), so dynamic lighting needs a new upload path. The repack costs
+one pass over 37 MB; at 28 bytes per vertex it is 32.6 MB against 37.3 MB native
+for l01_escape, and it was 23.3 MB before the lightmap UV was added.
 
 Replaced by: binding the native declaration once the port has its own RSX layer
 (the hardware supports it; only the PSL1GHT header does not name the types).
