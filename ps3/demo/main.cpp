@@ -55,6 +55,7 @@
 #include <vector>
 
 #include <malloc.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "Common/Platform.hpp"
@@ -90,6 +91,16 @@ namespace
 constexpr u32 kLabelIndex = 255;
 constexpr u32 kCommandBufferSize = 1u * 1024 * 1024;
 constexpr u32 kHostBufferSize = 8u * 1024 * 1024;
+
+/* PS3-DEMO: bring-up aid. SDL_GetTicks() has 1 ms resolution, which is too coarse
+ * to split a 33 ms frame; CLOCK_MONOTONIC is the PPU timebase (ps3compat), so it
+ * is exact enough to average. */
+u64 now_us()
+{
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000ull + (u64)ts.tv_nsec / 1000ull;
+}
 constexpr u32 kFrameBufferCount = 2;
 constexpr u32 kClearColourDepth = 0xffffff00;
 constexpr u32 kClearColour = 0x00101820;
@@ -111,6 +122,17 @@ constexpr u32 kTextureImageBytes = 16u * 1024 * 1024;
  * space (docs/ps3/STATUS.md, step 5). */
 constexpr std::uint8_t kDrawableTypes[] = {0, 2};
 constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTypes[0]);
+
+/* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 1. The level's winding is
+ * not known, and getting it wrong with culling on makes the whole level vanish -
+ * which is why culling has been off. Rather than spend a run per guess, the demo
+ * runs three phases and reports a framebuffer coverage and a frame rate for each:
+ * no culling (the baseline), front face CCW, front face CW. The correct winding
+ * keeps the coverage and (if fill is the cost) doubles the frame rate; the wrong
+ * one collapses the coverage to nothing. The screenshot is then a confirmation,
+ * not the measurement. */
+constexpr u32 kCullProbeStart = 30;
+constexpr u32 kCullProbePhaseFrames = 100;
 
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 7. The marker gets its own
  * fragment-constant buffer: the GPU may still be reading a group's buffer when
@@ -1938,6 +1960,13 @@ int main()
     u32 last_report = SDL_GetTicks();
     const u32 start = SDL_GetTicks();
 
+    /* PS3-DEMO: bring-up aids - the per-frame draw cost and the culling probe. */
+    u64 draw_us = 0;
+    u32 draw_frames = 0;
+    u32 cull_phase = 0; /* 0 = not started, 1 = off, 2 = CCW front, 3 = CW front */
+    u32 cull_phase_start = 0;
+    u64 cull_phase_us = 0;
+
     while (g_running)
     {
         sysUtilCheckCallback();
@@ -1955,7 +1984,48 @@ int main()
         if (total_frames == 0)
             trace("frame 0: clear and draw");
         clear_frame(kClearColour);
-        draw_frame(groups, view_projection);
+
+        /* PS3-DEMO: the culling phases. Each ends with a coverage count, and the
+         * log carries the frame count and time of the phase it just finished. */
+        if (kCullProbeStart != 0 && total_frames >= kCullProbeStart)
+        {
+            const u32 phase = (total_frames - kCullProbeStart) / kCullProbePhaseFrames;
+            const bool new_phase = total_frames == kCullProbeStart || (total_frames - kCullProbeStart) % kCullProbePhaseFrames == 0;
+            if (new_phase)
+            {
+                const u32 taken = total_frames - cull_phase_start;
+                const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
+                if (cull_phase != 0)
+                {
+                    emit("[ps3] cull phase %u: %u frames in %lu ms (%.1f fps)\n", (unsigned)cull_phase,
+                        (unsigned)taken, (unsigned long)(cull_phase_us / 1000), fps);
+                    if (cull_phase >= 2)
+                        report_framebuffer(g_current_frame_buffer);
+                }
+                cull_phase = phase + 1;
+                cull_phase_start = total_frames;
+                cull_phase_us = 0;
+                rsxSetCullFaceEnable(g_context, cull_phase >= 2 ? GCM_TRUE : GCM_FALSE);
+                rsxSetCullFace(g_context, GCM_CULL_BACK);
+                if (cull_phase == 2)
+                    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
+                else if (cull_phase == 3)
+                    rsxSetFrontFace(g_context, GCM_FRONTFACE_CW);
+            }
+            const u64 phase_begin = now_us();
+            draw_frame(groups, view_projection);
+            cull_phase_us += now_us() - phase_begin;
+            const u64 end = now_us();
+            draw_us += end - phase_begin;
+            ++draw_frames;
+        }
+        else
+        {
+            const u64 draw_begin = now_us();
+            draw_frame(groups, view_projection);
+            draw_us += now_us() - draw_begin;
+            ++draw_frames;
+        }
 
         /* PS3-DEMO: one readback, before the frame is flipped away. */
         if (kReadbackFrame != 0 && total_frames == kReadbackFrame)
@@ -1985,8 +2055,10 @@ int main()
         if (now - last_report >= 5000)
         {
             const float elapsed = (float)(now - last_report) / 1000.0f;
-            emit("[ps3] frame %lu: %.1f fps, %lu texture binds in the last frame\n", (unsigned long)frames,
-                (float)frames / elapsed, (unsigned long)g_frame_binds);
+            emit("[ps3] frame %lu: %.1f fps, %lu texture binds, draw loop %.2f ms of %.1f ms\n",
+                (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_binds,
+                draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
+                elapsed * 1000.0f / (float)frames);
             frames = 0;
             last_report = now;
         }
