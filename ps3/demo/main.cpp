@@ -1008,11 +1008,20 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         ps3geom::texture_path_for(name, kLevelDirName, alias, path);
 
         CStreamReader* stream = FS.rs_open(alias.c_str(), path.c_str());
-        if (stream == nullptr && !ps3geom::is_lightmap_name(name.c_str()))
+
+        /* Not every level-local texture is named "lmap#...". The terrain's
+         * lightmap is "terrain\terrain_escape_lm" and lives inside the level's
+         * own folder - in the game's archives (X-Ray SDK 0.4 has it at
+         * gamedata\levels\l01_escape\terrain\terrain_escape_lm.dds) or, if a
+         * build omits it, as a loose file next to the level. So the level folder
+         * is tried with the name as it is and then with just its file name. */
+        const std::size_t slash = name.find_last_of("\\/");
+        const std::string bare = slash == std::string::npos ? name : name.substr(slash + 1);
+        const std::string local_names[2] = {name, bare};
+        for (int attempt = 0; stream == nullptr && attempt < 2 && !ps3geom::is_lightmap_name(name.c_str());
+             ++attempt)
         {
-            const std::size_t slash = name.find_last_of("\\/");
-            const std::string bare = slash == std::string::npos ? name : name.substr(slash + 1);
-            const std::string local = std::string(kLevelDirName) + "\\" + bare + ".dds";
+            const std::string local = std::string(kLevelDirName) + "\\" + local_names[attempt] + ".dds";
             stream = FS.rs_open("$game_levels$", local.c_str());
             if (stream != nullptr)
             {
@@ -1024,8 +1033,8 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         if (stream == nullptr)
         {
             ++missing;
-            emit("[ps3] texture missing: %s (also tried %s\\%s.dds)\n", path.c_str(), kLevelDirName,
-                name.c_str());
+            emit("[ps3] texture missing: %s (tried %s, %s\\%s.dds, %s\\%s.dds)\n", path.c_str(),
+                name.c_str(), kLevelDirName, name.c_str(), kLevelDirName, bare.c_str());
             continue;
         }
 
