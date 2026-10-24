@@ -26,12 +26,14 @@
  *   - lighting, lightmaps, mip chains, sky, culling (both faces are drawn),
  *   - per-visual culling: all 3,272 draws are issued every frame.
  *
- * Memory budget (720p):
+ * Memory budget (720p), measured against the meter in the log:
  *   2 x 3.5 MiB colour + 3.5 MiB depth      = 10.5 MiB RSX
- *   geometry: 23.3 MiB vertices + 18.4 MiB indices = 41.7 MiB RSX
- *   textures: 44 MiB (level 0 only, measured on hardware)
+ *   geometry: 23.3 MiB float vertices + 18.4 MiB indices = 41.7 MiB RSX
+ *   textures: ~18 MiB - the 255 base textures at level 0. The level's 26 MiB of
+ *     lightmaps and 11 MiB of mip chains are not uploaded yet (DEMO.md 2b).
  *   1 MiB command buffer + 8 MiB host       = 9 MiB main
- *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging = 16 MiB main
+ *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging
+ *     + 2 MiB geometry staging + 1.31 MiB float vertices = 19.3 MiB main
  *
  * Output goes to stdout and /dev_hdd0/tmp/ps3_demo.log.
  */
@@ -94,6 +96,7 @@ constexpr u32 kDemoSeconds = 60;
  * byte 0, diffuse UV float2 at byte 12. level.geom's native 32-byte vertex
  * cannot be bound: PSL1GHT exposes only F32 and U8 vertex fetch types, and the
  * texcoord is s16 with the UV fraction inside two D3DCOLOR elements. */
+/* PS3-DEMO: 2a - the native 32-byte vertex is repacked, see the comment above. */
 constexpr u32 kVertexStride = ps3geom::kFloatVertexStride;
 
 /* Largest level-0 texture in the game is 2048x2048 DXT5 = 4 MiB; the staging
@@ -133,6 +136,7 @@ const char* const kLogCandidates[] =
 
 const char* const kFsLtx = "/dev_hdd0/tmp/xrtest/fsgame.ltx";
 const char* const kCmdLine = "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx";
+/* PS3-DEMO: 3 - the level name is hardcoded. */
 const char* const kLevelDirName = "l01_escape";
 
 gcmContextData* g_context = nullptr;
@@ -659,12 +663,23 @@ u32 texture_pitch(const ps3tex::Header& header)
     if (block_bytes != 0)
         return ((header.width + 3) / 4) * block_bytes;
 
+    u32 pitch = 0;
     switch (ps3tex::rsx_swap_unit(header.format))
     {
-    case 4: return header.width * 4;
-    case 2: return header.width * 2;
+    case 4: pitch = header.width * 4; break;
+    case 2: pitch = header.width * 2; break;
     default: return 0;
     }
+    /* Rows are assumed tightly packed. dwPitchOrLinearSize is not trustworthy
+     * (see dds.h), but a file that disagrees with the computed row size is worth
+     * a line in the log rather than a silently skewed texture. Not on
+     * l01_escape's path: all 264 of its textures are DXT. */
+    if (header.pitch != 0 && header.pitch != pitch)
+    {
+        emit("[ps3] texture row pitch %lu disagrees with width*bytes %lu, assuming packed\n",
+            (unsigned long)header.pitch, (unsigned long)pitch);
+    }
+    return pitch;
 }
 
 struct Group
@@ -692,6 +707,11 @@ rsxProgramConst* g_tint_const = nullptr;
 /* The texture unit the fragment program samples from: the index of its
  * sampler2D parameter, which is what rsxLoadTexture() takes. */
 u8 g_texture_unit = 0;
+
+/* Texture binds issued by the last frame: each one invalidates the texture cache
+ * and writes ~17 RSX words, and the draws are in file order (DEMO.md 4), so this
+ * number decides whether sorting by texture is worth doing. */
+u32 g_frame_binds = 0;
 
 /* Fragment-program constant buffers: one per colour group (the colour is
  * rewritten between MT0 and MT2, and the GPU may still be reading the first)
@@ -986,6 +1006,18 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             FS.r_close(stream);
             continue;
         }
+        /* CStreamReader::r() has no end-of-entry guard and the VERIFY in map()
+         * is compiled out in release, so a header that overstates its size would
+         * read neighbouring archive bytes into the upload. */
+        if (std::uint64_t(header.data_offset) + size > stream->length())
+        {
+            ++unreadable;
+            emit("[ps3] texture header overstates its size (%lu + %lu > %lu): %s\n",
+                (unsigned long)header.data_offset, (unsigned long)size, (unsigned long)stream->length(),
+                path.c_str());
+            FS.r_close(stream);
+            continue;
+        }
 
         stream->seek(static_cast<int>(header.data_offset));
         stream->r(staging, size);
@@ -1057,7 +1089,12 @@ void bind_texture(u32 index)
     gcmTexture description;
     std::memset(&description, 0, sizeof(description));
     description.format = (u8)(texture.format | GCM_TEXTURE_FORMAT_LIN);
-    description.mipmap = GCM_FALSE; /* level 0 only: no mip chain uploaded yet */
+    /* PS3-DEMO: level 0 only (DEMO.md 2b). gcm_sys.h documents this field as a
+     * boolean, but librsx writes it into NV40TCL_TEX_FORMAT_MIPMAP_COUNT (a
+     * count, nv40.h:4867) and every PSL1GHT sample sets 1 for a single-level
+     * texture, so 1 is what this uses; the min filter is non-mipmap LINEAR, so
+     * no level above 0 can be sampled. */
+    description.mipmap = 1;
     description.dimension = GCM_TEXTURE_DIMS_2D;
     description.cubemap = GCM_FALSE;
     description.remap = ((GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
@@ -1166,6 +1203,10 @@ bool init_dxt_check()
         const Texture& texture = g_textures[i];
         if (texture.format != GCM_TEXTURE_FORMAT_DXT1)
             continue;
+        /* At least one 4x4 block, or the quad's UVs exceed 1 and REPEAT wraps
+         * instead of showing the block the CPU decoded. */
+        if (texture.width < 4 || texture.height < 4)
+            continue;
         if (texture.width > 512 || texture.height > 512)
             continue;
         source = i;
@@ -1212,6 +1253,12 @@ bool init_dxt_check()
     if (!ps3tex::parse_header(header_bytes, sizeof(header_bytes), header, &error))
     {
         emit("[ps3] dxt: %s\n", error);
+        FS.r_close(stream);
+        return false;
+    }
+    if (std::uint64_t(header.data_offset) + size > stream->length())
+    {
+        emit("[ps3] dxt: the header overstates the payload size\n");
         FS.r_close(stream);
         return false;
     }
@@ -1500,9 +1547,9 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             return false;
         }
 
-        /* Position + the engine's 24-bit diffuse UV, as floats: the RSX can only
-         * be given F32/U8 attributes through PSL1GHT, so the packed s16 form is
-         * unpacked here (ps3/geom/vertex_repack.h). */
+        /* PS3-DEMO: 2a - position + the engine's 24-bit diffuse UV, as floats.
+         * The RSX can only be given F32/U8 attributes through PSL1GHT, so the
+         * packed s16 form is unpacked here (ps3/geom/vertex_repack.h). */
         std::string repack_error;
         if (!ps3geom::repack_vertices(static_cast<const std::uint8_t*>(staging), source.data_size, source,
                 float_vertices, repack_error))
@@ -1712,11 +1759,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
 
     u32 bound_texture = kNoTexture;
+    g_frame_binds = 0;
     for (u32 group = 0; group < groups.size(); ++group)
     {
-        /* PS3-DEMO: a slight tint per geometry kind, so MT0 and MT2 stay
-         * distinguishable without any lighting. flatColour.a = 0 means "use the
-         * texture". */
+        /* PS3-DEMO: the tint is white and flatColour.a = 0 for both groups, so
+         * MT0 and MT2 render identically: this is the level's own diffuse
+         * texture with no lighting (DEMO.md 2). */
         const float tint[3] = {1.0f, 1.0f, 1.0f};
         const float flat_colour[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
@@ -1728,10 +1776,14 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
 
         for (const Draw& draw : groups[group].draws)
         {
-            if (draw.texture_index != bound_texture)
+            /* A shader entry with no resolved texture (DEMO.md 10) samples
+             * texture 0 rather than leaving the unit disabled. */
+            const u32 wanted = draw.texture_index == kNoTexture ? 0u : draw.texture_index;
+            if (wanted != bound_texture)
             {
-                bind_texture(draw.texture_index);
-                bound_texture = draw.texture_index;
+                bind_texture(wanted);
+                bound_texture = wanted;
+                ++g_frame_binds;
             }
             rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, draw.vertex_offset, kVertexStride, 3,
                 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
@@ -1950,6 +2002,7 @@ int main()
         if (seconds >= (float)kDemoSeconds)
             break;
 
+        /* PS3-DEMO: 5 - a fixed orbit, no input, no player. */
         const float angle = seconds * 0.25f;
         const float eye[3] = {center[0] + std::cos(angle) * orbit_radius, center[1] + orbit_radius * 0.45f,
             center[2] + std::sin(angle) * orbit_radius};
@@ -1990,7 +2043,8 @@ int main()
         if (now - last_report >= 5000)
         {
             const float elapsed = (float)(now - last_report) / 1000.0f;
-            emit("[ps3] frame %lu: %.1f fps\n", (unsigned long)frames, (float)frames / elapsed);
+            emit("[ps3] frame %lu: %.1f fps, %lu texture binds in the last frame\n", (unsigned long)frames,
+                (float)frames / elapsed, (unsigned long)g_frame_binds);
             frames = 0;
             last_report = now;
         }
