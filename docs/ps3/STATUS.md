@@ -2481,3 +2481,39 @@ Expected next run:
     probe l01_escape\terrain\terrain_escape_lm.dds: ... rgb mean ~0, alpha mean ~86
     a level that is lit again, with props no longer black
     frame N: 5x.x fps (if the lightmap-first sort cut the unit changes enough)
+
+## 2026-10-24 - Milestone 6, step 14: the level is lit; tree shadows are baked data
+
+Step 13's run (screenshot `obs64_zSAvubCtJ9.png`): the level renders lit and
+textured, with no black props. The **playable area is dark with long streaky
+shadows** and the outer ring is bright - which is correct data, not an artifact of
+the sampling:
+
+- Those shadows are **cast by trees that are not drawn**. The level compiler bakes
+  them into the lightmaps, so the forested middle of the Cordon is shaded and the
+  open field around it is lit. They look smeared because a lightmap page is
+  1024x1024 over a whole region, i.e. a tree shadow spans a few texels. Drawing
+  MT7/MT11 (step 3 of the plan) is what makes them read as tree shadows.
+- The vertex buffers whose lightmap UV is degenerate (VB 0-4, v == 0 for every
+  vertex, recorded in step 12) turn out to have **no MT0/MT2 draws at all** - they
+  are referenced only by MT1/MT6/MT7/MT11, the node and tree types the demo does
+  not draw. So they cannot affect this picture, and the question stays open for
+  when trees arrive.
+- Every vertex buffer that *is* drawn has lightmap UVs spanning 0..1.
+
+The probe confirmed the channel convention on every page: the five `lmap#N_1`
+pages decode to a black RGB (mean 1.0-5.1) with the light in the alpha (mean
+12.8-53.1), and the `lmap#N_2` pages carry RGB means of 17.1-77.2 with the *same*
+alpha as their `_1` partner. So each pair shares one light intensity and differs
+in colour; taking the light from `.a` for both is consistent with the result.
+
+fps is still a locked 30.0, and the lightmap-first sort did what it was meant to:
+binds fell from 720 to **395**. So the frame time is not bind-bound; the next
+diagnostic is a timing probe around the draw loop (SDL_GetTicks before and after)
+rather than another guess. Not blocking - the demo is vsync-bound at half rate,
+and the milestone-5 baseline of 60 fps was with one texture unit and no lightmaps.
+
+Next, in the order already agreed: **trees (MT7/MT11)**, which need per-instance
+transforms from `OGF_TREEDEF2` - new shared parsing work on `master` first, and
+the containers are already proven shared (79 and 97 distinct tuples for 4,510
+visuals).
