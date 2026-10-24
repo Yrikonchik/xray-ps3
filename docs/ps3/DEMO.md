@@ -65,9 +65,10 @@ Replaced by: binding the native declaration once the port has its own RSX layer
 `ps3/demo/main.cpp`, `upload_textures()`: only the top mip of each texture is
 uploaded (`gcmTexture.mipmap = 1`, which is what every PSL1GHT sample uses for a
 single-level texture - `gcm_sys.h` calls the field a boolean but librsx writes it
-into `NV40TCL_TEX_FORMAT_MIPMAP_COUNT`), and only the 255 base textures -
-the level's 26 MiB of lightmaps are not uploaded because nothing binds them
-yet. That is ~18 MiB instead of the 55 MiB of the full set with mip chains.
+into `NV40TCL_TEX_FORMAT_MIPMAP_COUNT`), and only the base textures - the
+lightmaps are not uploaded because nothing binds them yet. Measured on hardware:
+**254 textures, 35,081 KiB** (docs/ps3/STATUS.md step 6), against 55 MiB for the
+full set with mip chains.
 
 Cost: visible aliasing on distant surfaces, and textures shimmer while the
 camera moves.
@@ -189,36 +190,18 @@ console in step 11 - and read back byte-exact, which is why
 two things changed between the failing and the working run (creation frame and
 the write method), so neither is proven to be the cause.
 
-## 9. The texture layout check quads
+## 9. The texture layout check quads - closed and deleted
 
-`ps3/demo/main.cpp`, `init_texture_check()` / `report_texture_check()`, drawn
-along the top edge: four 16x16 pixel quads, each showing 4x4 texels at 1:1 with
-`GCM_TEXTURE_NEAREST`, from textures this program builds itself (64x64, so the
-pitch is a multiple of 64):
+Removed on 2026-10-24 once it had answered its question. It drew four synthetic
+64x64 textures as 1:1 point-sampled quads (DXT1 unchanged, DXT1 with 32-bit
+words reversed, A8R8G8B8 with the 4-byte swap, A8R8G8B8 unchanged) and compared
+the frame-30 readback against a pattern computed on the PPU.
 
-| quad | texture | upload |
-|---|---|---|
-| 0 | DXT1, every block the same known pattern | unchanged |
-| 1 | the same block | every 32-bit word reversed |
-| 2 | A8R8G8B8, four colours in a diagonal pattern | 4-byte swap |
-| 3 | the same pixels | unchanged |
-
-On frame 30 all four are read back and compared against the pattern computed on
-the PPU, and the log prints all 16 pixels of each quad.
-
-Why it exists: the first textured run (STATUS, milestone 6 step 6) came out as
-coloured static, and "what does the RSX expect in texture memory" cannot be
-answered from archive bytes when the interpretation of those bytes is the thing
-in doubt. Quads 2 and 3 separate the sampler/format/pitch setup from the block
-layout: if they match and the DXT ones do not, only the block layout is wrong.
-
-Cost: 4 draw calls, ~18 KiB of RSX memory and four lines of log per frame-30
-readback.
-
-Replaced by: nothing - deleted once the layout is recorded in STATUS.md. The
-rule the code now implements is "DXT unchanged, colour formats reversed", which
-this check is meant to confirm (quad 0 and 2 should match 16 of 16, quad 1 and 3
-should not).
+Result, on hardware: DXT1 unchanged **16 of 16** and A8R8G8B8 with the 4-byte
+swap **16 of 16**, both with a worst channel error of 0; the two wrong variants
+0 of 16 and 8 of 16. That is what `ps3/tex/rsx_texture.h` now implements, and it
+is a measurement rather than a derivation. The numbers and the read pixels are
+in `docs/ps3/STATUS.md` step 7; the code is in the history of this branch.
 
 ## 10. The texture set is loaded with `rs_open` only
 
