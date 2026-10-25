@@ -3507,7 +3507,9 @@ Implementation:
   own fragment-constant buffer (`kTreeConstant`), because it runs after the merged
   groups with a different tint, and the marker moved up one index.
 - `alpha test: N of M draws, 4357 of 4510 tree instances` is logged, so a rule
-  that matches nothing is visible without a screenshot.
+  that matches nothing is visible without a screenshot. The expected values are
+  **23 of 751 draws** (7 of the 340 MT0 merged groups, 16 MT2 visuals) and
+  **4357 of 4510** tree instances.
 
 Package: `ps3_demo.gnpdrm.pkg` 723,056 B, `USRDIR/EBOOT.BIN` 707,424 B.
 
