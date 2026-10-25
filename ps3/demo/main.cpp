@@ -119,8 +119,10 @@ constexpr u32 kTextureStagingBytes = 8u * 1024 * 1024;
 constexpr u32 kTextureImageBytes = 16u * 1024 * 1024;
 
 /* MT_NORMAL and MT_PROGRESSIVE: the two types whose vertices are baked world
- * space (docs/ps3/STATUS.md, step 5). */
-constexpr std::uint8_t kDrawableTypes[] = {0, 2};
+ * space (docs/ps3/STATUS.md, step 5). MT2 is drawn through its LOD windows. */
+constexpr std::uint8_t kNormalType = 0;
+constexpr std::uint8_t kProgressiveType = 2;
+constexpr std::uint8_t kDrawableTypes[] = {kNormalType, kProgressiveType};
 constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTypes[0]);
 
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 1. The level's winding is
@@ -630,6 +632,18 @@ bool outside(const Frustum& f, const float bb_min[3], const float bb_max[3])
     return false;
 }
 
+/* --- MT2 LOD ------------------------------------------------------------- */
+
+/* PS3-DEMO: 11 - the engine's LOD curve is ps3geom::visual_lod() (shared with the
+ * host measurement in tools/level-verify.cpp), evaluated with this demo's screen
+ * and the engine defaults r__ssa_glod_start 256 / end 64 / r__geometry_lod 0.75.
+ * The shortcut is that the demo ignores the engine's other per-visual LOD factors
+ * (fog, lod_factor, the shadow-map phase). */
+float glod_from_distance(float radius, float distance)
+{
+    return ps3geom::visual_lod(radius, distance, (float)g_display_width, (float)g_display_height, 60.0f, 0.75f);
+}
+
 /* --- level loading ------------------------------------------------------ */
 
 /* ps3geom::Reader over the engine's paging stream reader (level.geom is 57 MB
@@ -727,6 +741,13 @@ struct MergeRange
     std::uint32_t i_count;
     std::uint32_t v_base;
     std::uint32_t dst_index; // first index in the merged buffer
+    /* PS3-DEMO: 11 - the visual's LOD windows (MT2), from its OGF_SWIDATA, and the
+     * sphere the distance-based pick uses. lod_window_count 0 means the range has
+     * no LOD data and is drawn whole. */
+    std::uint32_t lod_first_window;
+    std::uint32_t lod_window_count;
+    float sphere_center[3];
+    float sphere_radius;
 };
 
 struct MergedDraw
@@ -756,6 +777,13 @@ struct Draw
     std::uint32_t vertex_offset; // RSX offset of v_base's first vertex
     std::uint32_t index_offset;  // RSX offset of i_base's first index
     std::uint32_t index_count;
+    /* PS3-DEMO: 11 - MT2 draws carry the visual's LOD windows: the frame picks
+     * one from the camera distance and draws that sub-range of index_offset
+     * (docs/ps3/STATUS.md, MT2 LOD). lod_window_count 0 = draw the whole range. */
+    std::uint32_t lod_first_window;
+    std::uint32_t lod_window_count;
+    float sphere_center[3];
+    float sphere_radius;
     std::uint32_t texture_index; // index into g_textures (diffuse)
     std::uint32_t sun_index;     // s_lmap: the direct-light lightmap, or neutral
     std::uint32_t hemi_index;    // s_hemi: the ambient lightmap, or neutral
@@ -833,6 +861,12 @@ u8 g_hemi_unit = 0;
  * and writes ~17 RSX words, and the draws are in file order (DEMO.md 4), so this
  * number decides whether sorting by texture is worth doing. */
 u32 g_frame_binds = 0;
+
+/* PS3-DEMO: 11 - what the last frame actually submitted, after the MT2 LOD pick.
+ * The load-time line counts full-detail geometry; this is the frame's cost. */
+u32 g_frame_draws = 0;
+unsigned long long g_frame_triangles = 0;
+u32 g_frame_lod_coarsest = 0;
 
 /* PS3-DEMO: submit only every Nth draw (1 = all). The probe uses it to separate a
  * per-draw cost from a fill cost: if dropping to 1/10 of the draws reaches 60 fps,
@@ -1479,7 +1513,8 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
     rsxTextureWrapMode(g_context, unit, wrap, wrap, wrap, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
 }
 
-bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3])
+bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3],
+    std::vector<ps3geom::SwiWindow>& windows)
 {
     ps3geom::Level level;
     ps3geom::Geometry geometry;
@@ -1519,6 +1554,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         (unsigned long)(SDL_GetTicks() - level_start));
     for (const std::string& warning : level.warnings)
         emit("[ps3] level warning: %s\n", warning.c_str());
+
+    /* PS3-DEMO: 11 - the MT2 visuals' own LOD windows, out of their OGF_SWIDATA. */
+    windows = std::move(level.swi_windows);
+    emit("[ps3] MT2 LOD: %lu windows from OGF_SWIDATA\n", (unsigned long)windows.size());
 
     /* --- level.geom ---------------------------------------------------- */
 
@@ -1617,6 +1656,11 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             range.i_count = visual.i_count;
             range.v_base = visual.v_base;
             range.dst_index = merged[index].index_count;
+            range.lod_first_window = visual.has_swi ? visual.swi_first_window : 0;
+            range.lod_window_count = visual.has_swi ? visual.swi_window_count : 0;
+            for (int axis = 0; axis < 3; ++axis)
+                range.sphere_center[axis] = visual.bs_center[axis];
+            range.sphere_radius = visual.bs_radius;
             merged[index].ranges.push_back(range);
             merged[index].index_count += visual.i_count;
         }
@@ -1854,6 +1898,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         g_visual_boxes.push_back(box);
     }
 
+    u32 progressive_draws = 0;
+    unsigned long long progressive_windows = 0;
     for (u32 group = 0; group < kDrawableGroupCount; ++group)
     {
         groups[group].type = kDrawableTypes[group];
@@ -1870,20 +1916,61 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             if (vb.vertex_count == 0)
                 continue;
 
+            const u32 texture_index =
+                source.shader_id < shader_texture.size() ? shader_texture[source.shader_id] : kNoTexture;
+            const u32 sun = source.shader_id < shader_sun.size() ? shader_sun[source.shader_id] : kNoTexture;
+            const u32 hemi = source.shader_id < shader_hemi.size() ? shader_hemi[source.shader_id] : kNoTexture;
+
+            /* PS3-DEMO: 11 - MT2 is drawn one visual at a time. Its LOD window is a
+             * sub-range of that visual's own merged index range, and the rest of
+             * that range sits between the window and the next visual's, so windows
+             * cannot coalesce across visuals: this is 411 draws instead of 67
+             * (docs/ps3/STATUS.md, MT2 LOD). MT0 has no LOD windows and stays one
+             * draw per merged group. */
+            if (type == kProgressiveType)
+            {
+                for (const MergeRange& range : source.ranges)
+                {
+                    Draw draw;
+                    draw.vertex_offset = vertex_buffers[source.vb_index].offset;
+                    draw.index_offset = source.rsx_offset + range.dst_index * 2;
+                    draw.index_count = range.i_count;
+                    draw.lod_first_window = range.lod_first_window;
+                    draw.lod_window_count = range.lod_window_count;
+                    for (int axis = 0; axis < 3; ++axis)
+                        draw.sphere_center[axis] = range.sphere_center[axis];
+                    draw.sphere_radius = range.sphere_radius;
+                    draw.texture_index = texture_index;
+                    draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
+                    draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
+                    groups[group].draws.push_back(draw);
+                    /* At full detail; the frame's actual count is logged per frame. */
+                    groups[group].triangle_count += range.i_count / 3;
+                    ++progressive_draws;
+                    progressive_windows += range.lod_window_count;
+                }
+                continue;
+            }
+
             Draw draw;
             draw.vertex_offset = vertex_buffers[source.vb_index].offset;
             draw.index_offset = source.rsx_offset;
             draw.index_count = source.index_count;
-            draw.texture_index =
-                source.shader_id < shader_texture.size() ? shader_texture[source.shader_id] : kNoTexture;
-            const u32 sun = source.shader_id < shader_sun.size() ? shader_sun[source.shader_id] : kNoTexture;
-            const u32 hemi = source.shader_id < shader_hemi.size() ? shader_hemi[source.shader_id] : kNoTexture;
+            draw.lod_first_window = 0;
+            draw.lod_window_count = 0;
+            for (int axis = 0; axis < 3; ++axis)
+                draw.sphere_center[axis] = 0.0f;
+            draw.sphere_radius = 0.0f;
+            draw.texture_index = texture_index;
             draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
             draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
             groups[group].draws.push_back(draw);
             groups[group].triangle_count += source.index_count / 3;
         }
     }
+
+    emit("[ps3] MT2 LOD: %lu per-visual draws, %llu windows total\n", (unsigned long)progressive_draws,
+        progressive_windows);
 
     /* The drawable bbox comes from the visuals, not the merged draws. */
     for (const ps3geom::Visual& visual : level.visuals)
@@ -1936,12 +2023,13 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     u32 total_triangles = 0;
     for (const Group& group : groups)
     {
-        emit("[ps3] MT%u: %lu draws, %lu triangles\n", (unsigned)group.type, (unsigned long)group.draws.size(),
-            (unsigned long)group.triangle_count);
+        emit("[ps3] MT%u: %lu draws, %lu triangles at full detail\n", (unsigned)group.type,
+            (unsigned long)group.draws.size(), (unsigned long)group.triangle_count);
         total_draws += (u32)group.draws.size();
         total_triangles += group.triangle_count;
     }
-    emit("[ps3] frame: %lu draws, %lu triangles\n", (unsigned long)total_draws, (unsigned long)total_triangles);
+    emit("[ps3] frame geometry: %lu draws, %lu triangles at full detail (MT2 drawn through LOD)\n",
+        (unsigned long)total_draws, (unsigned long)total_triangles);
 
     if (has_bbox)
     {
@@ -1951,7 +2039,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     return total_draws != 0;
 }
 
-void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
+void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
+    const std::vector<ps3geom::SwiWindow>& windows)
 {
     /* The RSX viewport transform starts at 2048x2048 with an offset of
      * (2048, 2048) - a 4096x4096 target - so without this call a 1280x720
@@ -1990,6 +2079,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
     u32 bound_sun = kNoTexture;
     u32 bound_hemi = kNoTexture;
     g_frame_binds = 0;
+    g_frame_draws = 0;
+    g_frame_triangles = 0;
+    g_frame_lod_coarsest = 0;
     for (u32 group = 0; group < groups.size(); ++group)
     {
         /* PS3-DEMO: the tint is white and flatColour.a = 0 for both groups, so
@@ -2031,14 +2123,49 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection)
                 bound_hemi = draw.hemi_index;
                 ++g_frame_binds;
             }
+            /* PS3-DEMO: 11 - MT2: draw only the LOD window the camera distance
+             * picks. The merged buffer holds the visual's whole index range, and
+             * the window is a sub-range of it (SwiWindow ::= offset, num_tris), so
+             * nothing new is uploaded. MT0 has no windows (count 0) and is drawn
+             * whole. */
+            std::uint32_t index_offset = draw.index_offset;
+            std::uint32_t index_count = draw.index_count;
+            if (draw.lod_window_count != 0 && !windows.empty())
+            {
+                const float dx = eye[0] - draw.sphere_center[0];
+                const float dy = eye[1] - draw.sphere_center[1];
+                const float dz = eye[2] - draw.sphere_center[2];
+                const float lod = glod_from_distance(draw.sphere_radius, std::sqrt(dx * dx + dy * dy + dz * dz));
+                const std::uint32_t pick = ps3geom::swi_window_for_lod(draw.lod_window_count, lod);
+                const std::uint32_t at = draw.lod_first_window + pick;
+                if (at < windows.size())
+                {
+                    const ps3geom::SwiWindow& window = windows[at];
+                    const std::uint32_t offset = window.offset;
+                    const std::uint32_t count = std::uint32_t(window.num_tris) * 3;
+                    /* ps3geom checked this at parse time; a window that does not
+                     * fit falls back to the full range rather than reading into
+                     * the next visual's indices. */
+                    if (std::uint64_t(offset) + count <= draw.index_count)
+                    {
+                        index_offset += offset * 2;
+                        index_count = count;
+                        if (pick + 1 == draw.lod_window_count)
+                            ++g_frame_lod_coarsest;
+                    }
+                }
+            }
+
             rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, draw.vertex_offset, kVertexStride, 3,
                 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, draw.vertex_offset + 12,
                 kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(g_context, (u8)g_lightmap_attrib->index, 0, draw.vertex_offset + 20,
                 kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, draw.index_offset, draw.index_count, GCM_INDEX_TYPE_16B,
+            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, index_offset, index_count, GCM_INDEX_TYPE_16B,
                 GCM_LOCATION_RSX);
+            ++g_frame_draws;
+            g_frame_triangles += index_count / 3;
         }
     }
 
@@ -2188,8 +2315,11 @@ int main()
     std::vector<Group> groups;
     float bbox_min[3] = {};
     float bbox_max[3] = {};
+    /* PS3-DEMO: 11 - the MT2 LOD windows, copied out of the parsed level because
+     * the draw loop needs them every frame. 38,599 x 8 = 301 KiB on l01_escape. */
+    std::vector<ps3geom::SwiWindow> windows;
     trace("level: load_level()");
-    if (!load_level(groups, bbox_min, bbox_max))
+    if (!load_level(groups, bbox_min, bbox_max, windows))
     {
         emit("[ps3] demo: no geometry to draw\n");
         Core._destroy();
@@ -2278,7 +2408,7 @@ int main()
             }
 
             const u64 phase_begin = now_us();
-            draw_frame(groups, view_projection);
+            draw_frame(groups, view_projection, eye, windows);
             const u64 phase_end = now_us();
             cull_phase_us += phase_end - phase_begin;
             draw_us += phase_end - phase_begin;
@@ -2289,7 +2419,7 @@ int main()
         else
         {
             const u64 draw_begin = now_us();
-            draw_frame(groups, view_projection);
+            draw_frame(groups, view_projection, eye, windows);
             draw_us += now_us() - draw_begin;
             ++draw_frames;
         }
@@ -2302,30 +2432,27 @@ int main()
 
             /* PS3-DEMO: 4 - what would frustum culling keep? The draw path still
              * submits every visual, so this is a measurement, not a change: the
-             * counts say whether per-visual culling is worth the restructure. */
+             * counts say whether per-visual culling is worth the restructure.
+             * After step 24 it answered "nothing to cull" for this camera. The
+             * box counts are full-detail geometry (they are built from the visuals),
+             * so they are compared with each other; the submitted triangles after
+             * the MT2 LOD pick are appended separately rather than mixed in. */
             const Frustum frustum = frustum_from(view_projection);
             u32 visible_visuals = 0;
-            u32 total_visuals = 0;
             unsigned long long visible_triangles = 0;
-            unsigned long long total_triangles = 0;
-            for (const Group& group : groups)
-            {
-                for (const Draw& draw : group.draws)
-                {
-                    ++total_visuals;
-                    total_triangles += draw.index_count / 3;
-                }
-            }
+            unsigned long long box_triangles = 0;
             for (const VisualBox& box : g_visual_boxes)
             {
+                box_triangles += box.triangles;
                 if (outside(frustum, box.bb_min, box.bb_max))
                     continue;
                 ++visible_visuals;
                 visible_triangles += box.triangles;
             }
-            emit("[ps3] frustum: %u of %u draws and %lu of %lu triangles would survive culling\n",
-                (unsigned)visible_visuals, (unsigned)total_visuals, (unsigned long)visible_triangles,
-                (unsigned long)total_triangles);
+            emit("[ps3] frustum: %u of %zu visible visuals, %lu of %lu full-detail triangles would survive "
+                 "culling; the frame submits %lu\n",
+                (unsigned)visible_visuals, g_visual_boxes.size(), (unsigned long)visible_triangles,
+                (unsigned long)box_triangles, (unsigned long)g_frame_triangles);
         }
 
         if (!marker_initialised && total_frames == kMarkerFrame)
@@ -2351,8 +2478,11 @@ int main()
         if (now - last_report >= 5000)
         {
             const float elapsed = (float)(now - last_report) / 1000.0f;
-            emit("[ps3] frame %lu: %.1f fps, %lu texture binds, draw loop %.2f ms of %.1f ms\n",
-                (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_binds,
+            emit("[ps3] frame %lu: %.1f fps, %lu draws, %lu triangles, %lu MT2 at the coarsest LOD, "
+                 "%lu texture binds, draw loop %.2f ms of %.1f ms\n",
+                (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_draws,
+                (unsigned long)g_frame_triangles, (unsigned long)g_frame_lod_coarsest,
+                (unsigned long)g_frame_binds,
                 draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
                 elapsed * 1000.0f / (float)frames);
             emit("[ps3] timing: draw %.2f ms, flip %.2f ms per frame\n",

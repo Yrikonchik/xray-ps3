@@ -256,3 +256,26 @@ Cost: one wrong-looking surface per unresolved name instead of a failure.
 
 Replaced by: a proper material/shader library lookup (the engine's own
 `CResourceManager`), which resolves second maps and per-shader samplers.
+
+## 11. MT2 is drawn through its LOD windows, picked by distance
+
+`ps3/geom/level_format.cpp` keeps every MT2 visual's `OGF_SWIDATA` windows
+(`FSlideWindow`: an index offset, a triangle count and a vertex count), and
+`ps3/demo/main.cpp` picks one per visual every frame from the engine's own
+screen-space LOD curve (`ps3geom::visual_lod`, the `calcLOD`/`r__ssa_glod_*`
+formula) and draws only that sub-range of the visual's merged index range.
+
+This is the engine's policy, not an invention: `FProgressive::Render` picks the
+same window from the same LOD. The shortcut is the input to that LOD: the demo
+uses the camera distance and the bounding sphere only, and ignores the engine's
+other per-visual factors (fog range, `lod_factor`, the shadow-map phase).
+
+What it costs: MT2's 411 visuals are drawn one at a time instead of one draw per
+merged group (411 draws instead of 67, ~0.3 ms at ~1 us per draw), because a
+window is a *sub-range* of the visual's indices and the unselected part of the
+range sits between one window and the next visual's. The shortcut saves ~700 k
+triangles for the demo camera: 1,340,015 -> 642,224.
+
+Replaced by: the engine's `CRender::LoadSWIs` / `R_dsgraph` LOD path once
+`xrRender` is ported (per-visual `ssa`, `lod_factor`, per-phase LOD and the
+dithering/LOD blending that goes with it).
