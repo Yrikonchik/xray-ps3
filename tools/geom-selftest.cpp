@@ -877,7 +877,30 @@ void test_lod()
     check(!visual_too_small(26.0f, 800.0f, screen, 3.5f), "a 26 m sphere at 800 m is worth a draw");
     check(visual_too_small(3.45f, 800.0f, screen, 3.5f), "a 3.45 m tree at 800 m is not");
     check(visual_too_small(3.45f, 2900.0f, screen, 3.5f), "a 3.45 m tree at 2.9 km is not");
-    check(!visual_too_small(3.45f, 100.0f, screen, 3.5f), "a 3.45 m tree at 100 m is");}
+    check(!visual_too_small(3.45f, 100.0f, screen, 3.5f), "a 3.45 m tree at 100 m is");
+
+    // The tree matrix convention: M is row-major with the position in row 3 and
+    // applies as a row vector. tree_model_matrix returns M^T so a column-vector
+    // multiply (the vertex program's mul(mvp, p)) gives the same point. Checked
+    // against the row-vector formula that reproduces the OGF_HEADER bbox.
+    const float tree[16] = {0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 3.0f,
+        4.0f, 5.0f, 1.0f};
+    float model[16];
+    tree_model_matrix(tree, model);
+    const float point[3] = {1.0f, 2.0f, 3.0f};
+    float world_row[3];
+    for (int axis = 0; axis < 3; ++axis)
+        world_row[axis] = point[0] * tree[0 + axis] + point[1] * tree[4 + axis] + point[2] * tree[8 + axis] +
+            tree[12 + axis];
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        // Column form: (model * p)[axis] = sum_j model[axis][j] * p[j].
+        const float world_column = model[axis * 4 + 0] * point[0] + model[axis * 4 + 1] * point[1] +
+            model[axis * 4 + 2] * point[2] + model[axis * 4 + 3];
+        check(std::fabs(world_column - world_row[axis]) < 1.0e-6f,
+            "tree_model_matrix gives the column-vector form of the OGF_TREEDEF2 transform");
+    }
+}
 
 } // namespace
 
