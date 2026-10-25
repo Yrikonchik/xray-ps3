@@ -340,18 +340,16 @@ void print_unconverted_position(Reader& source, const VertexBuffer& buffer, unsi
         double(read_big_endian_float(vertex + 8)));
 }
 
-/* Largest index in [first, first + count) of one index buffer. */bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t first, std::uint32_t count,
-    unsigned int& largest)
+/* Largest index in [first, first + count) of one index buffer. */
+bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t first, std::uint32_t count,
+    unsigned int& largest, std::vector<unsigned char>& chunk)
 {
-    const std::size_t step = 128 * 1024;
-    std::vector<unsigned char> chunk(step);
-
     largest = 0;
     std::uint64_t done = 0;
     const std::uint64_t bytes = std::uint64_t(count) * 2;
     while (done < bytes)
     {
-        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(step, bytes - done));
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(chunk.size(), bytes - done));
         if (!source.read(buffer.data_offset + std::uint64_t(first) * 2 + done, chunk.data(), want))
             return false;
         for (std::size_t i = 0; i + 1 < want; i += 2)
@@ -363,6 +361,65 @@ void print_unconverted_position(Reader& source, const VertexBuffer& buffer, unsi
         done += want;
     }
     return true;
+}
+
+bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t first, std::uint32_t count,
+    unsigned int& largest)
+{
+    std::vector<unsigned char> chunk(128 * 1024);
+    return range_max_index(source, buffer, first, count, largest, chunk);
+}
+/* MT2 LOD report. The windows come from each visual's own OGF_SWIDATA chunk
+ * (id 6), parsed by ps3geom; `offset` is an index offset, so one window is
+ * indices [i_base + offset, + num_tris * 3). The engine picks the window from a
+ * screen-space LOD (FProgressive.cpp:88), so the report also emulates that
+ * curve for a few camera distances. Nothing is drawn: this is the measurement
+ * the demo change is decided on. */
+struct WindowCost
+{
+    unsigned long long triangles = 0;
+    unsigned long long max_index_short = 0; // windows whose max index exceeds v_count
+    unsigned long long verts_mismatch = 0;  // max index + 1 != num_verts
+};
+
+/* Sums the triangle cost of drawing window `pick(visual)` for every MT2 visual. */
+template <typename Pick>
+WindowCost window_cost(const std::vector<const Visual*>& visuals, const Level& level, Pick pick,
+    std::vector<unsigned char>& scratch, Reader& source, const Geometry& geom, bool scan)
+{
+    WindowCost cost;
+    for (const Visual* visual : visuals)
+    {
+        if (!visual->has_swi || visual->swi_window_count == 0)
+            continue;
+        const std::uint32_t index = pick(*visual);
+        const SwiWindow& window = level.swi_windows[visual->swi_first_window + index];
+        cost.triangles += window.num_tris;
+        if (!scan || !visual->has_container || visual->ib_index >= geom.index_buffers.size())
+            continue;
+
+        unsigned largest = 0;
+        if (!range_max_index(source, geom.index_buffers[visual->ib_index], visual->i_base + window.offset,
+                std::uint32_t(window.num_tris) * 3, largest, scratch))
+        {
+            ++cost.max_index_short;
+            continue;
+        }
+        if (largest >= visual->v_count)
+            ++cost.max_index_short;
+        if (largest + 1 != window.num_verts)
+            ++cost.verts_mismatch;
+    }
+    return cost;
+}
+
+/* calcLOD() from Layers/xrRender/r__dsgraph_render.cpp:19 with the constants
+ * r2_R_calculate.cpp builds from: here measured at the demo's 1280x720, 60 degree
+ * FOV and the default r__geometry_lod 0.75. The curve itself is ps3geom::visual_lod,
+ * which the demo also calls - the measurement and the renderer share it. */
+float engine_lod(float radius, float distance)
+{
+    return visual_lod(radius, distance, 1280.0f, 720.0f, 60.0f, 0.75f);
 }
 } // namespace
 
@@ -669,6 +726,142 @@ int main(int argc, char** argv)
             entry.second.visuals, entry.second.indices, entry.second.tuples.size(),
             entry.second.tuples.size() < entry.second.visuals ? " (instanced)" : "");
     }
+
+    /* --- MT2 LOD ---------------------------------------------------------
+     * The frames the demo draws are MT0 (587 k triangles, fixed) plus MT2 (753 k
+     * at full i_count). MT2's OGF_SWIDATA windows are the LOD: drawing window k
+     * instead of the whole range is indices [i_base + offset, + num_tris * 3).
+     * This section answers what each choice costs before the demo is changed. */
+    std::vector<const Visual*> mt2;
+    unsigned long long mt0_triangles = 0;
+    unsigned long long mt2_full_triangles = 0;
+    std::size_t mt2_with_swi = 0;
+    std::uint32_t min_windows = 0;
+    std::uint32_t max_windows = 0;
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || visual.i_count == 0)
+            continue;
+        if (visual.type == 0)
+            mt0_triangles += visual.i_count / 3;
+        if (visual.type != 2)
+            continue;
+        mt2.push_back(&visual);
+        mt2_full_triangles += visual.i_count / 3;
+        if (!visual.has_swi)
+            continue;
+        ++mt2_with_swi;
+        if (min_windows == 0 || visual.swi_window_count < min_windows)
+            min_windows = visual.swi_window_count;
+        if (visual.swi_window_count > max_windows)
+            max_windows = visual.swi_window_count;
+    }
+
+    std::printf("\nMT2 LOD: %zu visuals, %zu with OGF_SWIDATA, %zu windows (%u..%u per visual), "
+                "full draw %llu tris\n",
+        mt2.size(), mt2_with_swi, level.swi_windows.size(), min_windows, max_windows, mt2_full_triangles);
+    std::printf("  MT0 is %llu tris, so the frame is %llu at full MT2\n", mt0_triangles,
+        mt0_triangles + mt2_full_triangles);
+
+    check(mt2_with_swi == mt2.size(), "every MT2 visual carries OGF_SWIDATA (its LOD windows)",
+        (long long)mt2_with_swi, (long long)mt2.size());
+
+    /* Every window has to be drawable from its own container: the index range
+     * inside i_count, and every index below v_count. ps3geom reports the first
+     * of those as a parse warning; here the indices themselves are scanned. */
+    std::vector<unsigned char> scratch(128 * 1024);
+    unsigned long long bad_window_ranges = 0;
+    unsigned long long bad_window_indices = 0;
+    unsigned long long verts_not_max_plus_one = 0;
+    unsigned long long windows_scanned = 0;
+    for (const Visual* visual : mt2)
+    {
+        if (!visual->has_swi || visual->ib_index >= geom.index_buffers.size())
+            continue;
+        for (std::uint32_t w = 0; w < visual->swi_window_count; ++w)
+        {
+            const SwiWindow& window = level.swi_windows[visual->swi_first_window + w];
+            ++windows_scanned;
+            if (std::uint64_t(window.offset) + std::uint64_t(window.num_tris) * 3 > visual->i_count ||
+                window.num_verts > visual->v_count)
+            {
+                ++bad_window_ranges;
+                continue;
+            }
+            unsigned largest = 0;
+            if (!range_max_index(geom_source, geom.index_buffers[visual->ib_index], visual->i_base + window.offset,
+                    std::uint32_t(window.num_tris) * 3, largest, scratch))
+            {
+                ++bad_window_indices;
+                continue;
+            }
+            if (largest >= visual->v_count)
+                ++bad_window_indices;
+            if (largest + 1 != window.num_verts)
+                ++verts_not_max_plus_one;
+        }
+    }
+    check(bad_window_ranges == 0, "every MT2 SWI window lies inside its container range",
+        (long long)bad_window_ranges, 0);
+    check(bad_window_indices == 0, "every MT2 SWI window's indices are below its v_count",
+        (long long)bad_window_indices, 0);
+    check(verts_not_max_plus_one == 0, "every MT2 SWI window's num_verts is its highest index + 1",
+        (long long)verts_not_max_plus_one, 0);
+
+    /* Triangle cost if every MT2 visual drew the same window index. Visuals with
+     * fewer windows clamp to their own last one, which is what a fixed index
+     * means in practice. */
+    std::printf("  window index   MT2 tris   frame tris\n");
+    for (std::uint32_t k = 0; k < 12; ++k)
+    {
+        const WindowCost cost = window_cost(mt2, level, [k](const Visual& visual) {
+            return k < visual.swi_window_count ? k : visual.swi_window_count - 1;
+        }, scratch, geom_source, geom, false);
+        std::printf("  %12u %10llu %12llu\n", k, cost.triangles, mt0_triangles + cost.triangles);
+    }
+    const WindowCost detail = window_cost(mt2, level, [](const Visual&) { return 0u; }, scratch, geom_source, geom,
+        false);
+    const WindowCost coarse = window_cost(mt2, level, [](const Visual& visual) {
+        return visual.swi_window_count - 1;
+    }, scratch, geom_source, geom, false);
+    std::printf("  %12s %10llu %12llu   (window 0, most detailed)\n", "first", detail.triangles,
+        mt0_triangles + detail.triangles);
+    std::printf("  %12s %10llu %12llu   (last window, coarsest)\n", "last", coarse.triangles,
+        mt0_triangles + coarse.triangles);
+    std::printf("  %12s %10llu %12llu   (full i_count, what the demo draws now)\n", "all",
+        mt2_full_triangles, mt0_triangles + mt2_full_triangles);
+
+    /* The same, indexed by fraction of each visual's own window list. */
+    std::printf("  window fraction  MT2 tris   frame tris\n");
+    const float fractions[] = {0.0f, 0.25f, 0.5f, 0.75f, 0.9f, 1.0f};
+    for (float fraction : fractions)
+    {
+        const WindowCost cost = window_cost(mt2, level, [fraction](const Visual& visual) {
+            return swi_window_for_lod(visual.swi_window_count, 1.0f - fraction);
+        }, scratch, geom_source, geom, false);
+        std::printf("  %14.2f %10llu %12llu\n", double(fraction), cost.triangles,
+            mt0_triangles + cost.triangles);
+    }
+
+    /* Distance-based pick with the engine's own GLOD curve. The demo orbits at
+     * ~2.9 km, where the curve picks the coarsest window for everything; the
+     * closer rows say what it would pick if the camera came in. */
+    std::printf("  engine GLOD pick (1280x720, FOV 60, r__geometry_lod 0.75), camera D from each visual:\n");
+    const float distances[] = {2900.0f, 1500.0f, 800.0f, 400.0f, 200.0f, 100.0f};
+    for (float distance : distances)
+    {
+        unsigned long long at_coarsest = 0;
+        const WindowCost cost = window_cost(mt2, level, [distance, &at_coarsest](const Visual& visual) {
+            const std::uint32_t index =
+                swi_window_for_lod(visual.swi_window_count, engine_lod(visual.bs_radius, distance));
+            if (index + 1 == visual.swi_window_count)
+                ++at_coarsest;
+            return index;
+        }, scratch, geom_source, geom, false);
+        std::printf("  %8.0f m     %10llu %12llu   (%llu of %zu at the coarsest window)\n", double(distance),
+            cost.triangles, mt0_triangles + cost.triangles, at_coarsest, mt2.size());
+    }
+    std::printf("  note %llu MT2 windows scanned for the index/num_verts checks\n", windows_scanned);
 
     std::printf("level-verify: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;

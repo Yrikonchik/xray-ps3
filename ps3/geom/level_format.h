@@ -161,6 +161,26 @@ struct SwiItem
     std::uint32_t window_count = 0;
 };
 
+// Window index for a LOD in 0..1, as FProgressive::Render picks it
+// (Layers/xrRender/FProgressive.cpp:88): LOD 1 (near) is window 0, the most
+// detailed; LOD 0 (far) is the last window, the coarsest. The two window lists
+// (the visual's own OGF_SWIDATA for MT2, fsL_SWIS for MT11) are selected the
+// same way, so both use this.
+std::uint32_t swi_window_for_lod(std::uint32_t window_count, float lod);
+
+// The screen-space LOD the engine computes for a visual's bounding sphere
+// (Layers/xrRender/r__dsgraph_render.cpp:19, with the constants built in
+// r2_R_calculate.cpp:71-78 from r__ssa_glod_start 256, r__ssa_glod_end 64,
+// (90/FOV)^2 and r__geometry_lod):
+//
+//   ssa = radius / distance^2
+//   LOD = sqrt(clamp((ssa - end) / (start - end), 0, 1))
+//
+// Used by the host measurement (tools/level-verify.cpp) and the demo, so the
+// number the demo draws is the number that was measured.
+float visual_lod(float radius, float distance, float screen_width, float screen_height, float fov_degrees,
+    float geometry_lod);
+
 struct Geometry
 {
     std::vector<VertexBuffer> vertex_buffers;
@@ -231,6 +251,20 @@ struct Sector
 //    transforms (OGF_TREEDEF2) and are not drawable from a container alone.
 //  - Indices are u16 relative to v_base: every index of a visual is below its
 //    own v_count, so buffer i is *not* paired with buffer i (19 VBs vs 10 IBs).
+//  - MT2 (progressive) carries its LOD windows inline: after the container, an
+//    OGF_SWIDATA chunk (id 6) holds 4 reserved u32, a u32 count, then `count`
+//    FSlideWindow records (8 bytes each: u32 offset, u16 num_tris, u16 num_verts).
+//    This is the same record FProgressive::Load reads into nSWI
+//    (Layers/xrRender/FProgressive.cpp:40-48), and window k is drawn as
+//    indices [i_base + offset, + num_tris * 3) - `offset` is an *index* offset,
+//    not a vertex one (FProgressive.cpp:94 passes iBase + SW.offset as the start
+//    index). The windows slide over the visual's index range: they overlap and
+//    the offsets *decrease* as the window coarsens, so the full i_count draw is
+//    not any one LOD but every LOD's indices at once - that is the demo's MT2
+//    over-draw. Window 0 is the most detailed and last is the coarsest.
+//  - MT11 (tree progressive) instead carries OGF_SWICONTAINER (id 20), a u32 id
+//    into level.geom's fsL_SWIS table (FTreeVisual.cpp:220-224). Its windows are
+//    Geometry::swis[swi_id] and are shared by every instance of the model.
 struct Visual
 {
     std::uint8_t format_version = 0;
@@ -251,6 +285,14 @@ struct Visual
     std::uint32_t ib_index = 0;
     std::uint32_t i_base = 0;
     std::uint32_t i_count = 0;
+
+    // OGF_SWIDATA (MT2): the visual's own windows, copied into Level::swi_windows.
+    bool has_swi = false;
+    std::uint32_t swi_first_window = 0;
+    std::uint32_t swi_window_count = 0;
+    // OGF_SWICONTAINER (MT11): an id into Geometry::swis.
+    bool has_swi_id = false;
+    std::uint32_t swi_id = 0;
 };
 
 struct Level
@@ -258,6 +300,11 @@ struct Level
     std::vector<Sector> sectors;
     std::vector<Portal> portals;
     std::vector<Visual> visuals;
+
+    // Window pool for the visuals' own OGF_SWIDATA (MT2): one vector instead of
+    // 411 small ones. l01_escape: 38,599 windows, 309 KiB. A visual's windows are
+    // swi_windows[swi_first_window .. + swi_window_count).
+    std::vector<SwiWindow> swi_windows;
 
     // fsL_SHADERS: one name per shader entry, each of the form
     // "shader/texture_list" (the list is comma separated). A visual's
