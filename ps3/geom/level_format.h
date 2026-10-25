@@ -181,6 +181,18 @@ std::uint32_t swi_window_for_lod(std::uint32_t window_count, float lod);
 float visual_lod(float radius, float distance, float screen_width, float screen_height, float fov_degrees,
     float geometry_lod);
 
+// g_fSCREEN (r2_R_calculate.cpp:72): the denominator every SSA threshold is
+// divided by - Width * Height * (90/FOV)^2 * (EPS_S + r__geometry_lod). Compute
+// it once for a resolution; visual_lod() does the same internally.
+float ssa_screen_size(float screen_width, float screen_height, float fov_degrees, float geometry_lod);
+
+// The engine's per-visual "too small to draw" test (r__dsgraph_build.cpp:57-58):
+// ssa = radius / distance^2, and the visual is discarded when
+// ssa <= ssa_discard^2 / screen, with r__ssa_discard = 3.5 by default. This is
+// the rule that decides whether a tree is worth a draw call at a distance, so it
+// is shared by the tool and the demo rather than reinvented per path.
+bool visual_too_small(float radius, float distance, float screen, float ssa_discard);
+
 struct Geometry
 {
     std::vector<VertexBuffer> vertex_buffers;
@@ -265,6 +277,12 @@ struct Sector
 //  - MT11 (tree progressive) instead carries OGF_SWICONTAINER (id 20), a u32 id
 //    into level.geom's fsL_SWIS table (FTreeVisual.cpp:220-224). Its windows are
 //    Geometry::swis[swi_id] and are shared by every instance of the model.
+//  - MT7/MT11 also carry OGF_TREEDEF2 (id 12): a 4x4 Fmatrix followed by two
+//    5-float lighting scales, 104 bytes (FTreeVisual.cpp:56-66). Row 3 of the
+//    matrix is the instance position in world space; the container vertices are
+//    a model around the origin (~3 x 3 x 8 m for a tree), and the OGF_HEADER bbox
+//    is that model placed and rotated. So the matrix, not the vertex data, is
+//    what puts a tree in the level.
 struct Visual
 {
     std::uint8_t format_version = 0;
@@ -293,6 +311,13 @@ struct Visual
     // OGF_SWICONTAINER (MT11): an id into Geometry::swis.
     bool has_swi_id = false;
     std::uint32_t swi_id = 0;
+
+    // OGF_TREEDEF2 (MT7/MT11): the instance transform. A 4x4 row-major matrix
+    // whose row 3 is the position in world space (the model vertices are around
+    // the origin, unlike MT0/MT2). The two 5-float colour scales after it are
+    // lighting and are not kept. 76 bytes of the 11,538 visuals' ~1 MB.
+    bool has_treedef = false;
+    float tree_xform[16] = {};
 };
 
 struct Level

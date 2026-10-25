@@ -3257,3 +3257,92 @@ away, that is a bigger lever than culling for any camera outside ~1 km.
 
 Housekeeping: the empty root `STATUS.md` stub (0 bytes, from the initial project
 setup) was deleted; the log is and was `docs/ps3/STATUS.md`.
+
+## 2026-10-25 - Milestone 6, step 27: the trees, the engine's SSA rule, and a closer camera
+
+Three things were decided on measurement, not on faith: the trees' placement,
+the engine's "too small to draw" rule, and the camera distance.
+
+### 1. The tree transform (shared, `ps3geom`)
+
+`OGF_TREEDEF2` is chunk id 12, 104 bytes: a 4x4 `Fmatrix` (row 3 is the position)
+then two `_5color` lighting scales (`FTreeVisual.cpp:56-66`). `ps3geom` keeps the
+matrix as `Visual::has_treedef / tree_xform`. The proof that it is read and used
+correctly, on all 4,510 trees, is that transforming each model's vertices by it
+reproduces the OGF_HEADER bbox: **worst error 0.0011 m**. The earlier guess that
+"the position lies inside the bbox" was wrong for 1,520 of them - many tree models
+are authored away from their local origin - which is why the check transforms the
+vertices instead.
+
+### 2. The engine's SSA rule (shared, `ps3geom`)
+
+`visual_too_small()` is `r__dsgraph_build.cpp:57-58`: discard when
+`R / d^2 <= r__ssa_discard^2 / g_fSCREEN`, with `r__ssa_discard = 3.5`. Together
+with `visual_lod()` it now shares `ssa_screen_size()` (the `g_fSCREEN` of
+`r2_R_calculate.cpp:72`), so the tool and the demo use one formula. At 720p/FOV 60
+the threshold is a ~14 px object at 2.9 km, ~30 px at 1 km.
+
+What it says about camera distance (per-visual distances from the demo's own eye
+formula, LOD + discard, azimuth 0):
+
+    factor    eye m      MT0      MT2      MT7     MT11  kept 0/2/7/11  draws     frame
+      1.10     2916     7019      964        0        0  63/ 16/   0/   0     23      7983
+      0.80     2121    45425     4049     1850        0 470/ 97/   2/   0     36     51324
+      0.70     1856    80368     7582    12196        0 761/149/  13/   0     51    100146
+      0.60     1591   182347    14954    30548     3880 1274/250/  33/   4    101    231729
+      0.50     1325   255296    20768   141960    71407 1547/294/ 228/ 107    139    489431
+      0.40     1060   339452    24086   278370   223333 1846/311/ 455/ 255    174    865241
+
+1.10 x is where the demo was, and the engine would draw 4,812 triangles there -
+the level would be a few specks. **0.60 x (1,591 m) is the chosen middle ground**:
+232 k triangles with the trees on, and the level fills the frame.
+
+The caveat this table also exposes: `draws` counts *merged* groups, and the demo
+cannot discard MT0 per visual because an MT0 draw is a merged group of hundreds of
+visuals. So in the demo MT0 is still drawn whole (587 k triangles at 0.60 x, not
+the 182 k the table shows), MT2 and the trees get the rule, and the frame is
+~637 k. Applying it to MT0 needs the draw list restructured (each visual's range
+drawn separately, coalescing consecutive survivors): at 0.60 x that is 1,274 draws
+for 182 k triangles - 934 more draws (~0.9 ms) for ~4.9 ms of triangles, so it
+pays. That is the next step, not this one.
+
+### 3. Trees in the demo
+
+- Instances of a tree model share one container, so the index range is built once
+  per model: **79 MT7 full ranges + 97 MT11 windows = 546,540 indices, 1,067 KiB**
+  (per-instance copies would be 10 MiB). MT11 uses its coarsest window (see
+  DEMO.md 12); MT7 has no LOD data at all.
+- One draw per surviving instance, with `OGF_TREEDEF2` folded into the MVP:
+  `mvp = view_projection * model`. `rsxSetVertexProgramParameter` writes
+  FIFO-ordered `VP_UPLOAD_CONST` commands (`librsx commands_impl.h:709`), so
+  changing the constant between draws is safe - that was the one API question.
+- A load-time check proves every tree draw points inside its index and vertex
+  buffers before the first frame is drawn (`trees: 4510 draws checked, 0 outside
+  their buffers`).
+- The demo-only `kTreeMaxDistance = 2000 m` cap sits on top of the shared SSA
+  rule (DEMO.md 12); with SSA it removes 0 at this orbit.
+- Camera: `kOrbitFactor = 0.60` (DEMO.md 5).
+
+Package: `ps3_demo.gnpdrm.pkg` 721,456 B, `USRDIR/EBOOT.BIN` 705,792 B.
+
+Expected in the next run's log:
+
+    trees: 4510 instances, 176 models, 546540 indices, 1067 KiB
+    trees: 4510 draws checked, 0 outside their buffers
+    frame geometry: 751 draws, 1340015 triangles at full detail (MT2 drawn through LOD)
+    frame N: 59.9 fps, ~630 draws, ~637000 triangles, 250 MT2 at the coarsest LOD,
+             ~4600 too small, 0 past the tree cap, ...
+
+The numbers to check:
+- `0 outside their buffers` - the tree index/vertex arithmetic is the new risk;
+  a non-zero count means a draw would read into the next model or buffer.
+- `~4600 too small` - 161 MT2 visuals + 4,473 trees at this camera. If it is 0,
+  the shared discard is not wired in.
+- `~630 draws` / `~637 k triangles` and the fps. If the fps drops despite few
+  triangles, the per-tree MVP constant (one 4x4 upload per draw) is the suspect,
+  not geometry.
+
+Next steps, in order of measured value: (a) per-visual MT0 draws with coalescing
+so the SSA rule covers MT0 (4.9 ms of triangles for 0.9 ms of draws at 0.60 x);
+(b) a closer camera once (a) lands, which is what makes the trees a forest rather
+than 37 instances; (c) backface culling, still blocked on the winding question.
