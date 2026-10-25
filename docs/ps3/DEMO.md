@@ -314,3 +314,8 @@ future camera moved the cut into the visible range.
 Replaced by: the engine's `FTreeVisual_PM` path with per-visual `LOD` and
 `FTreeVisual_ST` for MT7, once `xrRender` is ported - including the `c_scale` /
 `c_bias` lighting terms this demo skips.
+
+Note: the tree/prop shader entries are disjoint from MT0/MT2's, so they are
+included in the texture upload (`is_drawn_type()`) - missing them made every tree
+sample texture 0, a blue glow sprite. They carry no `lmap#` entries (they are
+vertex-lit in the engine), so they bind the neutral lightmap. See STATUS step 30.

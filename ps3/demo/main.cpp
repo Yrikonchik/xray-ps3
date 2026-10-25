@@ -125,8 +125,25 @@ constexpr u32 kTextureImageBytes = 16u * 1024 * 1024;
  * space (docs/ps3/STATUS.md, step 5). MT2 is drawn through its LOD windows. */
 constexpr std::uint8_t kNormalType = 0;
 constexpr std::uint8_t kProgressiveType = 2;
+/* PS3-DEMO: 12 - MT_TREE_ST and MT_TREE_PM. Not just trees: the level puts
+ * static props, corpses, walls and vehicles here too. They are drawn as
+ * instanced models, so they are not in the merged groups - but their shader
+ * entries do need their textures uploaded. */
+constexpr std::uint8_t kInstancedTypes[] = {7, 11};
 constexpr std::uint8_t kDrawableTypes[] = {kNormalType, kProgressiveType};
 constexpr u32 kDrawableGroupCount = sizeof(kDrawableTypes) / sizeof(kDrawableTypes[0]);
+
+/* Every visual type the demo actually draws (merged + instanced). */
+bool is_drawn_type(std::uint8_t type)
+{
+    for (std::uint8_t drawable : kDrawableTypes)
+        if (type == drawable)
+            return true;
+    for (std::uint8_t instanced : kInstancedTypes)
+        if (type == instanced)
+            return true;
+    return false;
+}
 
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 1. The level's winding is
  * not known, and getting it wrong with culling on makes the whole level vanish -
@@ -1159,10 +1176,10 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     {
         if (!visual.has_container || visual.shader_id >= used.size())
             continue;
-        bool drawable = false;
-        for (std::uint8_t type : kDrawableTypes)
-            drawable = drawable || visual.type == type;
-        if (drawable)
+        /* PS3-DEMO: 12 - the instanced types too. Missing them here is why the
+         * trees first sampled texture 0 (a blue glow sprite): their 51 shader
+         * entries are disjoint from MT0/MT2's, so no material was uploaded. */
+        if (is_drawn_type(visual.type))
             used[visual.shader_id] = true;
     }
 
@@ -2235,6 +2252,15 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         return a.texture_index < b.texture_index;
     });
     trees = std::move(tree_plan);
+
+    /* PS3-DEMO: 12 - a tree with no resolved diffuse samples texture 0, so count
+     * them: this is the line that would have caught the turquoise trees. */
+    u32 trees_without_texture = 0;
+    for (const TreeDraw& tree : trees)
+        if (tree.texture_index == kNoTexture)
+            ++trees_without_texture;
+    emit("[ps3] trees: %lu instances, %lu without a diffuse texture\n", (unsigned long)trees.size(),
+        (unsigned long)trees_without_texture);
 
     /* PS3-DEMO: 12 - before the first frame: every tree draw must point inside its
      * own buffers. A wrong offset would make the RSX fetch whatever follows, so the
