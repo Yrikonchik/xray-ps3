@@ -13,18 +13,21 @@
  *   4. the level's own diffuse textures (DXT1/3/5, straight from the archive
  *      bytes, byte order fixed up for the RSX) are uploaded with their level-0
  *      mip only,
- *   5. every MT0/MT2 leaf visual is drawn as one indexed draw: the vertex
- *      attribute offset is (vb_offset + v_base * stride) and the index range is
- *      [i_base, i_base + i_count), which is exactly how the indices are
- *      relative to v_base (proved by tools/level-verify.cpp), with the texture
- *      its shader entry names,
- *   6. the camera orbits the level's own bounding box and the program exits
+ *   5. MT0 and MT2 leaf visuals are drawn from merged index buffers (one per
+ *      vertex buffer + shader): the vertex attribute offset is
+ *      (vb_offset + v_base * stride) and the index range is the visual's
+ *      [i_base, i_base + i_count), rebased by v_base. MT2 draws pick one LOD
+ *      window per visual from the camera distance, MT0 draws the whole range.
+ *   6. MT7/MT11 trees are model-space models shared by many instances, placed by
+ *      their OGF_TREEDEF2 matrix: one draw per instance (surviving the engine's
+ *      SSA rule), with the matrix folded into the MVP constant.
+ *   7. the camera orbits the level's own bounding box and the program exits
  *      after kDemoSeconds.
  *
  * Deliberately not done yet (each is a later step, see docs/ps3/DEMO.md):
- *   - trees (MT7/MT11): model space + per-instance transforms,
- *   - lighting, lightmaps, mip chains, sky, culling (both faces are drawn),
- *   - per-visual culling: all 3,272 draws are issued every frame.
+ *   - lighting, mip chains, sky, backface culling (both faces are drawn),
+ *   - per-visual culling for MT0: its draws are merged groups, so the engine's
+ *     "too small to draw" rule is only applied to MT2 and the trees.
  *
  * Memory budget (720p), measured against the meter in the log:
  *   2 x 3.5 MiB colour + 3.5 MiB depth      = 10.5 MiB RSX
@@ -154,6 +157,19 @@ constexpr u32 kReadbackFrame = 30;
  * first drawn frames - it writes into RSX memory, which is the one thing in
  * this program that has killed the console. */
 constexpr u32 kMarkerFrame = 120;
+
+/* PS3-DEMO: 5 - the orbit radius. 1.10 x the level extent put the camera ~2.9 km
+ * out; with the engine's own SSA discard that leaves a few thousand triangles on
+ * screen (docs/ps3/STATUS.md step 26), so the orbit is 0.60 x now: 1,591 m from
+ * the centre, the level fills the frame, and the tree layer is visible at all. */
+constexpr float kOrbitFactor = 0.60f;
+
+/* PS3-DEMO: 12 - a hard cap on tree instances, independent of the engine's SSA
+ * rule (which is shared code and applies where a draw is one visual). The cap is
+ * the demo's safety net for the frame budget, not engine behaviour: at the 0.6 x
+ * orbit the SSA rule already removes everything past ~2 km, so this removes
+ * nothing today and only bounds the worst case. */
+constexpr float kTreeMaxDistance = 2000.0f;
 
 const char* const kLogCandidates[] =
 {
@@ -761,6 +777,26 @@ struct MergedDraw
     std::vector<MergeRange> ranges;
 };
 
+/* PS3-DEMO: 12 - one tree instance. Its vertices are a shared, model-space model
+ * (the same container is referenced by every instance), placed by its
+ * OGF_TREEDEF2 matrix. The index range is that model's own range in the shared
+ * tree index buffer, so instances of one model differ only in `xform`. */
+struct TreeDraw
+{
+    std::uint32_t vb_index;      // at load, for vertex_offset
+    std::uint32_t v_base;        // at load, for vertex_offset
+    std::uint32_t vertex_offset; // RSX offset of v_base's first vertex, for the draw
+    std::uint32_t index_offset;  // RSX offset of the model's index range
+    std::uint32_t index_count;
+    std::uint32_t shader_id;
+    std::uint32_t texture_index;
+    std::uint32_t sun_index;
+    std::uint32_t hemi_index;
+    float xform[16]; // OGF_TREEDEF2, row 3 is the position
+    float sphere_center[3];
+    float sphere_radius;
+};
+
 /* PS3-DEMO: 4 - one visual's bbox and triangle count, for the frustum measurement. */
 struct VisualBox
 {
@@ -867,6 +903,10 @@ u32 g_frame_binds = 0;
 u32 g_frame_draws = 0;
 unsigned long long g_frame_triangles = 0;
 u32 g_frame_lod_coarsest = 0;
+/* PS3-DEMO: 12 - what the frame's culling removed: the engine's SSA rule and the
+ * demo's tree distance cap. */
+u32 g_frame_discarded = 0;
+u32 g_frame_cut = 0;
 
 /* PS3-DEMO: submit only every Nth draw (1 = all). The probe uses it to separate a
  * per-draw cost from a fill cost: if dropping to 1/10 of the draws reaches 60 fps,
@@ -1514,7 +1554,7 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
 }
 
 bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3],
-    std::vector<ps3geom::SwiWindow>& windows)
+    std::vector<ps3geom::SwiWindow>& windows, std::vector<TreeDraw>& trees)
 {
     ps3geom::Level level;
     ps3geom::Geometry geometry;
@@ -1689,6 +1729,120 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         (unsigned long)level.visuals.size(), (unsigned long)merged_indices,
         (unsigned long)(merged_indices * 2 / 1024));
 
+    /* PS3-DEMO: 12 - the trees. Instances of a tree model share one container, so
+     * the model's index range is built once and every instance draws it with its
+     * own OGF_TREEDEF2 transform: 79 MT7 models and 97 MT11 models, ~1 MiB of
+     * indices, rather than the 10 MiB per-instance copies would need. MT11 draws
+     * the *coarsest* window: the demo orbit is >= 1.5 km from every tree it keeps,
+     * where the engine's LOD pick is the last window (level-verify measures 411 of
+     * 411 at the coarsest for MT2 at this range). MT7 has no LOD data at all, so
+     * its models are drawn whole. */
+    struct TreeModel
+    {
+        std::uint32_t ib_index;
+        std::uint32_t i_base; // window start, absolute in the index buffer
+        std::uint32_t index_count;
+        std::uint32_t v_base; // rebase for the shared vertex buffer
+        std::uint32_t dst_index; // first index in the tree staging buffer
+        std::uint32_t rsx_offset; // bytes in the RSX tree buffer, filled on upload
+    };
+    std::vector<TreeModel> tree_models;
+    std::vector<TreeDraw> tree_plan;
+    {
+        std::map<std::uint64_t, std::size_t> by_tuple;
+        std::uint32_t tree_indices = 0;
+        for (const ps3geom::Visual& visual : level.visuals)
+        {
+            if (visual.type != 7 && visual.type != 11)
+                continue;
+            if (!visual.has_container || !visual.has_treedef || visual.i_count == 0)
+                continue;
+            if (visual.vb_index >= geometry.vertex_buffers.size() ||
+                visual.ib_index >= geometry.index_buffers.size())
+                continue;
+            if (std::uint64_t(visual.v_base) + visual.v_count > 65535)
+                continue;
+
+            std::uint32_t offset = 0;
+            std::uint32_t count = visual.i_count;
+            if (visual.type == 11)
+            {
+                if (!visual.has_swi_id || visual.swi_id >= geometry.swis.size())
+                    continue;
+                const ps3geom::SwiItem& item = geometry.swis[visual.swi_id];
+                if (item.window_count == 0 ||
+                    item.first_window + item.window_count > geometry.swi_windows.size())
+                    continue;
+                const ps3geom::SwiWindow& window =
+                    geometry.swi_windows[item.first_window + item.window_count - 1];
+                offset = window.offset;
+                count = std::uint32_t(window.num_tris) * 3;
+            }
+            if (std::uint64_t(offset) + count > visual.i_count)
+                continue;
+
+            const std::uint64_t key = (std::uint64_t(visual.vb_index) << 48) |
+                (std::uint64_t(visual.v_base) << 32) | (std::uint64_t(visual.ib_index) << 16) |
+                std::uint64_t(visual.i_base);
+            std::size_t model;
+            const auto known = by_tuple.find(key);
+            if (known == by_tuple.end())
+            {
+                model = tree_models.size();
+                by_tuple[key] = model;
+                TreeModel fresh;
+                fresh.ib_index = visual.ib_index;
+                fresh.i_base = visual.i_base + offset;
+                fresh.index_count = count;
+                fresh.v_base = visual.v_base;
+                fresh.dst_index = tree_indices;
+                fresh.rsx_offset = 0;
+                tree_indices += count;
+                tree_models.push_back(fresh);
+            }
+            else
+            {
+                model = known->second;
+            }
+
+            TreeDraw tree = {};
+            tree.vb_index = visual.vb_index;
+            tree.v_base = visual.v_base;
+            tree.index_offset = tree_models[model].dst_index; // index offset until upload
+            tree.index_count = tree_models[model].index_count;
+            tree.shader_id = visual.shader_id;
+            for (int i = 0; i < 16; ++i)
+                tree.xform[i] = visual.tree_xform[i];
+            for (int axis = 0; axis < 3; ++axis)
+                tree.sphere_center[axis] = visual.bs_center[axis];
+            tree.sphere_radius = visual.bs_radius;
+            tree_plan.push_back(tree);
+        }
+    }
+
+    std::uint8_t* tree_cpu = nullptr;
+    if (!tree_models.empty())
+    {
+        std::uint32_t tree_indices = tree_models.back().dst_index + tree_models.back().index_count;
+        tree_cpu = static_cast<std::uint8_t*>(memalign(128, std::size_t(tree_indices) * 2));
+        if (tree_cpu == nullptr)
+        {
+            emit("[ps3] out of memory for the %lu KiB tree index buffer\n", (unsigned long)(tree_indices * 2 / 1024));
+            return false;
+        }
+    }
+    struct TreeGuard
+    {
+        void* pointer = nullptr;
+        ~TreeGuard() { free(pointer); }
+    } tree_guard{tree_cpu};
+
+    emit("[ps3] trees: %lu instances, %lu models, %lu indices, %lu KiB\n", (unsigned long)tree_plan.size(),
+        (unsigned long)tree_models.size(),
+        tree_models.empty() ? 0ul : (unsigned long)(tree_models.back().dst_index + tree_models.back().index_count),
+        tree_models.empty() ? 0ul
+                            : (unsigned long)((tree_models.back().dst_index + tree_models.back().index_count) * 2 / 1024));
+
     /* The RSX fetches vertex and index data big-endian (PSL1GHT's own samples
      * reorder bytes for it), and level.geom stores its payloads little-endian
      * like every other engine file, so nothing can be copied to RSX memory as
@@ -1831,6 +1985,18 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             }
         }
 
+        /* PS3-DEMO: 12 - the same for each tree model's range: one copy per model,
+         * shared by every instance. The model's vertices stay in the vertex buffer
+         * (they are model space); only the placement differs. */
+        for (const TreeModel& model : tree_models)
+        {
+            if (model.ib_index != i || tree_cpu == nullptr)
+                continue;
+            std::uint16_t* const destination =
+                reinterpret_cast<std::uint16_t*>(tree_cpu + std::size_t(model.dst_index) * 2);
+            for (std::uint32_t index = 0; index < model.index_count; ++index)
+                destination[index] = (std::uint16_t)(source_indices[model.i_base + index] + model.v_base);
+        }
     }
 
     FS.r_close(geom_stream);
@@ -1847,6 +2013,33 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             emit("[ps3] rsxAddressToOffset failed for a merged index buffer\n");
             return false;
         }
+        total_uploaded += bytes;
+    }
+
+    /* PS3-DEMO: 12 - one RSX block for every tree model's indices. tree_cpu used
+     * index offsets until here; the draws want byte offsets from the block. */
+    std::uint32_t tree_rsx_base = 0;
+    std::uint32_t tree_rsx_bytes = 0;
+    if (tree_cpu != nullptr)
+    {
+        std::uint32_t tree_indices = tree_models.back().dst_index + tree_models.back().index_count;
+        const std::size_t bytes = std::size_t(tree_indices) * 2;
+        void* memory = gpu_alloc(bytes, "tree index buffer");
+        if (memory == nullptr)
+            return false;
+        std::memcpy(memory, tree_cpu, bytes);
+        std::uint32_t base = 0;
+        if (rsxAddressToOffset(memory, &base) != 0)
+        {
+            emit("[ps3] rsxAddressToOffset failed for the tree index buffer\n");
+            return false;
+        }
+        tree_rsx_base = base;
+        tree_rsx_bytes = (std::uint32_t)bytes;
+        for (TreeDraw& tree : tree_plan)
+            tree.index_offset = base + tree.index_offset * 2;
+        for (TreeModel& model : tree_models)
+            model.rsx_offset = base + model.dst_index * 2;
         total_uploaded += bytes;
     }
 
@@ -2019,6 +2212,48 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         });
     }
 
+    /* PS3-DEMO: 12 - tree materials, then sorted by texture/lightmap like the
+     * merged groups so the binds change as rarely as possible. */
+    for (TreeDraw& tree : tree_plan)
+    {
+        tree.vertex_offset = vertex_buffers[tree.vb_index].offset + std::uint32_t(tree.v_base * kVertexStride);
+        tree.texture_index =
+            tree.shader_id < shader_texture.size() ? shader_texture[tree.shader_id] : kNoTexture;
+        const u32 sun = tree.shader_id < shader_sun.size() ? shader_sun[tree.shader_id] : kNoTexture;
+        const u32 hemi = tree.shader_id < shader_hemi.size() ? shader_hemi[tree.shader_id] : kNoTexture;
+        tree.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
+        tree.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
+    }
+    std::sort(tree_plan.begin(), tree_plan.end(), [](const TreeDraw& a, const TreeDraw& b) {
+        if (a.sun_index != b.sun_index)
+            return a.sun_index < b.sun_index;
+        if (a.hemi_index != b.hemi_index)
+            return a.hemi_index < b.hemi_index;
+        return a.texture_index < b.texture_index;
+    });
+    trees = std::move(tree_plan);
+
+    /* PS3-DEMO: 12 - before the first frame: every tree draw must point inside its
+     * own buffers. A wrong offset would make the RSX fetch whatever follows, so the
+     * arithmetic is checked once here the same way the merge checks its ranges. */
+    u32 bad_trees = 0;
+    for (const TreeDraw& tree : trees)
+    {
+        if (tree.vb_index >= vertex_buffers.size())
+        {
+            ++bad_trees;
+            continue;
+        }
+        const GpuBuffer& vb = vertex_buffers[tree.vb_index];
+        const std::uint64_t vertex_end = std::uint64_t(tree.vertex_offset) + kVertexStride;
+        const std::uint64_t index_end = std::uint64_t(tree.index_offset) + std::uint64_t(tree.index_count) * 2;
+        if (tree.vertex_offset < vb.offset || vertex_end > std::uint64_t(vb.offset) + vb.size ||
+            tree.index_offset < tree_rsx_base || index_end > std::uint64_t(tree_rsx_base) + tree_rsx_bytes)
+            ++bad_trees;
+    }
+    emit("[ps3] trees: %lu draws checked, %lu outside their buffers\n", (unsigned long)trees.size(),
+        (unsigned long)bad_trees);
+
     u32 total_draws = 0;
     u32 total_triangles = 0;
     for (const Group& group : groups)
@@ -2040,7 +2275,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 }
 
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
-    const std::vector<ps3geom::SwiWindow>& windows)
+    const std::vector<ps3geom::SwiWindow>& windows, const std::vector<TreeDraw>& trees)
 {
     /* The RSX viewport transform starts at 2048x2048 with an offset of
      * (2048, 2048) - a 4096x4096 target - so without this call a 1280x720
@@ -2082,6 +2317,11 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     g_frame_draws = 0;
     g_frame_triangles = 0;
     g_frame_lod_coarsest = 0;
+    g_frame_discarded = 0;
+    g_frame_cut = 0;
+    /* PS3-DEMO: 12 - g_fSCREEN for the engine's "too small to draw" rule, once per
+     * frame (ps3geom::visual_too_small, r__ssa_discard 3.5). */
+    const float ssa_screen = ps3geom::ssa_screen_size((float)g_display_width, (float)g_display_height, 60.0f, 0.75f);
     for (u32 group = 0; group < groups.size(); ++group)
     {
         /* PS3-DEMO: the tint is white and flatColour.a = 0 for both groups, so
@@ -2102,6 +2342,24 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             if (g_draw_stride > 1 && draw_index % g_draw_stride != 0)
                 continue;
             const Draw& draw = groups[group].draws[draw_index];
+            /* PS3-DEMO: 12 - the engine's "too small to draw" rule. It can only be
+             * applied where the draw is one visual: MT2 draws are (per visual LOD),
+             * MT0 draws are merged groups of many visuals, and a group's sphere is
+             * the whole group - testing that would never discard. So MT0 is drawn
+             * whole and its 587 k triangles stay; the rule trims MT2 here and the
+             * trees below. */
+            if (draw.lod_window_count != 0)
+            {
+                const float dx = eye[0] - draw.sphere_center[0];
+                const float dy = eye[1] - draw.sphere_center[1];
+                const float dz = eye[2] - draw.sphere_center[2];
+                if (ps3geom::visual_too_small(
+                        draw.sphere_radius, std::sqrt(dx * dx + dy * dy + dz * dz), ssa_screen, 3.5f))
+                {
+                    ++g_frame_discarded;
+                    continue;
+                }
+            }
             /* A shader entry with no resolved texture (DEMO.md 10) samples
              * texture 0 rather than leaving the unit disabled. */
             const u32 wanted = draw.texture_index == kNoTexture ? 0u : draw.texture_index;
@@ -2167,6 +2425,65 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             ++g_frame_draws;
             g_frame_triangles += index_count / 3;
         }
+    }
+
+    /* PS3-DEMO: 12 - the trees, after the world-space geometry. One draw per
+     * surviving instance: the model's vertices are shared and model space, so the
+     * only per-instance state is the MVP constant. rsxSetVertexProgramParameter
+     * emits FIFO-ordered VP_UPLOAD_CONST commands (librsx commands_impl.h:709),
+     * so changing it between draws is safe. */
+    for (const TreeDraw& tree : trees)
+    {
+        const float dx = eye[0] - tree.sphere_center[0];
+        const float dy = eye[1] - tree.sphere_center[1];
+        const float dz = eye[2] - tree.sphere_center[2];
+        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (ps3geom::visual_too_small(tree.sphere_radius, distance, ssa_screen, 3.5f))
+        {
+            ++g_frame_discarded;
+            continue;
+        }
+        if (distance > kTreeMaxDistance)
+        {
+            ++g_frame_cut;
+            continue;
+        }
+
+        const u32 wanted = tree.texture_index == kNoTexture ? 0u : tree.texture_index;
+        if (wanted != bound_texture)
+        {
+            bind_texture(wanted, g_texture_unit, GCM_TEXTURE_REPEAT);
+            bound_texture = wanted;
+            ++g_frame_binds;
+        }
+        if (tree.sun_index != bound_sun)
+        {
+            bind_texture(tree.sun_index, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+            bound_sun = tree.sun_index;
+            ++g_frame_binds;
+        }
+        if (tree.hemi_index != bound_hemi)
+        {
+            bind_texture(tree.hemi_index, g_hemi_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+            bound_hemi = tree.hemi_index;
+            ++g_frame_binds;
+        }
+
+        Mat4 model;
+        std::memcpy(model.m, tree.xform, sizeof(model.m));
+        const Mat4 mvp = mat4_multiply(view_projection, model);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, mvp.m);
+
+        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, tree.vertex_offset, kVertexStride, 3,
+            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, tree.vertex_offset + 12,
+            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_lightmap_attrib->index, 0, tree.vertex_offset + 20,
+            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, tree.index_offset, tree.index_count, GCM_INDEX_TYPE_16B,
+            GCM_LOCATION_RSX);
+        ++g_frame_draws;
+        g_frame_triangles += tree.index_count / 3;
     }
 
     /* PS3-DEMO: bring-up marker (docs/ps3/DEMO.md, entry 7). Magenta and in
@@ -2315,11 +2632,13 @@ int main()
     std::vector<Group> groups;
     float bbox_min[3] = {};
     float bbox_max[3] = {};
-    /* PS3-DEMO: 11 - the MT2 LOD windows, copied out of the parsed level because
-     * the draw loop needs them every frame. 38,599 x 8 = 301 KiB on l01_escape. */
+    /* PS3-DEMO: 12 - the MT2 LOD windows and the tree instances, copied out of the
+     * parsed level because the draw loop needs them every frame. 38,599 x 8 = 301
+     * KiB of windows, ~4,510 x 112 B of tree placements. */
     std::vector<ps3geom::SwiWindow> windows;
+    std::vector<TreeDraw> trees;
     trace("level: load_level()");
-    if (!load_level(groups, bbox_min, bbox_max, windows))
+    if (!load_level(groups, bbox_min, bbox_max, windows, trees))
     {
         emit("[ps3] demo: no geometry to draw\n");
         Core._destroy();
@@ -2336,7 +2655,7 @@ int main()
     float extent = 0.0f;
     for (int axis = 0; axis < 3; ++axis)
         extent = std::max(extent, bbox_max[axis] - bbox_min[axis]);
-    const float orbit_radius = extent * 1.10f;
+    const float orbit_radius = extent * kOrbitFactor;
 
     emit("[ps3] camera: centre (%.1f %.1f %.1f), extent %.1f, orbit %.1f\n", center[0], center[1], center[2],
         extent, orbit_radius);
@@ -2408,7 +2727,7 @@ int main()
             }
 
             const u64 phase_begin = now_us();
-            draw_frame(groups, view_projection, eye, windows);
+            draw_frame(groups, view_projection, eye, windows, trees);
             const u64 phase_end = now_us();
             cull_phase_us += phase_end - phase_begin;
             draw_us += phase_end - phase_begin;
@@ -2419,7 +2738,7 @@ int main()
         else
         {
             const u64 draw_begin = now_us();
-            draw_frame(groups, view_projection, eye, windows);
+            draw_frame(groups, view_projection, eye, windows, trees);
             draw_us += now_us() - draw_begin;
             ++draw_frames;
         }
@@ -2483,9 +2802,10 @@ int main()
         {
             const float elapsed = (float)(now - last_report) / 1000.0f;
             emit("[ps3] frame %lu: %.1f fps, %lu draws, %lu triangles, %lu MT2 at the coarsest LOD, "
-                 "%lu texture binds, draw loop %.2f ms of %.1f ms\n",
+                 "%lu too small, %lu past the tree cap, %lu texture binds, draw loop %.2f ms of %.1f ms\n",
                 (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_draws,
                 (unsigned long)g_frame_triangles, (unsigned long)g_frame_lod_coarsest,
+                (unsigned long)g_frame_discarded, (unsigned long)g_frame_cut,
                 (unsigned long)g_frame_binds,
                 draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
                 elapsed * 1000.0f / (float)frames);

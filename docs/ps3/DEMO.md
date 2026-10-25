@@ -146,11 +146,17 @@ own `CLevel` logic once `xrEngine` is ported.
 ## 5. Fixed camera orbit
 
 `ps3/demo/main.cpp`, `main()`: the camera orbits the level's bounding box on a
-fixed path for 60 s and the program exits by itself.
+fixed path for 60 s and the program exits by itself. The radius is 0.60 x the
+level extent (`kOrbitFactor`), which puts the eye ~1,591 m from the centre.
 
 There is no input, no player, no collision, no level start point.
 
-Cost: it is a fixed shot, not a game.
+Cost: it is a fixed shot, not a game. The radius was 1.10 x until step 27; with
+the engine's own SSA discard on (`r__ssa_discard 3.5`) that distance keeps under
+5 k triangles of the whole level, and the tree layer is a few pixels. 0.60 x is
+the measured middle ground where the level fills the frame and the near trees
+survive the discard at all; making a real forest visible needs a much closer
+camera and per-visual MT0 draws (STATUS step 27).
 
 Replaced by: the player camera through the ported input and `CLevel` code.
 
@@ -279,3 +285,32 @@ triangles for the demo camera: 1,340,015 -> 642,224.
 Replaced by: the engine's `CRender::LoadSWIs` / `R_dsgraph` LOD path once
 `xrRender` is ported (per-visual `ssa`, `lod_factor`, per-phase LOD and the
 dithering/LOD blending that goes with it).
+
+## 12. Trees draw the coarsest LOD window, and a fixed metre cap
+
+`ps3/demo/main.cpp`, `load_level()` and `draw_frame()`: MT7/MT11 instances are
+model-space models shared by every instance of a container. The demo builds one
+index range per *model* (79 MT7 full ranges, 97 MT11 windows: 1,067 KiB total),
+and draws one instance per draw, folding its `OGF_TREEDEF2` matrix into the MVP
+constant. The engine's own SSA rule (`ps3geom::visual_too_small`,
+`r__ssa_discard 3.5`) decides which instances are drawn.
+
+Two shortcuts, both in the tree path only:
+
+1. **MT11 always uses its coarsest window.** The demo orbit is 1.5-2.9 km from
+   every tree it keeps, where the engine's LOD pick *is* the last window
+   (`level-verify` measures 411 of 411 MT2 visuals at the coarsest at 2.9 km), so
+   this freezes a value the camera would not change. A closer camera needs
+   per-frame windows and therefore every model's full window list uploaded
+   (46 MiB for MT11, measured) instead of ~1 MiB.
+2. **A fixed `kTreeMaxDistance = 2000` m cap** on top of the SSA rule. It is a
+   frame-budget guard, not engine behaviour: at the 0.6 x orbit SSA already
+   removes everything past ~2 km, so the cap removes nothing today and only
+   bounds a future camera.
+
+Cost: MT11 loses near-field detail, and the cap would clip trees abruptly if a
+future camera moved the cut into the visible range.
+
+Replaced by: the engine's `FTreeVisual_PM` path with per-visual `LOD` and
+`FTreeVisual_ST` for MT7, once `xrRender` is ported - including the `c_scale` /
+`c_bias` lighting terms this demo skips.
