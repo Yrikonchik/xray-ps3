@@ -472,9 +472,10 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
             if (bad != 0)
             {
                 char message[160];
+                // Not %zu: the PPU printf prints that literally (ps3/xrlink/main.cpp:105).
                 std::snprintf(message, sizeof(message),
-                    "fsL_VISUALS: visual %zu has %u of %u SWI windows outside its container range",
-                    out.visuals.size(), bad, info.swi_window_count);
+                    "fsL_VISUALS: visual %lu has %u of %u SWI windows outside its container range",
+                    (unsigned long)out.visuals.size(), bad, info.swi_window_count);
                 out.warnings.push_back(message);
             }
         }

@@ -3169,3 +3169,91 @@ Still open: backface culling (2x, blocked on the winding question), and the tree
 step (MT7/MT11). The tree LOD mapping is now recorded above: `OGF_SWICONTAINER`
 -> `fsL_SWIS`, one id per visual, 97 shared items - measure MT7/MT11's triangles
 the same way before drawing 4,510 more visuals.
+
+## 2026-10-25 - Milestone 6, step 26: MT2 LOD on hardware - 59.9 fps, and the tree budget
+
+### The run (ps3_demo.log, 3,565 frames)
+
+    MT2 LOD: 38599 windows from OGF_SWIDATA
+    MT2 LOD: 411 per-visual draws, 38599 windows total
+    MT0: 340 draws, 587021 triangles at full detail
+    MT2: 411 draws, 752994 triangles at full detail
+    frame geometry: 751 draws, 1340015 triangles at full detail (MT2 drawn through LOD)
+    framebuffer 1: 60080 of 921600 pixels differ from the clear colour (6.5 %)
+    frame 300: 59.9 fps, 751 draws, 642224 triangles, 411 MT2 at the coarsest LOD,
+               395 texture binds, draw loop 0.75 ms of 16.7 ms
+    timing: draw 0.75 ms, flip 15.91 ms per frame
+
+Exactly the predicted 642,224 triangles and 411/411 at the coarsest window, and the
+frame went from ~30 fps to **59.9 fps, locked to vsync** (flip 15.91 ms of 16.7).
+Coverage stayed 6.5 % against 6.6 % before, so the coarsest LOD is visually
+indistinguishable at this camera. The draw loop is 0.75 ms for 751 draws (1 us per
+draw still holds at this count), i.e. the CPU side is now 4 % of the frame.
+
+What this does **not** say: 642 k triangles at 12 ns would be ~7.7 ms, but the
+frame is flip-bound at 16.7 ms, so the remaining GPU cost is only bounded from
+above. Measuring it needs vsync off or more geometry - not a question for the demo.
+
+One defect the log exposed: the new frustum line printed
+`frustum: 3272 of zu visible visuals, 3272 of 1340015 ...`, i.e. **`%zu` is not
+supported by the PPU printf** - it prints "zu" literally and consumes no argument,
+so every later conversion shifted by one and the submitted count was never shown.
+`ps3/xrlink/main.cpp:105` had already recorded this; the demo and the parser's
+warning string (`snprintf`, same printf) were fixed to `(unsigned long)` + `%lu`.
+Left alone on purpose, for their own change: `ps3/platform/src/mman_ps3_stub.c`
+and `ps3/smoke/main.cpp` still pass `%zu` (error paths only).
+
+Package after the fix: `ps3_demo.gnpdrm.pkg` 716,656 B, `USRDIR/EBOOT.BIN` 700,992 B.
+
+### The tree budget (host, `tools/level-verify.cpp`)
+
+The tree step is next, and its handoff said to measure before drawing. The tool now
+reports MT7/MT11, and then what the engine itself would submit at a distance
+(LOD windows for MT2/MT11 plus the engine's `r_ssaDISCARD` from
+`r__ssa_discard = 3.5`: discard when `R / d^2 <= 3.5^2 / g_fSCREEN`):
+
+    trees (not drawn by the demo):
+      MT7   2822 instances,     792314 tris, no LOD data (placed by OGF_TREEDEF2)
+      MT11  1688 instances,    7782129 tris at full i_count, 1536939 at window 0,
+                               921955 at the last, 97 shared models
+
+    engine pick at camera D (LOD + r__ssa_discard 3.5, 1280x720 FOV 60):
+        D m      MT0      MT2      MT7     MT11 discarded v/tris      frame  vs 642224
+        2900     4168      644        0        0     7740/2351681        4812    -637412
+        1500   261321    18253    54656    11132     5797/2011131      345362    -296862
+         800   431170    33559   497313   653065     3762/741390      1615107    +972883
+         400   526932    46560   779958   908979      817/94424       2262429   +1620205
+         200   582902    68003   792182   941449      216/5343        2384536   +1742312
+         100   585897    93323   792314  1110479      103/1124        2582013   +1939789
+
+All 4,510 tree visuals are valid: every MT11 `swi_id` is a `fsL_SWIS` item, every
+MT11 window fits its container and vertex range, MT7 has no SWI data (no LOD at all).
+MT11 at full `i_count` would add 7.78 M triangles, so it must go through its windows
+like MT2; MT7 has nothing to pick from.
+
+Two conclusions:
+
+1. **The trees are not an LOD problem, they are a "should this instance be drawn"
+   problem.** With MT11 on LOD and MT7 whole, the demo camera would go from 642,224
+   to **2,356,493 triangles** (~28 ms, ~35 fps) - the trees alone are 2.7x the
+   current frame, and MT7's 792 k have no LOD to cut.
+2. **The engine's own SSA rule empties the screen at the demo's orbit.** At 2.9 km
+   `r_ssa_discard = 3.5` keeps 4,812 triangles of the whole level (0 trees): the
+   orbit is far outside the range the game is built for. The tables cross over
+   around 1 km, and at 800 m the frame is 1.6 M triangles with the trees as the
+   biggest part (1.15 M).
+
+So the tree step is a camera decision as much as an LOD one:
+- draw trees at the current orbit without a discard rule: ~35 fps, and the trees
+  are ~1.5 px tall, so the shot gains nothing;
+- or adopt the engine's SSA discard and move the camera in (0.3-0.5 x extent). At
+  800 m the level+trees is 1.6 M triangles - 30-60 fps territory - and the trees
+  are actually visible. That is what the engine does, and what the next step should
+  probably be, but it changes the demo's framing, which is the user's call.
+
+Also still open: backface culling (2x, blocked on the winding question). The SSA
+discard table suggests checking it too: if the engine would discard MT0 props far
+away, that is a bigger lever than culling for any camera outside ~1 km.
+
+Housekeeping: the empty root `STATUS.md` stub (0 bytes, from the initial project
+setup) was deleted; the log is and was `docs/ps3/STATUS.md`.

@@ -863,6 +863,155 @@ int main(int argc, char** argv)
     }
     std::printf("  note %llu MT2 windows scanned for the index/num_verts checks\n", windows_scanned);
 
+    /* --- trees (MT7/MT11): the next visual gap ---------------------------
+     * The demo draws MT0/MT2 only. Trees are 4,510 more visuals in two types:
+     * MT7 (static, no LOD data - OGF_TREEDEF2 places it) and MT11 (progressive,
+     * OGF_SWICONTAINER -> fsL_SWIS, one shared model per item). The handoff says
+     * to measure them before drawing them, which is what this does. */
+    unsigned long long mt7_triangles = 0;
+    unsigned long long mt11_full = 0;
+    unsigned long long mt11_detail = 0;
+    unsigned long long mt11_coarse = 0;
+    std::size_t mt7_count = 0;
+    std::size_t mt11_count = 0;
+    std::size_t mt11_bad_ids = 0;
+    std::size_t mt11_bad_windows = 0;
+    std::size_t tree_with_swi_data = 0;
+    std::set<std::uint32_t> mt11_items;
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || visual.i_count == 0)
+            continue;
+        if (visual.type == 7)
+        {
+            ++mt7_count;
+            mt7_triangles += visual.i_count / 3;
+            if (visual.has_swi || visual.has_swi_id)
+                ++tree_with_swi_data;
+            continue;
+        }
+        if (visual.type != 11)
+            continue;
+        ++mt11_count;
+        mt11_full += visual.i_count / 3;
+        if (!visual.has_swi_id || visual.swi_id >= geom.swis.size())
+        {
+            ++mt11_bad_ids;
+            continue;
+        }
+        const SwiItem& item = geom.swis[visual.swi_id];
+        mt11_items.insert(visual.swi_id);
+        if (item.window_count == 0 || item.first_window + item.window_count > geom.swi_windows.size())
+        {
+            ++mt11_bad_ids;
+            continue;
+        }
+        mt11_detail += geom.swi_windows[item.first_window].num_tris;
+        mt11_coarse += geom.swi_windows[item.first_window + item.window_count - 1].num_tris;
+        for (std::uint32_t w = 0; w < item.window_count; ++w)
+        {
+            const SwiWindow& window = geom.swi_windows[item.first_window + w];
+            if (std::uint64_t(window.offset) + std::uint64_t(window.num_tris) * 3 > visual.i_count ||
+                window.num_verts > visual.v_count)
+            {
+                ++mt11_bad_windows;
+                break;
+            }
+        }
+    }
+
+    std::printf("\ntrees (not drawn by the demo):\n");
+    std::printf("  MT7  %5zu instances, %10llu tris, no LOD data (placed by OGF_TREEDEF2)\n", mt7_count,
+        mt7_triangles);
+    std::printf("  MT11 %5zu instances, %10llu tris at full i_count, %llu at window 0, %llu at the last, "
+                "%zu shared models\n",
+        mt11_count, mt11_full, mt11_detail, mt11_coarse, mt11_items.size());
+    check(mt11_bad_ids == 0, "every MT11 visual's OGF_SWICONTAINER id is a fsL_SWIS item", (long long)mt11_bad_ids,
+        0);
+    check(mt11_bad_windows == 0, "every MT11 window lies inside its container and vertex range",
+        (long long)mt11_bad_windows, 0);
+    check(tree_with_swi_data == 0, "MT7 carries no SWI data (it has no LOD)", (long long)tree_with_swi_data, 0);
+
+    /* What the engine would submit at a camera distance: LOD windows for MT2 and
+     * MT11, plus the engine's own "too small to draw" rule (r_ssaDISCARD, from
+     * r__ssa_discard = 3.5: ssa = R / d^2 <= (3.5^2) / screen). MT7 has no LOD.
+     * This is the budget the tree step and any later SSA pass are decided on. */
+    struct DistanceCost
+    {
+        unsigned long long triangles[4] = {}; // MT0, MT2, MT7, MT11
+        unsigned long long discarded_triangles = 0;
+        unsigned visuals = 0;
+        unsigned discarded_visuals = 0;
+    };
+    const auto cost_at = [&](float distance, bool use_discard) {
+        DistanceCost cost;
+        const float screen = 1280.0f * 720.0f * ((90.0f / 60.0f) * (90.0f / 60.0f)) * (0.0000001f + 0.75f);
+        const float discard_threshold = (3.5f * 3.5f) / screen;
+        for (const Visual& visual : level.visuals)
+        {
+            if (!visual.has_container || visual.i_count == 0)
+                continue;
+            int slot = -1;
+            unsigned long long drawn = visual.i_count / 3;
+            if (visual.type == 0)
+                slot = 0;
+            else if (visual.type == 2)
+            {
+                slot = 1;
+                if (visual.has_swi && visual.swi_window_count != 0)
+                {
+                    const std::uint32_t index = swi_window_for_lod(visual.swi_window_count,
+                        engine_lod(visual.bs_radius, distance));
+                    drawn = level.swi_windows[visual.swi_first_window + index].num_tris;
+                }
+            }
+            else if (visual.type == 7)
+                slot = 2;
+            else if (visual.type == 11)
+            {
+                slot = 3;
+                if (visual.has_swi_id && visual.swi_id < geom.swis.size())
+                {
+                    const SwiItem& item = geom.swis[visual.swi_id];
+                    if (item.window_count != 0)
+                    {
+                        const std::uint32_t index =
+                            swi_window_for_lod(item.window_count, engine_lod(visual.bs_radius, distance));
+                        drawn = geom.swi_windows[item.first_window + index].num_tris;
+                    }
+                }
+            }
+            if (slot < 0)
+                continue;
+            ++cost.visuals;
+            const bool discard = use_discard &&
+                visual.bs_radius / (distance * distance + 0.0000001f) <= discard_threshold;
+            if (discard)
+            {
+                ++cost.discarded_visuals;
+                cost.discarded_triangles += drawn;
+                continue;
+            }
+            cost.triangles[slot] += drawn;
+        }
+        return cost;
+    };
+
+    std::printf("  engine pick at camera D (LOD + r__ssa_discard 3.5, 1280x720 FOV 60):\n");
+    std::printf("  %7s %8s %8s %8s %8s %16s %10s %10s\n", "D m", "MT0", "MT2", "MT7", "MT11",
+        "discarded v/tris", "frame", "vs 642224");
+    for (float distance : distances)
+    {
+        const DistanceCost cost = cost_at(distance, true);
+        unsigned long long frame = 0;
+        for (unsigned long long triangles : cost.triangles)
+            frame += triangles;
+        std::printf("  %8.0f %8llu %8llu %8llu %8llu %8u/%-8llu %10llu %+10lld\n", double(distance),
+            cost.triangles[0], cost.triangles[1], cost.triangles[2], cost.triangles[3],
+            cost.discarded_visuals, cost.discarded_triangles, frame, (long long)frame - 642224);
+    }
+    std::printf("  note discarded is visuals/triangles the engine's SSA rule removes at that distance\n");
+
     std::printf("level-verify: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;
 }
