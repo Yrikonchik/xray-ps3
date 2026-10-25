@@ -145,6 +145,18 @@ bool is_drawn_type(std::uint8_t type)
     return false;
 }
 
+/* PS3-DEMO: 13 - which materials the fragment program alpha-tests. The engine
+ * decides from the shader/blender: def_aref* uses an alpha reference, flora* is
+ * alpha-tested foliage. Blended materials (def_trans*, wallmarkblend,
+ * lightplanes) are deliberately NOT here: they need real blending, which the
+ * demo does not have, and alpha-testing them would just make them vanish. */
+bool material_alpha_test(const std::string& name)
+{
+    if (name.compare(0, 6, "flora\\") == 0)
+        return true;
+    return name.find("aref") != std::string::npos;
+}
+
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 1. The level's winding is
  * not known, and getting it wrong with culling on makes the whole level vanish -
  * which is why culling has been off. Rather than spend a run per guess, the demo
@@ -161,9 +173,11 @@ constexpr u32 kCullProbePhaseFrames = 100;
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 7. The marker gets its own
  * fragment-constant buffer: the GPU may still be reading a group's buffer when
  * the marker sets its colour, so no two draws that set different constants share
- * one. */
-constexpr u32 kMarkerConstant = kDrawableGroupCount;
-constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 1;
+ * one. The instanced (tree) pass has one too, because it sets its own alphaTest
+ * and tint and runs after the merged groups. */
+constexpr u32 kTreeConstant = kDrawableGroupCount;
+constexpr u32 kMarkerConstant = kDrawableGroupCount + 1;
+constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 2;
 constexpr u32 kMarkerIndexCount = 3;
 constexpr u32 kMarkerVertexCount = 3;
 /* The frame whose readback is reported (0 = none). The first frames are
@@ -187,6 +201,11 @@ constexpr float kOrbitFactor = 0.60f;
  * orbit the SSA rule already removes everything past ~2 km, so this removes
  * nothing today and only bounds the worst case. */
 constexpr float kTreeMaxDistance = 2000.0f;
+
+/* PS3-DEMO: 13 - the alpha test threshold for materials that need one (foliage
+ * cards, alpha-reference surfaces). The engine gets the flag from the shader /
+ * blender; without a shader library the demo reads the level's shader name. */
+constexpr float kAlphaTestRef = 0.5f;
 
 const char* const kLogCandidates[] =
 {
@@ -808,6 +827,7 @@ struct TreeDraw
     std::uint32_t texture_index;
     std::uint32_t sun_index;
     std::uint32_t hemi_index;
+    bool alpha_test; // PS3-DEMO: 13 - foliage cards
     float xform[16]; // OGF_TREEDEF2, row 3 is the position
     float sphere_center[3];
     float sphere_radius;
@@ -839,6 +859,7 @@ struct Draw
     std::uint32_t texture_index; // index into g_textures (diffuse)
     std::uint32_t sun_index;     // s_lmap: the direct-light lightmap, or neutral
     std::uint32_t hemi_index;    // s_hemi: the ambient lightmap, or neutral
+    bool alpha_test;             // PS3-DEMO: 13 - discard texels below kAlphaTestRef
 };
 
 /* --- textures ----------------------------------------------------------- */
@@ -902,6 +923,7 @@ u32 g_fp_ucode_size = 0;
 void* g_fp_ucode = nullptr;
 rsxProgramConst* g_flat_colour_const = nullptr;
 rsxProgramConst* g_tint_const = nullptr;
+rsxProgramConst* g_alpha_test_const = nullptr;
 
 /* The texture unit the fragment program samples from: the index of its
  * sampler2D parameter, which is what rsxLoadTexture() takes. */
@@ -990,6 +1012,7 @@ bool init_shaders()
     rsxFragmentProgramGetUCode(g_fpo, &g_fp_ucode, &g_fp_ucode_size);
     g_flat_colour_const = rsxFragmentProgramGetConst(g_fpo, "flatColour");
     g_tint_const = rsxFragmentProgramGetConst(g_fpo, "tint");
+    g_alpha_test_const = rsxFragmentProgramGetConst(g_fpo, "alphaTest");
 
     /* A sampler2D parameter is an *attrib* in the compiled program: its index is
      * the texture unit rsxLoadTexture() binds to (PSL1GHT rsxtest does the
@@ -1016,11 +1039,12 @@ bool init_shaders()
         (unsigned)g_position_attrib, (unsigned)g_texcoord_attrib->index, (unsigned)g_lightmap_attrib->index,
         (unsigned)g_texture_unit, (unsigned)g_lightmap_unit, (unsigned)g_hemi_unit);
 
-    if (g_mvp_const == nullptr || g_flat_colour_const == nullptr || g_tint_const == nullptr)
+    if (g_mvp_const == nullptr || g_flat_colour_const == nullptr || g_tint_const == nullptr ||
+        g_alpha_test_const == nullptr)
     {
-        emit("[ps3] shaders: a uniform is missing (mvp %d, flatColour %d, tint %d)\n",
+        emit("[ps3] shaders: a uniform is missing (mvp %d, flatColour %d, tint %d, alphaTest %d)\n",
             g_mvp_const != nullptr ? 1 : 0, g_flat_colour_const != nullptr ? 1 : 0,
-            g_tint_const != nullptr ? 1 : 0);
+            g_tint_const != nullptr ? 1 : 0, g_alpha_test_const != nullptr ? 1 : 0);
         return false;
     }
 
@@ -1045,8 +1069,9 @@ bool init_shaders()
             return false;
         }
     }
-    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u)\n", (unsigned)g_fp_offset[0],
-        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant]);
+    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u %u)\n", (unsigned)g_fp_offset[0],
+        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kTreeConstant],
+        (unsigned)g_fp_offset[kMarkerConstant]);
     return true;
 }
 
@@ -2151,6 +2176,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     draw.texture_index = texture_index;
                     draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
                     draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
+                    draw.alpha_test = source.shader_id < level.shaders.size() &&
+                        material_alpha_test(level.shaders[source.shader_id]);
                     groups[group].draws.push_back(draw);
                     /* At full detail; the frame's actual count is logged per frame. */
                     groups[group].triangle_count += range.i_count / 3;
@@ -2172,6 +2199,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             draw.texture_index = texture_index;
             draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
             draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
+            draw.alpha_test = source.shader_id < level.shaders.size() &&
+                material_alpha_test(level.shaders[source.shader_id]);
             groups[group].draws.push_back(draw);
             groups[group].triangle_count += source.index_count / 3;
         }
@@ -2219,6 +2248,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     for (Group& group : groups)
     {
         std::sort(group.draws.begin(), group.draws.end(), [](const Draw& a, const Draw& b) {
+            if (a.alpha_test != b.alpha_test)
+                return a.alpha_test < b.alpha_test;
             if (a.sun_index != b.sun_index)
                 return a.sun_index < b.sun_index;
             if (a.hemi_index != b.hemi_index)
@@ -2243,8 +2274,12 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         const u32 hemi = tree.shader_id < shader_hemi.size() ? shader_hemi[tree.shader_id] : kNoTexture;
         tree.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
         tree.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
+        tree.alpha_test = tree.shader_id < level.shaders.size() &&
+            material_alpha_test(level.shaders[tree.shader_id]);
     }
     std::sort(tree_plan.begin(), tree_plan.end(), [](const TreeDraw& a, const TreeDraw& b) {
+        if (a.alpha_test != b.alpha_test)
+            return a.alpha_test < b.alpha_test;
         if (a.sun_index != b.sun_index)
             return a.sun_index < b.sun_index;
         if (a.hemi_index != b.hemi_index)
@@ -2261,6 +2296,25 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             ++trees_without_texture;
     emit("[ps3] trees: %lu instances, %lu without a diffuse texture\n", (unsigned long)trees.size(),
         (unsigned long)trees_without_texture);
+
+    /* PS3-DEMO: 13 - how many draws the alpha test covers (foliage and the
+     * level's alpha-reference materials). 0 here would mean the shader-name rule
+     * matched nothing and the foliage is still opaque. */
+    {
+        u32 alpha_draws = 0;
+        u32 all_draws = 0;
+        for (const Group& group : groups)
+            for (const Draw& draw : group.draws)
+            {
+                ++all_draws;
+                alpha_draws += draw.alpha_test ? 1u : 0u;
+            }
+        u32 alpha_trees = 0;
+        for (const TreeDraw& tree : trees)
+            alpha_trees += tree.alpha_test ? 1u : 0u;
+        emit("[ps3] alpha test: %lu of %lu draws, %lu of %lu tree instances\n", (unsigned long)alpha_draws,
+            (unsigned long)all_draws, (unsigned long)alpha_trees, (unsigned long)trees.size());
+    }
 
     /* PS3-DEMO: 12 - before the first frame: every tree draw must point inside its
      * own buffers. A wrong offset would make the RSX fetch whatever follows, so the
@@ -2359,11 +2413,16 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         const float tint[3] = {1.0f, 1.0f, 1.0f};
         const float flat_colour[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
+        const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tint, g_fp_offset[group],
             GCM_LOCATION_RSX);
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, flat_colour, g_fp_offset[group],
             GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off, g_fp_offset[group],
+            GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
+        u32 alpha_state = 0;
 
         for (std::size_t draw_index = 0; draw_index < groups[group].draws.size(); ++draw_index)
         {
@@ -2371,6 +2430,18 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             if (g_draw_stride > 1 && draw_index % g_draw_stride != 0)
                 continue;
             const Draw& draw = groups[group].draws[draw_index];
+            /* PS3-DEMO: 13 - switch the alpha test when the material needs it.
+             * The draws are sorted by flag first, so this happens at most once
+             * per group. The write is an inline transfer into the group's own
+             * constant buffer followed by reloading the program at that offset. */
+            if ((u32)draw.alpha_test != alpha_state)
+            {
+                const float alpha_on[4] = {kAlphaTestRef, 0.0f, 0.0f, 0.0f};
+                rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const,
+                    draw.alpha_test ? alpha_on : alpha_off, g_fp_offset[group], GCM_LOCATION_RSX);
+                rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
+                alpha_state = (u32)draw.alpha_test;
+            }
             /* PS3-DEMO: 12 - the engine's "too small to draw" rule. It can only be
              * applied where the draw is one visual: MT2 draws are (per visual LOD),
              * MT0 draws are merged groups of many visuals, and a group's sphere is
@@ -2461,6 +2532,23 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
      * only per-instance state is the MVP constant. rsxSetVertexProgramParameter
      * emits FIFO-ordered VP_UPLOAD_CONST commands (librsx commands_impl.h:709),
      * so changing it between draws is safe. */
+    const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (!trees.empty())
+    {
+        /* PS3-DEMO: 13 - the instanced pass has its own fragment-constant buffer:
+         * white tint, no flat colour, alpha test off until a flora material asks
+         * for it (the draws are sorted by flag, so it flips at most once). */
+        const float tree_tint[3] = {1.0f, 1.0f, 1.0f};
+        const float tree_flat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tree_tint, g_fp_offset[kTreeConstant],
+            GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, tree_flat,
+            g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off,
+            g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+    }
+    u32 tree_alpha_state = 0;
     for (const TreeDraw& tree : trees)
     {
         const float dx = eye[0] - tree.sphere_center[0];
@@ -2476,6 +2564,15 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         {
             ++g_frame_cut;
             continue;
+        }
+
+        if ((u32)tree.alpha_test != tree_alpha_state)
+        {
+            const float alpha_on[4] = {kAlphaTestRef, 0.0f, 0.0f, 0.0f};
+            rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const,
+                tree.alpha_test ? alpha_on : alpha_off, g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+            rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+            tree_alpha_state = (u32)tree.alpha_test;
         }
 
         const u32 wanted = tree.texture_index == kNoTexture ? 0u : tree.texture_index;
@@ -2535,6 +2632,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, marker_tint,
             g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, marker_colour,
+            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
+        const float marker_alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, marker_alpha_off,
             g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         /* The sampler still has to point at a valid texture even though the

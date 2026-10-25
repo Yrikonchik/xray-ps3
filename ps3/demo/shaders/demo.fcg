@@ -19,6 +19,12 @@
 // flatColour.a = 1 makes the output a flat colour instead of the textures. That
 // is what the bring-up marker uses: its UVs are meaningless and it must not
 // depend on a sensible texture being bound.
+//
+// alphaTest.x > 0 turns on an alpha test for the material: texels whose diffuse
+// alpha is below it are discarded. The engine chooses that per material from the
+// shader/blender (def_aref, flora); the demo flags the material name, see
+// material_alpha_test() in ps3/demo/main.cpp. 0 keeps every material opaque,
+// which is what the level's ordinary surfaces want.
 
 void main
 (
@@ -29,12 +35,17 @@ void main
 	uniform sampler2D sunMap,
 	uniform sampler2D hemiMap,
 	uniform float4 flatColour,
+	uniform float4 alphaTest,
 	uniform float3 tint,
 
 	out float4 oColor
 )
 {
-	float3 texel = tex2D(diffuseMap, texCoord).rgb;
+	float4 base = tex2D(diffuseMap, texCoord);
+	if (alphaTest.x > 0.0f && base.a < alphaTest.x)
+		discard;
+
+	float3 texel = base.rgb;
 	float sun = tex2D(sunMap, lightmapCoord).a * 2.0f;
 	float hemi = tex2D(hemiMap, lightmapCoord).a * 2.0f;
 	float3 colour = lerp(texel * tint * (sun * hemi), flatColour.rgb, flatColour.a);

@@ -56,7 +56,8 @@ one shader covers every case with no per-draw flags:
   the combined `*_lm` map, which fills the sun slot;
 - 1,398 draws (the `default` material) have both `lmap#N_1` and `lmap#N_2`.
 
-No dynamic lighting, no sun, no shadowing, no fog, no alpha blending, and no
+No dynamic lighting, no sun, no shadowing, no fog, no alpha blending (an alpha
+*test* covers foliage, entry 13), and no
 shader of the game's own.
 
 Cost: the level looks like its baked lighting and nothing more, with one visible
@@ -67,7 +68,8 @@ forested middle of the Cordon is shaded, the open ring around it is lit. They lo
 smeared because a lightmap page is 1024x1024 over a whole region of the level, so
 a tree shadow covers only a few texels. Drawing MT7/MT11 (entry 3) is what
 explains them to the eye. Also no view-dependent effects, and anything the game
-draws with alpha (glass, foliage) is opaque. Lightmaps add ~14 MiB of RSX memory
+draws with alpha (glass, foliage) is opaque unless entry 13's alpha test covers
+them. Lightmaps add ~14 MiB of RSX memory
 (11 pages, 1024x1024 DXT5, 1 MiB each).
 
 Replaced by: the port's own RSX renderer with the level's real shader set
@@ -319,3 +321,23 @@ Note: the tree/prop shader entries are disjoint from MT0/MT2's, so they are
 included in the texture upload (`is_drawn_type()`) - missing them made every tree
 sample texture 0, a blue glow sprite. They carry no `lmap#` entries (they are
 vertex-lit in the engine), so they bind the neutral lightmap. See STATUS step 30.
+
+## 13. An alpha test for foliage, by shader name
+
+`ps3/demo/shaders/demo.fcg` + `ps3/demo/main.cpp`: the fragment program gets
+`uniform float4 alphaTest`; when `alphaTest.x > 0` a texel whose **diffuse** alpha
+is below it is discarded. `material_alpha_test()` turns it on for the level's
+shader names that the engine gives an alpha reference: `flora\*` (leaf and trunk
+cards) and anything containing `aref` (`def_shaders\def_aref`, `def_aref_v`).
+Everything else keeps `alphaTest = 0` and stays opaque. The threshold is 0.5.
+
+The draws are sorted by the flag first, so each pass flips the constant at most
+once; the instanced pass has its own fragment-constant buffer for that.
+
+Cost: the engine decides this from the shader/blender and its own threshold, and
+this is a name rule with one fixed threshold. It does **not** cover blended
+materials (`def_trans*`, `wallmarkblend`, `lightplanes`, glass): those need real
+alpha blending, and alpha-testing them would simply make them disappear.
+
+Replaced by: `CBlender`/shader flags from `xrRender`, with per-material
+`bALPHATEST`/threshold and blending where the shader asks for it.
