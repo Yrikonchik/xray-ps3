@@ -783,9 +783,8 @@ struct MergedDraw
  * tree index buffer, so instances of one model differ only in `xform`. */
 struct TreeDraw
 {
-    std::uint32_t vb_index;      // at load, for vertex_offset
-    std::uint32_t v_base;        // at load, for vertex_offset
-    std::uint32_t vertex_offset; // RSX offset of v_base's first vertex, for the draw
+    std::uint32_t vb_index;      // at load, to resolve vertex_offset
+    std::uint32_t vertex_offset; // RSX offset the indices are relative to (buffer base)
     std::uint32_t index_offset;  // RSX offset of the model's index range
     std::uint32_t index_count;
     std::uint32_t shader_id;
@@ -1807,7 +1806,6 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
             TreeDraw tree = {};
             tree.vb_index = visual.vb_index;
-            tree.v_base = visual.v_base;
             tree.index_offset = tree_models[model].dst_index; // index offset until upload
             tree.index_count = tree_models[model].index_count;
             tree.shader_id = visual.shader_id;
@@ -2216,7 +2214,12 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
      * merged groups so the binds change as rarely as possible. */
     for (TreeDraw& tree : tree_plan)
     {
-        tree.vertex_offset = vertex_buffers[tree.vb_index].offset + std::uint32_t(tree.v_base * kVertexStride);
+        /* The tree indices are absolute (rebased by v_base when the buffer was
+         * built, like the MT0/MT2 merged buffers), so the vertex attributes are
+         * bound at the *buffer* base. Binding at v_base as well counts the model
+         * offset twice - that is the step-28 bug, where the trees stretched
+         * across the level. */
+        tree.vertex_offset = vertex_buffers[tree.vb_index].offset;
         tree.texture_index =
             tree.shader_id < shader_texture.size() ? shader_texture[tree.shader_id] : kNoTexture;
         const u32 sun = tree.shader_id < shader_sun.size() ? shader_sun[tree.shader_id] : kNoTexture;
