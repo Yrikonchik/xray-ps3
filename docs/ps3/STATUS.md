@@ -3027,3 +3027,145 @@ Also still open from step 24, in case LOD is not enough: backface culling (2x, b
 on the winding question - both cull modes remove the level), and the tree step, which
 should begin with the same kind of triangle measurement for MT7/MT11 before drawing
 4,510 more visuals.
+
+## 2026-10-25 - Milestone 6, step 25: MT2 LOD - the mapping, the measurement, and the draw
+
+### 1. Where the visual -> SWI mapping lives (found, on the host)
+
+There is no id beside the container for MT2: **the windows are inline in the
+visual**. `FVisual.cpp` only reads `OGF_GCONTAINER`, but `FProgressive.cpp:40-48`
+(`FProgressive::Load`) then opens **`OGF_SWIDATA` = chunk id 6** inside the same
+visual and reads it into `nSWI`:
+
+    OGF_SWIDATA (id 6), payload 20 + 8 * count bytes:
+        u32 reserved[4]
+        u32 count
+        FSlideWindow windows[count]      // 8 bytes each
+    FSlideWindow:
+        u32 offset
+        u16 num_tris
+        u16 num_verts
+
+That is exactly `FSlideWindowItem` minus its pointer, which is why `ps3geom`
+already parses the same layout from `fsL_SWIS` (`SwiItem` + `SwiWindow`).
+`FProgressive.cpp:94` draws it as
+
+    Render(TRIANGLELIST, vBase, 0, SW.num_verts, iBase + SW.offset, SW.num_tris)
+
+so **`offset` is an index offset** (the old note that called it "first vertex" was
+wrong - same fields, different meaning) and a window is the index range
+`[i_base + offset, + num_tris * 3)` of its visual.
+
+What the file says (all checked by `tools/level-verify.cpp` on the dump):
+
+- MT2: **411 of 411 visuals carry OGF_SWIDATA**, 38,599 windows total, 19..1150
+  per visual, 2 (u32 count) + 8 bytes each = 309 KiB for the whole level.
+- MT11 (tree progressive) uses the *other* mechanism: **`OGF_SWICONTAINER` = chunk
+  id 20**, one u32 id into level.geom's `fsL_SWIS`. 1,688 MT11 visuals reference
+  97 items (ids 0..96, one per item), i.e. shared models. That is
+  `FTreeVisual.cpp:220-224` + `getSWI()`, and it is the tree step's mapping, not
+  MT2's.
+- Every one of the 38,599 windows fits: `offset + 3 * num_tris <= i_count`,
+  every index is below the visual's `v_count`, and `num_verts == max index + 1`
+  in all 38,599 (so `num_verts` is the exact vertex prefix the window uses).
+- **The windows slide and overlap.** For one visual: window 0 = (offset 1131,
+  160 tris, 128 verts), window 1 = (1119, 158, 127), window 2 = (1107, 156, 126)
+  ... last = (0, 64, 80). The offsets *decrease* as the window coarsens and each
+  window is a complete LOD over its own vertex prefix (`num_verts`, which also
+  decreases), not a prefix of one index list. `i_count` is therefore **every
+  LOD's indices concatenated** (2,258,982
+  indices for 752,994 triangles' worth of geometry): drawing the whole range, as
+  the demo did, is the over-draw. A visual's highest-detail LOD costs 160
+  triangles while its `i_count` holds 537, and the whole file holds 2.26 M MT2
+  indices for 0.75 M triangles - that ratio is the sliding windows, not
+  corruption.
+
+`ps3geom` now keeps the inline windows in one pool, `Level::swi_windows` (one
+vector, not 411), with `Visual::has_swi / swi_first_window / swi_window_count`,
+and the MT11 id as `Visual::has_swi_id / swi_id`. `swi_window_for_lod()` is the
+engine's pick (`iFloor((1 - LOD) * (count - 1) + 0.5)`), and `visual_lod()` is
+`calcLOD()` (`r__dsgraph_render.cpp:19` with `r2_R_calculate.cpp:71-78`), shared
+by the tool and the demo so they cannot disagree.
+
+### 2. Measurement, host only (`tools/level-verify.cpp`, extended)
+
+    MT2 LOD: 411 visuals, 411 with OGF_SWIDATA, 38599 windows (19..1150 per visual),
+             full draw 752994 tris
+    MT0 is 587021 tris, so the frame is 1340015 at full MT2
+
+    window index   MT2 tris   frame tris
+               0     131617       718638
+               1     130795       717816      (-822 tris per step)
+            ...                                (12 steps shown)
+         first     131617       718638   (window 0, most detailed)
+          last      55203       642224   (last window, coarsest)
+           all     752994      1340015   (full i_count, what the demo drew)
+
+    window fraction  MT2 tris   frame tris
+              0.00     131617       718638
+              0.25     112403       699424
+              0.50      93221       680242
+              0.75      74223       661244
+              0.90      62807       649828
+              1.00      55203       642224
+
+    engine GLOD pick, camera D from each visual:
+      2900 m     55203   642224   (411 of 411 at the coarsest window)
+      1500 m     55203   642224   (411 of 411 at the coarsest window)
+       800 m     55207   642228   (410 of 411)
+       400 m     55563   642584   (369 of 411)
+       200 m     69095   656116   (104 of 411)
+       100 m     93323   680344   ( 70 of 411)
+
+What it says: the whole of MT2's detail (window 0) is **131,617 triangles**, 17 %
+of what the demo submits, and the coarsest window is 55,203. At the demo's orbit
+(1.85..4.08 km from the visuals, computed with its own eye formula) the engine
+curve picks the coarsest window for **411 of 411** at every angle, so the frame
+becomes **642,224 triangles** - under the ~700 k that step 22 said fits a vsync.
+LOD does not need to be subtle here: even the most detailed window is already a
+5.7x cut. The camera has to come inside ~800 m before the pick begins to vary.
+
+### 3. The demo change
+
+- `load_level()` copies `Level::swi_windows` out for the draw loop (301 KiB) and
+  logs the count.
+- The MT2 merged groups are no longer drawn as one range: each visual's range in
+  the merged index buffer is one draw, so the frame picks a window per visual.
+  **411 MT2 draws instead of 67**, MT0 unchanged at 340. The handoff guessed the
+  draw count would only grow by the number of distinct windows per group; that is
+  wrong, because a window is a sub-range and the unselected part of the range is
+  between it and the next visual's. 411 draws at ~1 us is ~0.3 ms, against ~8 ms
+  of triangles.
+- Per frame, per MT2 draw: distance to the visual's `bs_center`, `visual_lod()`
+  with this screen, `swi_window_for_lod()`, then
+  `index_offset += window.offset * 2; index_count = window.num_tris * 3`.
+  No new buffers, no new uploads.
+- Logging: the load-time line is now `frame geometry: ... at full detail`, and
+  the 5 s line carries what the frame really submits:
+  `frame N: XX fps, 751 draws, 642224 triangles, 411 MT2 at the coarsest LOD, ...`.
+  The frame-30 frustum probe now reports against the submitted triangles.
+- `tools/geom-selftest.cpp` gained the two chunk cases and the two pure-function
+  tests (LOD pick clamps, near/far LOD); `level-verify` reports 20 checks, 0
+  failures and the selftest passes.
+
+Package: `ps3_demo.gnpdrm.pkg` 716,656 B, `USRDIR/EBOOT.BIN` 701,040 B.
+
+Expected in the next run's log:
+
+    MT2 LOD: 38599 windows from OGF_SWIDATA
+    MT2 LOD: 411 per-visual draws, 38599 windows total
+    MT0: 340 draws, 587021 triangles at full detail
+    MT2: 411 draws, 752994 triangles at full detail
+    frame geometry: 751 draws, 1340015 triangles at full detail (MT2 drawn through LOD)
+    frame N: 59.9 fps, 751 draws, 642224 triangles, 411 MT2 at the coarsest LOD, ...
+
+Check two things: `642224 triangles` (if it is 1,340,015 the pick is not being
+applied) and the fps. At ~642 k triangles step 22's ~12 ns/triangle predicts
+~7.7 ms of geometry, well under the 16.7 ms vsync, so 59.9 fps is the expected
+result. If it is not 59.9 with 751 draws, the 1 us/draw figure is wrong at this
+draw count and the next suspect is per-draw state, not triangles.
+
+Still open: backface culling (2x, blocked on the winding question), and the tree
+step (MT7/MT11). The tree LOD mapping is now recorded above: `OGF_SWICONTAINER`
+-> `fsL_SWIS`, one id per visual, 97 shared items - measure MT7/MT11's triangles
+the same way before drawing 4,510 more visuals.

@@ -337,10 +337,30 @@ std::vector<std::uint8_t> make_level()
             container.u32(200);
             container.u32(150);
             ogf.chunk(21, container);
+
+            // OGF_SWIDATA: 4 reserved u32, count, then (offset, num_tris, num_verts).
+            Writer swi;
+            swi.u32(0xDEADBEEF);
+            swi.u32(0);
+            swi.u32(0);
+            swi.u32(0);
+            swi.u32(2); // window count
+            swi.u32(0);
+            swi.u16(10);
+            swi.u16(20);
+            swi.u32(30);
+            swi.u16(12);
+            swi.u16(25);
+            ogf.chunk(6, swi);
         }
         else
         {
             ogf.chunk(22, Writer{}); // OGF_FASTPATH, contents are not parsed
+
+            // OGF_SWICONTAINER: one u32 id into fsL_SWIS.
+            Writer swi_id;
+            swi_id.u32(5);
+            ogf.chunk(20, swi_id);
         }
         visuals.chunk(static_cast<std::uint32_t>(i), ogf);
     }
@@ -418,6 +438,21 @@ void test_level()
             "visual 0 index container range");
         check(!level.visuals[1].has_container, "visual 1 has no OGF_GCONTAINER");
         check(level.visuals[1].has_fastpath, "visual 1 has an OGF_FASTPATH");
+        check(level.visuals[0].has_swi && level.visuals[0].swi_first_window == 0 &&
+                  level.visuals[0].swi_window_count == 2,
+            "visual 0 keeps its two OGF_SWIDATA windows");
+        check(level.swi_windows.size() == 2, "the level has 2 SWI windows");
+        if (level.swi_windows.size() == 2)
+        {
+            check(level.swi_windows[0].offset == 0 && level.swi_windows[0].num_tris == 10 &&
+                      level.swi_windows[0].num_verts == 20,
+                "SWI window 0 offset/tris/verts");
+            check(level.swi_windows[1].offset == 30 && level.swi_windows[1].num_tris == 12 &&
+                      level.swi_windows[1].num_verts == 25,
+                "SWI window 1 offset/tris/verts");
+        }
+        check(level.visuals[1].has_swi_id && level.visuals[1].swi_id == 5 && !level.visuals[1].has_swi,
+            "visual 1's OGF_SWICONTAINER id is read");
         check(level.has_bbox, "level bbox is present");
         check(level.bb_min[0] == -10.0f, "level bbox min x");
         check(level.bb_max[0] == 10.0f, "level bbox max x");
@@ -804,6 +839,25 @@ void test_vertex_repack()
     check(!ps3geom::repack_vertices(payload.data(), payload.size(), out_of_stride, rejected, error),
           "a texcoord element outside the stride is rejected");
 }
+void test_lod()
+{
+    std::printf("lod\n");
+    // FProgressive::Render: LOD 1 is window 0 (most detail), LOD 0 the last.
+    check(swi_window_for_lod(10, 1.0f) == 0, "LOD 1 picks window 0");
+    check(swi_window_for_lod(10, 0.0f) == 9, "LOD 0 picks the last window");
+    check(swi_window_for_lod(10, 0.5f) == 5, "LOD 0.5 picks the middle window");
+    check(swi_window_for_lod(1, 0.0f) == 0, "a single window is its own last");
+    check(swi_window_for_lod(10, -3.0f) == 9, "a LOD below 0 clamps to the last window");
+    check(swi_window_for_lod(10, 3.0f) == 0, "a LOD above 1 clamps to window 0");
+
+    // calcLOD(): a small sphere far away is LOD 0, the same sphere close is 1.
+    const float radius = 26.0f;
+    const float near_lod = visual_lod(radius, 5.0f, 1280.0f, 720.0f, 60.0f, 0.75f);
+    const float far_lod = visual_lod(radius, 2900.0f, 1280.0f, 720.0f, 60.0f, 0.75f);
+    check(near_lod > 0.9f, "a 26 m sphere at 5 m is near LOD");
+    check(far_lod == 0.0f, "a 26 m sphere at 2.9 km is LOD 0");
+}
+
 } // namespace
 
 int main()
@@ -812,6 +866,7 @@ int main()
     test_geometry_errors();
     test_level();
     test_level_errors();
+    test_lod();
     test_endian_swap();
     test_level_textures();
     test_vertex_repack();

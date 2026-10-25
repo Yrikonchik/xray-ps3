@@ -1,5 +1,7 @@
 #include "level_format.h"
 
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -37,6 +39,8 @@ constexpr std::uint32_t fsL_SWIS = 11;
 constexpr std::uint32_t fsP_Portals = 1;
 constexpr std::uint32_t fsP_Root = 2;
 constexpr std::uint32_t OGF_HEADER = 1;
+constexpr std::uint32_t OGF_SWIDATA = 6;
+constexpr std::uint32_t OGF_SWICONTAINER = 20;
 constexpr std::uint32_t OGF_GCONTAINER = 21;
 constexpr std::uint32_t OGF_FASTPATH = 22;
 
@@ -44,6 +48,9 @@ constexpr std::uint32_t OGF_FASTPATH = 22;
 constexpr std::size_t kOgfHeaderSize = 44;
 // 6 x u32: vb_index, v_base, v_count, ib_index, i_base, i_count.
 constexpr std::size_t kOgfContainerSize = 24;
+// FSlideWindowItem on disk: 4 x reserved u32 + u32 count, then count records.
+constexpr std::size_t kOgfSwiDataHeaderSize = 20;
+constexpr std::size_t kSwiWindowSize = 8;
 // (MAXD3DDECLLENGTH + 1) elements are peeked to find the 0xFF terminator, the
 // same buffer size LoadBuffers() uses.
 constexpr std::size_t kMaxDeclElements = 65;
@@ -397,9 +404,78 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
                 info.has_container = true;
                 saw_any = true;
             }
+            else if (part.id == OGF_SWIDATA)
+            {
+                // FSlideWindowItem as FProgressive::Load reads it: 16 reserved
+                // bytes, a u32 count, then count FSlideWindow records.
+                if (part.payload.length < kOgfSwiDataHeaderSize)
+                    return fail(error, "fsL_VISUALS: OGF_SWIDATA is shorter than its header");
+
+                Cursor s = part.payload;
+                for (int i = 0; i < 4; ++i)
+                    s.u32(); // reserved
+                const std::uint32_t window_count = s.u32();
+                if (!s.ok)
+                    return fail(error, "fsL_VISUALS: truncated OGF_SWIDATA header");
+                if (std::uint64_t(window_count) * kSwiWindowSize != part.payload.length - kOgfSwiDataHeaderSize)
+                    return fail(error, "fsL_VISUALS: OGF_SWIDATA size does not match its window count");
+
+                info.swi_first_window = static_cast<std::uint32_t>(out.swi_windows.size());
+                info.swi_window_count = window_count;
+                out.swi_windows.reserve(out.swi_windows.size() + window_count);
+                for (std::uint32_t w = 0; w < window_count; ++w)
+                {
+                    SwiWindow window;
+                    window.offset = s.u32();
+                    window.num_tris = s.u16();
+                    window.num_verts = s.u16();
+                    if (!s.ok)
+                        return fail(error, "fsL_VISUALS: truncated OGF_SWIDATA window");
+                    out.swi_windows.push_back(window);
+                }
+                info.has_swi = true;
+                saw_any = true;
+            }
+            else if (part.id == OGF_SWICONTAINER)
+            {
+                // One u32: the id of a fsL_SWIS item (FTreeVisual.cpp:220-224).
+                if (part.payload.length != 4)
+                    return fail(error, "fsL_VISUALS: OGF_SWICONTAINER is not 4 bytes");
+
+                Cursor s = part.payload;
+                info.swi_id = s.u32();
+                if (!s.ok)
+                    return fail(error, "fsL_VISUALS: truncated OGF_SWICONTAINER");
+                info.has_swi_id = true;
+                saw_any = true;
+            }
             else if (part.id == OGF_FASTPATH)
             {
                 info.has_fastpath = true;
+            }
+        }
+
+        // A window is a sub-range of the visual's own index range, and its
+        // vertices are the first num_verts of the visual's vertex range. Checked
+        // here because both chunks are in hand; a failure means the window cannot
+        // be drawn from this container.
+        if (info.has_swi && info.has_container)
+        {
+            std::uint32_t bad = 0;
+            for (std::uint32_t w = 0; w < info.swi_window_count; ++w)
+            {
+                const SwiWindow& window = out.swi_windows[info.swi_first_window + w];
+                if (std::uint64_t(window.offset) + std::uint64_t(window.num_tris) * 3 > info.i_count ||
+                    window.num_verts > info.v_count)
+                    ++bad;
+            }
+            if (bad != 0)
+            {
+                char message[160];
+                std::snprintf(message, sizeof(message),
+                    "fsL_VISUALS: visual %zu has %u of %u SWI windows outside its container range",
+                    out.visuals.size(), bad, info.swi_window_count);
+                out.warnings.push_back(message);
             }
         }
 
@@ -529,6 +605,43 @@ bool parse_shaders(const Cursor& chunk, Level& out, std::string& error)
     return true;
 }
 } // namespace
+
+std::uint32_t swi_window_for_lod(std::uint32_t window_count, float lod)
+{
+    if (window_count == 0)
+        return 0;
+    if (!(lod > 0.0f)) // also catches NaN
+        lod = 0.0f;
+    if (lod > 1.0f)
+        lod = 1.0f;
+    // iFloor((1 - LOD) * (count - 1) + 0.5), FProgressive.cpp:88.
+    const float step = (1.0f - lod) * float(window_count - 1) + 0.5f;
+    std::uint32_t index = static_cast<std::uint32_t>(step);
+    if (index >= window_count)
+        index = window_count - 1;
+    return index;
+}
+
+float visual_lod(float radius, float distance, float screen_width, float screen_height, float fov_degrees,
+    float geometry_lod)
+{
+    const float fov_factor = (90.0f / fov_degrees) * (90.0f / fov_degrees);
+    // EPS_S + ps_r__LOD, r2_R_calculate.cpp:72.
+    const float screen = screen_width * screen_height * fov_factor * (0.0000001f + geometry_lod);
+    if (!(screen > 0.0f))
+        return 0.0f;
+
+    const float ssa_start = (256.0f / 3.0f) * (256.0f / 3.0f) / screen;
+    const float ssa_end = (64.0f / 3.0f) * (64.0f / 3.0f) / screen;
+    const float ssa = radius / (distance * distance + 0.0000001f);
+
+    float t = (ssa - ssa_end) / (ssa_start - ssa_end);
+    if (!(t > 0.0f)) // also catches NaN
+        t = 0.0f;
+    if (t > 1.0f)
+        t = 1.0f;
+    return std::sqrt(t);
+}
 
 std::uint8_t vertex_type_size(VertexType type)
 {
