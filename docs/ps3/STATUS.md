@@ -3522,3 +3522,51 @@ threshold is above the textures' alpha.
 Still not done: real alpha **blending** - glass, wallmarks and glow planes are
 still drawn opaque, and the engine's own shader flags/thresholds are not parsed
 (a string rule stands in for both).
+
+## 2026-10-25 - Milestone 6, step 32: MT0 culled per visual, and a closer camera
+
+Step 31's run confirmed the alpha test is live: `alpha test: 23 of 751 draws,
+4357 of 4510 tree instances`, 59.9 fps. The picture barely changed, and that is
+the honest reading of the data rather than a bug: at 0.60 x every tree the SSA
+rule keeps is 1.5-5 px tall, and the DXT1 mips of a leaf card average the cut-out
+away, so the leaves vanish first and then the trunk (which is exactly what the
+user saw). The alpha test cannot matter until the trees are worth pixels.
+
+So the camera became the lever, and the measured blocker was that MT0 (587 k
+triangles of the frame) could not be discarded because its draws were merged
+groups of hundreds of visuals. That is the restructure step 24 priced and
+deferred. It pays now:
+
+    factor  draws   frame    MT0    MT2   trees   MT0runs
+      0.60    475  242175 181408  15517   45250       175
+      0.50    860  523760 253983  20856  248921       187
+      0.45   1036  682896 298789  23029  361078       206
+      0.40   1250  888655 341089  24086  523480       196
+
+At the *current* 0.60 x, MT0 culling alone takes the frame from 637 k to 242 k
+triangles for +~0 draws (340 -> 175 runs). 0.45 x then costs the same triangle
+budget as today (683 k) with 529 tree instances instead of 51.
+
+Implementation:
+
+- `Group::ranges` keeps every MT0 visual's `MergeRange` (sphere + index range) in
+  `dst_index` order; `Draw::first_range/range_count` points at them (`0` = the MT2
+  path, which is already one visual per draw).
+- The draw loop tests each range with `ps3geom::visual_too_small()` and draws runs
+  of consecutive survivors; a discarded range breaks the run, because its indices
+  are between the neighbours'. `g_frame_draws` now counts what is issued.
+- The camera is `kOrbitFactor = 0.45` (1,193 m from the centre). Measured at 15
+  degrees: MT0 1,687 of 2,861 visuals kept, MT2 301, trees 529; 5,265 visuals
+  discarded.
+
+Package: `ps3_demo.gnpdrm.pkg` 723,888 B, `USRDIR/EBOOT.BIN` 708,256 B.
+
+Expected in the log:
+
+    frame N: ~60 fps, ~1000-1100 draws, ~680000 triangles, ... ~5200 too small ...
+
+What to check: the fps at ~683 k triangles and ~1 k draws (the same budget ran at
+59.9 in step 29, so it should hold); the trees being visibly bigger (529 instances
+at 0.45 x against 51); and the alpha-tested leaf cards now resolving instead of
+collapsing into mip soup. If the frame drops below 60, the next step is 0.50 x
+(524 k) before anything else - one constant.
