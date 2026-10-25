@@ -3391,3 +3391,45 @@ Expected now: the same ~630 draws / ~637 k triangles / ~4,600 too small, with
 the trees as actual trees, and the frame back at 59.9 fps if the step-22
 triangle cost still holds. The frame-30 coverage is the first thing to read: it
 should be back to ~40 % (the closer camera), not 100 %.
+
+## 2026-10-25 - Milestone 6, step 29: the tree matrix was composed in the wrong convention
+
+Step 28's fix was real (the double `v_base` bind) but not the whole story: the
+stripes stayed. The frame-30 readback in the next run still covered **96.2 %** of
+the screen, at 16 fps with a 2.1 ms CPU draw loop. The draw list was not the
+problem - replaying the demo's own eye, LOD, discard and tree counts on the host
+reproduces the logged `the frame submits 647788` exactly at the orbit angle of
+that frame (15 degrees: 587,021 MT0 + 15,517 MT2 + 45,250 trees, 640 draws). So
+the number of draws and triangles was right; the vertices went to the wrong
+place.
+
+`OGF_TREEDEF2`'s Fmatrix is row-major with the position in row 3 and applies as
+**p * M** (row vector). That is the convention `level-verify` uses to reproduce
+the OGF_HEADER bbox from the model vertices. The demo composed
+`mvp = view_projection * M` and the vertex program does `mul(mvp, p)`
+(column vector) - so it needed `M^T`, not `M`. With `M` directly:
+
+    model p' = M * p     -> translation stays in the w row, rotation transposed
+    w' = (row 3) . p     -> thousands, not 1
+    clip w               -> -z_view(M*p), which runs through zero inside a triangle
+
+A vertex with w > 0 next to one with w < 0 makes the triangle wrap through
+infinity, i.e. enormous screen-space triangles: the grey stripes, the full-screen
+fill and the 16 fps. Measured on the host for the 51 trees of that frame: with
+`VP * M` every tree centre landed on the *same* NDC point (0.037, 0.017) with
+|w| ~ 7x10^5; with `VP * M^T` every centre matches its world-space projection to
+1e-16.
+
+The fix is shared and tested now: `ps3geom::tree_model_matrix()` returns the
+column-vector form (M^T), the demo calls it instead of composing `M` itself, and
+`geom-selftest` checks that a column multiply by the result equals the row-vector
+formula that reproduces the bbox. `TreeDraw::xform` stays the raw file matrix, so
+the convention is converted in exactly one place.
+
+Package: `ps3_demo.gnpdrm.pkg` 721,456 B, `USRDIR/EBOOT.BIN` 705,808 B.
+
+What to check: frame-30 coverage (the level should fill the frame at 0.6 x, so
+still a high number, but not a uniform wash), the trees standing in the level
+rather than collapsed on one point, and the fps. The triangle budget is
+unchanged at ~637-725 k depending on the orbit angle; if it is still ~16 fps with
+the same counts, the remaining cost is fill at this camera, not the trees.

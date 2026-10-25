@@ -193,6 +193,15 @@ float ssa_screen_size(float screen_width, float screen_height, float fov_degrees
 // is shared by the tool and the demo rather than reinvented per path.
 bool visual_too_small(float radius, float distance, float screen, float ssa_discard);
 
+// OGF_TREEDEF2's Fmatrix is row-major with the position in row 3 and it applies
+// as a row vector (p * M), which is the convention that reproduces the
+// OGF_HEADER bbox from the model vertices. A view-projection multiply and the
+// demo's vertex program are column-vector (VP * p), so a tree needs the
+// transpose: out = M^T, translation in the fourth column. Using M directly
+// leaves the translation in the w row instead, w runs through zero inside a
+// triangle and the geometry wraps through infinity (STATUS step 29).
+void tree_model_matrix(const float xform[16], float out_column_major[16]);
+
 struct Geometry
 {
     std::vector<VertexBuffer> vertex_buffers;

@@ -676,6 +676,13 @@ bool visual_too_small(float radius, float distance, float screen, float ssa_disc
     return ssa <= (ssa_discard * ssa_discard) / screen;
 }
 
+void tree_model_matrix(const float xform[16], float out_column_major[16])
+{
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column)
+            out_column_major[row * 4 + column] = xform[column * 4 + row];
+}
+
 std::uint8_t vertex_type_size(VertexType type)
 {
     switch (type)
