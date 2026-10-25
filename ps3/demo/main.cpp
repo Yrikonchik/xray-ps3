@@ -2472,8 +2472,16 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             ++g_frame_binds;
         }
 
+        /* The OGF_TREEDEF2 matrix is row-major with the position in row 3 and is
+         * applied as a row vector (p * M) - that is the convention level-verify
+         * proves against the OGF_HEADER bbox. The vertex program does
+         * mul(mvp, p) (column), so the model matrix is its transpose before it is
+         * composed with the view-projection (ps3geom::tree_model_matrix). Using M
+         * directly leaves the translation in the w row, w runs through zero
+         * inside a triangle and the geometry stretches across the level - the
+         * step-29 stripes. */
         Mat4 model;
-        std::memcpy(model.m, tree.xform, sizeof(model.m));
+        ps3geom::tree_model_matrix(tree.xform, model.m);
         const Mat4 mvp = mat4_multiply(view_projection, model);
         rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, mvp.m);
 
