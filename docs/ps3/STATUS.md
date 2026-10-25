@@ -3346,3 +3346,48 @@ Next steps, in order of measured value: (a) per-visual MT0 draws with coalescing
 so the SSA rule covers MT0 (4.9 ms of triangles for 0.9 ms of draws at 0.60 x);
 (b) a closer camera once (a) lands, which is what makes the trees a forest rather
 than 37 instances; (c) backface culling, still blocked on the winding question.
+
+## 2026-10-25 - Milestone 6, step 28: the tree binder counted v_base twice (found and fixed)
+
+The step-27 package produced the first broken frame since the texture step: big
+grey stripes stretching from the map centre into the camera, 1-17 fps, and the
+frame-30 readback showed **921,600 of 921,600 pixels differing - a fully white
+frame**. The level itself was intermittently visible and looked right.
+
+The counters were *consistent*, which is the trap: 340 MT0 + 250-411 MT2 + trees
+matched `draws`, `too small` and `triangles` in every line (the algebra
+`too small = 5261 - draws` holds for all of them). So nothing was drawn that the
+demo did not intend to draw - the geometry was simply fetched from the wrong
+place.
+
+The bug: the tree index buffer rebases every index by its visual's `v_base`
+(`source_indices[...] + v_base`, the absolute form the MT0/MT2 merged buffers
+use), and then the draw bound the vertex attributes at
+`vb.offset + v_base * stride` as well. The RSX fetched vertex
+`v_base + (v_base + local)` - modulo 65,536, so the lucky ones landed inside the
+same 65k-vertex buffer and the unlucky ones wrapped. Triangles then connected
+vertices from all over the buffer: long grey stripes (the neutral lightmap the
+trees use), full-screen fill, and the 1-17 fps that came with it.
+
+The fix is one line: the attribute base for a tree is the **buffer** base,
+`vertex_buffers[vb].offset`, because the indices are already absolute.
+
+    - tree.vertex_offset = vertex_buffers[...].offset + v_base * kVertexStride;
+    + tree.vertex_offset = vertex_buffers[...].offset;
+
+Replayed against the dump, the buggy bind fetched outside the vertex buffer for
+**2,912,631 of 5,142,807 tree indices (56.6 %)** - those are the stripes.
+
+`TreeDraw::v_base` is gone with it, so the field cannot be used for the bind
+again. The load-time check from step 27 (`0 outside their buffers`) did not catch
+it: it verified that the offsets point inside their blocks, and both halves were
+individually inside - it was the *pair* that was wrong. What would have caught it
+is a check that the fetched vertex range `vertex_offset + [min,max] * stride`
+lies inside the vertex buffer, which is what the merge already guarantees for
+MT0/MT2 by construction (`v_base + v_count <= 65535` plus rebasing).
+
+Package rebuilt: `ps3_demo.gnpdrm.pkg` 721,456 B, `USRDIR/EBOOT.BIN` 705,824 B.
+Expected now: the same ~630 draws / ~637 k triangles / ~4,600 too small, with
+the trees as actual trees, and the frame back at 59.9 fps if the step-22
+triangle cost still holds. The frame-30 coverage is the first thing to read: it
+should be back to ~40 % (the closer camera), not 100 %.
