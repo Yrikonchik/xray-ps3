@@ -190,10 +190,12 @@ constexpr u32 kReadbackFrame = 30;
 constexpr u32 kMarkerFrame = 120;
 
 /* PS3-DEMO: 5 - the orbit radius. 1.10 x the level extent put the camera ~2.9 km
- * out; with the engine's own SSA discard that leaves a few thousand triangles on
- * screen (docs/ps3/STATUS.md step 26), so the orbit is 0.60 x now: 1,591 m from
- * the centre, the level fills the frame, and the tree layer is visible at all. */
-constexpr float kOrbitFactor = 0.60f;
+ * out; the engine's own SSA discard then leaves a few thousand triangles on
+ * screen (STATUS step 26). 0.60 x came next; with MT0 culled per visual (step 32)
+ * the frame at 0.60 x is only 242 k triangles, so the orbit is 0.45 x:
+ * 1,193 m from the centre, ~683 k triangles at the measured budget, and three
+ * times as many tree instances survive the discard as at 0.60 x. */
+constexpr float kOrbitFactor = 0.45f;
 
 /* PS3-DEMO: 12 - a hard cap on tree instances, independent of the engine's SSA
  * rule (which is shared code and applies where a draw is one visual). The cap is
@@ -859,6 +861,10 @@ struct Draw
     std::uint32_t texture_index; // index into g_textures (diffuse)
     std::uint32_t sun_index;     // s_lmap: the direct-light lightmap, or neutral
     std::uint32_t hemi_index;    // s_hemi: the ambient lightmap, or neutral
+    /* PS3-DEMO: 14 - MT0: index/count into Group::ranges. 0 means "one range":
+     * the MT2 path, which is already per visual. */
+    std::uint32_t first_range;
+    std::uint32_t range_count;
     bool alpha_test;             // PS3-DEMO: 13 - discard texels below kAlphaTestRef
 };
 
@@ -905,6 +911,10 @@ struct Group
 {
     std::uint8_t type = 0;
     std::vector<Draw> draws;
+    /* PS3-DEMO: 14 - MT0: the per-visual ranges of this group's merged index
+     * buffer, in dst_index order. The SSA rule needs the per-visual spheres, so
+     * the draw loop keeps them here and coalesces runs of surviving ranges. */
+    std::vector<MergeRange> ranges;
     u32 triangle_count = 0;
 };
 
@@ -2176,6 +2186,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     draw.texture_index = texture_index;
                     draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
                     draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
+                    draw.first_range = 0;
+                    draw.range_count = 0; // MT2 draws are one visual already
                     draw.alpha_test = source.shader_id < level.shaders.size() &&
                         material_alpha_test(level.shaders[source.shader_id]);
                     groups[group].draws.push_back(draw);
@@ -2201,6 +2213,13 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
             draw.alpha_test = source.shader_id < level.shaders.size() &&
                 material_alpha_test(level.shaders[source.shader_id]);
+            /* PS3-DEMO: 14 - the group's ranges, for the per-visual SSA test. They
+             * are appended in the order the merge built them (dst_index order), so
+             * consecutive survivors coalesce into one draw. */
+            draw.first_range = (std::uint32_t)groups[group].ranges.size();
+            draw.range_count = (std::uint32_t)source.ranges.size();
+            groups[group].ranges.insert(
+                groups[group].ranges.end(), source.ranges.begin(), source.ranges.end());
             groups[group].draws.push_back(draw);
             groups[group].triangle_count += source.index_count / 3;
         }
@@ -2442,12 +2461,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
                 alpha_state = (u32)draw.alpha_test;
             }
-            /* PS3-DEMO: 12 - the engine's "too small to draw" rule. It can only be
-             * applied where the draw is one visual: MT2 draws are (per visual LOD),
-             * MT0 draws are merged groups of many visuals, and a group's sphere is
-             * the whole group - testing that would never discard. So MT0 is drawn
-             * whole and its 587 k triangles stay; the rule trims MT2 here and the
-             * trees below. */
+            /* PS3-DEMO: 12 - the engine's "too small to draw" rule, for a draw
+             * that is one visual: MT2 (per visual LOD). MT0 is handled per range
+             * below. */
             if (draw.lod_window_count != 0)
             {
                 const float dx = eye[0] - draw.sphere_center[0];
@@ -2520,10 +2536,56 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(g_context, (u8)g_lightmap_attrib->index, 0, draw.vertex_offset + 20,
                 kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, index_offset, index_count, GCM_INDEX_TYPE_16B,
-                GCM_LOCATION_RSX);
-            ++g_frame_draws;
-            g_frame_triangles += index_count / 3;
+
+            if (draw.range_count != 0)
+            {
+                /* PS3-DEMO: 14 - MT0: one visual per range in this group's merged
+                 * buffer, and the ranges are contiguous in dst_index order. Test
+                 * each visual against the engine's SSA rule, then draw runs of
+                 * consecutive survivors as one indexed draw. A discarded range
+                 * breaks the run, because its indices sit between the neighbours. */
+                const MergeRange* const ranges = &groups[group].ranges[draw.first_range];
+                std::uint32_t run_start = 0;
+                std::uint32_t run_end = 0;
+                const auto flush_run = [&]() {
+                    if (run_end == run_start)
+                        return;
+                    const std::uint32_t count = run_end - run_start;
+                    rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, draw.index_offset + run_start * 2, count,
+                        GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+                    ++g_frame_draws;
+                    g_frame_triangles += count / 3;
+                    run_start = 0;
+                    run_end = 0;
+                };
+                for (std::uint32_t r = 0; r < draw.range_count; ++r)
+                {
+                    const MergeRange& range = ranges[r];
+                    const float dx = eye[0] - range.sphere_center[0];
+                    const float dy = eye[1] - range.sphere_center[1];
+                    const float dz = eye[2] - range.sphere_center[2];
+                    if (ps3geom::visual_too_small(range.sphere_radius, std::sqrt(dx * dx + dy * dy + dz * dz),
+                            ssa_screen, 3.5f))
+                    {
+                        ++g_frame_discarded;
+                        flush_run();
+                        continue;
+                    }
+                    if (run_end != run_start && range.dst_index != run_end)
+                        flush_run();
+                    if (run_end == run_start)
+                        run_start = range.dst_index;
+                    run_end = range.dst_index + range.i_count;
+                }
+                flush_run();
+            }
+            else
+            {
+                rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, index_offset, index_count, GCM_INDEX_TYPE_16B,
+                    GCM_LOCATION_RSX);
+                ++g_frame_draws;
+                g_frame_triangles += index_count / 3;
+            }
         }
     }
 

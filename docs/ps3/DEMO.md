@@ -341,3 +341,19 @@ alpha blending, and alpha-testing them would simply make them disappear.
 
 Replaced by: `CBlender`/shader flags from `xrRender`, with per-material
 `bALPHATEST`/threshold and blending where the shader asks for it.
+
+## 14. MT0 is culled per visual, with runs coalesced
+
+`ps3/demo/main.cpp`: the merged groups keep their per-visual ranges
+(`Group::ranges`, in `dst_index` order) and `draw_frame()` tests each range with
+the engine's SSA rule before drawing. A run of consecutive *surviving* ranges is
+one indexed draw, because their indices are contiguous in the merged buffer; a
+discarded range breaks the run (its indices sit between the neighbours').
+
+Cost: the draw list is no longer a fixed 340 draws for MT0 - at the 0.45 x orbit
+it is ~200 coalesced runs for ~299 k triangles, and `g_frame_draws` reports what
+the frame really issues. Nothing new is uploaded; the ranges are the ones the
+merge already built.
+
+Replaced by: the engine's sector/portal traversal and `R_dsgraph` view culling,
+which also handles the hierrarhy levels the demo ignores.
