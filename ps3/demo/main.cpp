@@ -2449,9 +2449,13 @@ int main()
                 ++visible_visuals;
                 visible_triangles += box.triangles;
             }
-            emit("[ps3] frustum: %u of %zu visible visuals, %lu of %lu full-detail triangles would survive "
+            /* The PPU's printf has no %zu (ps3/xrlink/main.cpp:105 says so; step 26
+             * hit it again): it prints "zu" literally and consumes no argument,
+             * shifting every later conversion. size_t goes through
+             * (unsigned long) + %lu. */
+            emit("[ps3] frustum: %u of %lu visible visuals, %lu of %lu full-detail triangles would survive "
                  "culling; the frame submits %lu\n",
-                (unsigned)visible_visuals, g_visual_boxes.size(), (unsigned long)visible_triangles,
+                (unsigned)visible_visuals, (unsigned long)g_visual_boxes.size(), (unsigned long)visible_triangles,
                 (unsigned long)box_triangles, (unsigned long)g_frame_triangles);
         }
 
