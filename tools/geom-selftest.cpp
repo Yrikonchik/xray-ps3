@@ -361,6 +361,17 @@ std::vector<std::uint8_t> make_level()
             Writer swi_id;
             swi_id.u32(5);
             ogf.chunk(20, swi_id);
+
+            // OGF_TREEDEF2: identity rotation with the position in row 3, then
+            // the two 5-float colour scales.
+            Writer treedef;
+            const float matrix[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,
+                7.0f, 8.0f, 9.0f, 1.0f};
+            for (float value : matrix)
+                treedef.f32(value);
+            for (int f = 0; f < 10; ++f)
+                treedef.f32(0.0f);
+            ogf.chunk(12, treedef);
         }
         visuals.chunk(static_cast<std::uint32_t>(i), ogf);
     }
@@ -453,6 +464,10 @@ void test_level()
         }
         check(level.visuals[1].has_swi_id && level.visuals[1].swi_id == 5 && !level.visuals[1].has_swi,
             "visual 1's OGF_SWICONTAINER id is read");
+        check(level.visuals[1].has_treedef && level.visuals[1].tree_xform[0] == 1.0f &&
+                  level.visuals[1].tree_xform[12] == 7.0f && level.visuals[1].tree_xform[14] == 9.0f,
+            "visual 1's OGF_TREEDEF2 matrix is read (position in row 3)");
+        check(!level.visuals[0].has_treedef, "visual 0 has no OGF_TREEDEF2");
         check(level.has_bbox, "level bbox is present");
         check(level.bb_min[0] == -10.0f, "level bbox min x");
         check(level.bb_max[0] == 10.0f, "level bbox max x");
@@ -856,7 +871,13 @@ void test_lod()
     const float far_lod = visual_lod(radius, 2900.0f, 1280.0f, 720.0f, 60.0f, 0.75f);
     check(near_lod > 0.9f, "a 26 m sphere at 5 m is near LOD");
     check(far_lod == 0.0f, "a 26 m sphere at 2.9 km is LOD 0");
-}
+
+    // The engine's r__ssa_discard test, same screen.
+    const float screen = ssa_screen_size(1280.0f, 720.0f, 60.0f, 0.75f);
+    check(!visual_too_small(26.0f, 800.0f, screen, 3.5f), "a 26 m sphere at 800 m is worth a draw");
+    check(visual_too_small(3.45f, 800.0f, screen, 3.5f), "a 3.45 m tree at 800 m is not");
+    check(visual_too_small(3.45f, 2900.0f, screen, 3.5f), "a 3.45 m tree at 2.9 km is not");
+    check(!visual_too_small(3.45f, 100.0f, screen, 3.5f), "a 3.45 m tree at 100 m is");}
 
 } // namespace
 

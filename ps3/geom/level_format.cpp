@@ -40,6 +40,7 @@ constexpr std::uint32_t fsP_Portals = 1;
 constexpr std::uint32_t fsP_Root = 2;
 constexpr std::uint32_t OGF_HEADER = 1;
 constexpr std::uint32_t OGF_SWIDATA = 6;
+constexpr std::uint32_t OGF_TREEDEF2 = 12;
 constexpr std::uint32_t OGF_SWICONTAINER = 20;
 constexpr std::uint32_t OGF_GCONTAINER = 21;
 constexpr std::uint32_t OGF_FASTPATH = 22;
@@ -51,6 +52,8 @@ constexpr std::size_t kOgfContainerSize = 24;
 // FSlideWindowItem on disk: 4 x reserved u32 + u32 count, then count records.
 constexpr std::size_t kOgfSwiDataHeaderSize = 20;
 constexpr std::size_t kSwiWindowSize = 8;
+// Fmatrix (16 floats) + two _5color (Fvector rgb + hemi + sun = 20 bytes).
+constexpr std::size_t kOgfTreeDefSize = 64 + 2 * 20;
 // (MAXD3DDECLLENGTH + 1) elements are peeked to find the 0xFF terminator, the
 // same buffer size LoadBuffers() uses.
 constexpr std::size_t kMaxDeclElements = 65;
@@ -436,6 +439,22 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
                 info.has_swi = true;
                 saw_any = true;
             }
+            else if (part.id == OGF_TREEDEF2)
+            {
+                // Fmatrix (16 floats, row 3 is the position) + c_scale + c_bias
+                // (FTreeVisual.cpp:56-66). Only the matrix is kept: the demo has
+                // no lighting, so the two 5-float colour scales are skipped.
+                if (part.payload.length != kOgfTreeDefSize)
+                    return fail(error, "fsL_VISUALS: OGF_TREEDEF2 is not 104 bytes");
+
+                Cursor s = part.payload;
+                for (float& value : info.tree_xform)
+                    value = s.f32();
+                if (!s.ok)
+                    return fail(error, "fsL_VISUALS: truncated OGF_TREEDEF2");
+                info.has_treedef = true;
+                saw_any = true;
+            }
             else if (part.id == OGF_SWICONTAINER)
             {
                 // One u32: the id of a fsL_SWIS item (FTreeVisual.cpp:220-224).
@@ -626,9 +645,7 @@ std::uint32_t swi_window_for_lod(std::uint32_t window_count, float lod)
 float visual_lod(float radius, float distance, float screen_width, float screen_height, float fov_degrees,
     float geometry_lod)
 {
-    const float fov_factor = (90.0f / fov_degrees) * (90.0f / fov_degrees);
-    // EPS_S + ps_r__LOD, r2_R_calculate.cpp:72.
-    const float screen = screen_width * screen_height * fov_factor * (0.0000001f + geometry_lod);
+    const float screen = ssa_screen_size(screen_width, screen_height, fov_degrees, geometry_lod);
     if (!(screen > 0.0f))
         return 0.0f;
 
@@ -642,6 +659,21 @@ float visual_lod(float radius, float distance, float screen_width, float screen_
     if (t > 1.0f)
         t = 1.0f;
     return std::sqrt(t);
+}
+
+float ssa_screen_size(float screen_width, float screen_height, float fov_degrees, float geometry_lod)
+{
+    const float fov_factor = (90.0f / fov_degrees) * (90.0f / fov_degrees);
+    // EPS_S + ps_r__LOD, r2_R_calculate.cpp:72.
+    return screen_width * screen_height * fov_factor * (0.0000001f + geometry_lod);
+}
+
+bool visual_too_small(float radius, float distance, float screen, float ssa_discard)
+{
+    if (!(screen > 0.0f))
+        return true; // no screen, nothing worth drawing
+    const float ssa = radius / (distance * distance + 0.0000001f);
+    return ssa <= (ssa_discard * ssa_discard) / screen;
 }
 
 std::uint8_t vertex_type_size(VertexType type)

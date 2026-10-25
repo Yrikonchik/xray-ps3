@@ -369,6 +369,48 @@ bool range_max_index(Reader& source, const IndexBuffer& buffer, std::uint32_t fi
     std::vector<unsigned char> chunk(128 * 1024);
     return range_max_index(source, buffer, first, count, largest, chunk);
 }
+/* Bbox of a tree's model vertices after its OGF_TREEDEF2 transform. The matrix
+ * is row-major with row 3 as the position (xrCore Fmatrix), so a vertex is
+ * p' = px*row0 + py*row1 + pz*row2 + row3 - the same convention the vertex
+ * program uses when it multiplies by (view_projection * model). */
+bool tree_placed_bbox(Reader& source, const VertexBuffer& buffer, std::uint32_t base, std::uint32_t count,
+    const float xform[16], float out_min[3], float out_max[3])
+{
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        out_min[axis] = 1.0e30f;
+        out_max[axis] = -1.0e30f;
+    }
+    if (count == 0)
+        return true;
+
+    const std::size_t scratch_vertices = 4096;
+    std::vector<unsigned char> scratch(scratch_vertices * buffer.stride);
+    std::uint32_t done = 0;
+    while (done < count)
+    {
+        const std::size_t want = std::min<std::size_t>(scratch_vertices, count - done);
+        if (!source.read(buffer.data_offset + std::uint64_t(base + done) * buffer.stride, scratch.data(),
+                want * buffer.stride))
+            return false;
+
+        for (std::size_t i = 0; i < want; ++i)
+        {
+            float position[3];
+            std::memcpy(position, scratch.data() + i * buffer.stride, sizeof(position));
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const float placed = position[0] * xform[0 + axis] + position[1] * xform[4 + axis] +
+                    position[2] * xform[8 + axis] + xform[12 + axis];
+                out_min[axis] = std::min(out_min[axis], placed);
+                out_max[axis] = std::max(out_max[axis], placed);
+            }
+        }
+        done += static_cast<std::uint32_t>(want);
+    }
+    return true;
+}
+
 /* MT2 LOD report. The windows come from each visual's own OGF_SWIDATA chunk
  * (id 6), parsed by ps3geom; `offset` is an index offset, so one window is
  * indices [i_base + offset, + num_tris * 3). The engine picks the window from a
@@ -932,6 +974,47 @@ int main(int argc, char** argv)
         (long long)mt11_bad_windows, 0);
     check(tree_with_swi_data == 0, "MT7 carries no SWI data (it has no LOD)", (long long)tree_with_swi_data, 0);
 
+    /* The instance transform (OGF_TREEDEF2) is what places a tree: the container
+     * vertices are model space, so applying the matrix to them must reproduce the
+     * OGF_HEADER bbox. Many tree models are authored away from their local origin,
+     * so "the position is inside the bbox" is not a valid test - this is. */
+    std::size_t tree_xforms = 0;
+    std::size_t tree_xform_mismatch = 0;
+    float worst_tree_error = 0.0f;
+    for (const Visual& visual : level.visuals)
+    {
+        if (visual.type != 7 && visual.type != 11)
+            continue;
+        if (!visual.has_treedef || !visual.has_header || !visual.has_container)
+            continue;
+        if (visual.vb_index >= geom.vertex_buffers.size())
+            continue;
+        ++tree_xforms;
+        float placed_min[3];
+        float placed_max[3];
+        if (!tree_placed_bbox(geom_source, geom.vertex_buffers[visual.vb_index], visual.v_base, visual.v_count,
+                visual.tree_xform, placed_min, placed_max))
+        {
+            ++tree_xform_mismatch;
+            continue;
+        }
+        float error = 0.0f;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            error = std::max(error, std::fabs(placed_min[axis] - visual.bb_min[axis]));
+            error = std::max(error, std::fabs(placed_max[axis] - visual.bb_max[axis]));
+        }
+        worst_tree_error = std::max(worst_tree_error, error);
+        if (error > 0.05f)
+            ++tree_xform_mismatch;
+    }
+    check(tree_xforms == mt7_count + mt11_count, "every tree visual carries OGF_TREEDEF2",
+        (long long)tree_xforms, (long long)(mt7_count + mt11_count));
+    check(tree_xform_mismatch == 0, "the tree transform places its model vertices on the OGF_HEADER bbox",
+        (long long)tree_xform_mismatch, 0);
+    std::printf("  note %zu tree transforms, worst placed-bbox error %.4f m\n", tree_xforms,
+        double(worst_tree_error));
+
     /* What the engine would submit at a camera distance: LOD windows for MT2 and
      * MT11, plus the engine's own "too small to draw" rule (r_ssaDISCARD, from
      * r__ssa_discard = 3.5: ssa = R / d^2 <= (3.5^2) / screen). MT7 has no LOD.
@@ -1011,6 +1094,120 @@ int main(int argc, char** argv)
             cost.discarded_visuals, cost.discarded_triangles, frame, (long long)frame - 642224);
     }
     std::printf("  note discarded is visuals/triangles the engine's SSA rule removes at that distance\n");
+
+    /* Camera options. The demo's eye is
+     *   R = factor * extent, eye = centre + (cos(a) * R, 0.45 * R, sin(a) * R)
+     * (main(), the fixed orbit), and the distance that matters is per visual, not
+     * nominal. This walks the real distance for a few factors at azimuth 0 and
+     * reports what survives the engine's discard, what it costs in triangles, and
+     * how many merged draws (type, vertex buffer, shader) it becomes - the draw
+     * budget the tree step has to fit in. MT0/MT2 groups are already merged; tree
+     * groups need their instances baked or transformed, which is the open question. */
+    float draw_min[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+    float draw_max[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+    bool have_draw_bbox = false;
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || !visual.has_header)
+            continue;
+        if (visual.type != 0 && visual.type != 2)
+            continue;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            draw_min[axis] = std::min(draw_min[axis], visual.bb_min[axis]);
+            draw_max[axis] = std::max(draw_max[axis], visual.bb_max[axis]);
+        }
+        have_draw_bbox = true;
+    }
+
+    if (have_draw_bbox)
+    {
+        float centre[3];
+        float extent = 0.0f;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            centre[axis] = (draw_min[axis] + draw_max[axis]) * 0.5f;
+            extent = std::max(extent, draw_max[axis] - draw_min[axis]);
+        }
+        std::printf("\ncamera options (real per-visual distances, engine LOD + r__ssa_discard 3.5):\n");
+        std::printf("  %6s %8s %8s %8s %8s %8s %14s %6s %9s\n", "factor", "eye m", "MT0", "MT2", "MT7",
+            "MT11", "kept 0/2/7/11", "draws", "frame");
+        const float factors[] = {1.10f, 0.80f, 0.70f, 0.60f, 0.50f, 0.40f};
+        for (float factor : factors)
+        {
+            const float radius = extent * factor;
+            const float eye[3] = {centre[0] + radius, centre[1] + radius * 0.45f, centre[2]};
+            const float eye_distance =
+                std::sqrt(radius * radius + (radius * 0.45f) * (radius * 0.45f));
+            const float screen = ssa_screen_size(1280.0f, 720.0f, 60.0f, 0.75f);
+
+            unsigned long long triangles[4] = {}; // MT0, MT2, MT7, MT11
+            unsigned kept_by_type[4] = {};
+            std::set<std::uint64_t> groups;
+            for (const Visual& visual : level.visuals)
+            {
+                if (!visual.has_container || visual.i_count == 0)
+                    continue;
+                int slot = -1;
+                unsigned long long drawn = visual.i_count / 3;
+                if (visual.type == 0)
+                    slot = 0;
+                else if (visual.type == 2)
+                {
+                    slot = 1;
+                    if (visual.has_swi && visual.swi_window_count != 0)
+                    {
+                        const float dx = eye[0] - visual.bs_center[0];
+                        const float dy = eye[1] - visual.bs_center[1];
+                        const float dz = eye[2] - visual.bs_center[2];
+                        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        const std::uint32_t index = swi_window_for_lod(visual.swi_window_count,
+                            visual_lod(visual.bs_radius, distance, 1280.0f, 720.0f, 60.0f, 0.75f));
+                        drawn = level.swi_windows[visual.swi_first_window + index].num_tris;
+                    }
+                }
+                else if (visual.type == 7)
+                    slot = 2;
+                else if (visual.type == 11)
+                {
+                    slot = 3;
+                    if (visual.has_swi_id && visual.swi_id < geom.swis.size())
+                    {
+                        const SwiItem& item = geom.swis[visual.swi_id];
+                        if (item.window_count != 0)
+                        {
+                            const float dx = eye[0] - visual.bs_center[0];
+                            const float dy = eye[1] - visual.bs_center[1];
+                            const float dz = eye[2] - visual.bs_center[2];
+                            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                            const std::uint32_t index = swi_window_for_lod(item.window_count,
+                                visual_lod(visual.bs_radius, distance, 1280.0f, 720.0f, 60.0f, 0.75f));
+                            drawn = geom.swi_windows[item.first_window + index].num_tris;
+                        }
+                    }
+                }
+                if (slot < 0)
+                    continue;
+
+                const float dx = eye[0] - visual.bs_center[0];
+                const float dy = eye[1] - visual.bs_center[1];
+                const float dz = eye[2] - visual.bs_center[2];
+                if (visual_too_small(visual.bs_radius, std::sqrt(dx * dx + dy * dy + dz * dz), screen, 3.5f))
+                    continue;
+                ++kept_by_type[slot];
+                triangles[slot] += drawn;
+                groups.insert((std::uint64_t(visual.type) << 48) | (std::uint64_t(visual.vb_index) << 24) |
+                    std::uint64_t(visual.shader_id));
+            }
+            unsigned long long frame = 0;
+            for (unsigned long long count : triangles)
+                frame += count;
+            std::printf("  %6.2f %8.0f %8llu %8llu %8llu %8llu %3u/%3u/%4u/%4u %6zu %9llu\n", double(factor),
+                double(eye_distance), triangles[0], triangles[1], triangles[2], triangles[3],
+                kept_by_type[0], kept_by_type[1], kept_by_type[2], kept_by_type[3], groups.size(), frame);
+        }
+        std::printf("  note eye m is the camera's distance from the level centre (factor 1.10 = today's shot)\n");
+    }
 
     std::printf("level-verify: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;
