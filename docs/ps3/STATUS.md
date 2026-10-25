@@ -3474,3 +3474,49 @@ load).
 Package: `ps3_demo.gnpdrm.pkg` 721,584 B, `USRDIR/EBOOT.BIN` 705,920 B.
 Check next run: `trees: 4510 instances, 0 without a diffuse texture`, the texture
 count and KiB in the `textures:` line (memory headroom), and the tree colours.
+
+## 2026-10-25 - Milestone 6, step 31: foliage alpha test (the trees' opaque cards)
+
+Step 30's run landed as predicted: `textures: 304 uploaded ... 102557 KiB`
+(was 266 / 82,777), `trees: 4510 instances, 0 without a diffuse texture`, still
+**59.9 fps** with a 2.15 ms draw loop, 28.0 % coverage, clean exit after 3,563
+frames. The tree materials were then correct but every foliage card was a solid
+rectangle, because the fragment program had no alpha test (`DEMO.md` 2 already
+said so).
+
+The engine decides alpha test from the shader/blender: `def_aref*` uses an alpha
+reference, `flora*` is alpha-tested foliage, and the blended ones
+(`def_trans*`, `wallmarkblend`, `lightplanes`, glass) need real blending. The demo
+has no shader library yet, so the rule reads the level's shader name:
+
+    material_alpha_test(name) = name starts with "flora\" or contains "aref"
+
+That flags 2,084 `flora\leaf_wave` + 2,273 `flora\trunk_wave` instances (4,357 of
+4,510) and 131 alpha-reference visuals in the merged set. The threshold is 0.5,
+one fixed value for now.
+
+Implementation:
+
+- `demo.fcg` gained `uniform float4 alphaTest` and a `discard` on
+  `base.a < alphaTest.x` when it is non-zero; the blob was rebuilt with
+  `tools/ps3-shaders.sh` (fragment microcode blob 544 -> 720 bytes). This is the
+  first shader change since the demo began that needed the Cg path, and it works
+  (the script needs `CG_LIB` pointed at a libCg.so, see its header).
+- The flag is per material, so the draws are sorted **by the flag first**; each
+  pass then changes the constant at most once. The instanced (tree) pass got its
+  own fragment-constant buffer (`kTreeConstant`), because it runs after the merged
+  groups with a different tint, and the marker moved up one index.
+- `alpha test: N of M draws, 4357 of 4510 tree instances` is logged, so a rule
+  that matches nothing is visible without a screenshot.
+
+Package: `ps3_demo.gnpdrm.pkg` 723,056 B, `USRDIR/EBOOT.BIN` 707,424 B.
+
+Expected: leaf cards become leaf-shaped (branch/leaf silhouettes instead of
+rectangles), and the fused/solid green quads disappear. The level's
+alpha-reference surfaces (fences, ladders) also start showing their cut-outs. If
+the count line is 0, the name rule missed; if the trees vanish entirely, the
+threshold is above the textures' alpha.
+
+Still not done: real alpha **blending** - glass, wallmarks and glow planes are
+still drawn opaque, and the engine's own shader flags/thresholds are not parsed
+(a string rule stands in for both).
