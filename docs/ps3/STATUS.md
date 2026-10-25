@@ -3433,3 +3433,44 @@ still a high number, but not a uniform wash), the trees standing in the level
 rather than collapsed on one point, and the fps. The triangle budget is
 unchanged at ~637-725 k depending on the orbit angle; if it is still ~16 fps with
 the same counts, the remaining cost is fill at this camera, not the trees.
+
+## 2026-10-25 - Milestone 6, step 30: the trees were sampling texture 0 (turquoise)
+
+The geometry is right now (the stripes are gone), and the discard removes the
+distant instances as intended. The tree colour was not: every tree sampled
+**texture unit 0**, because `upload_textures()` marked a shader entry as used
+only for MT0/MT2 (`kDrawableTypes`). The 51 shader entries the trees and props
+reference are **disjoint from MT0/MT2's 340** (checked on the dump: 0 shared
+ids), so none of their materials was uploaded, `shader_texture[id]` stayed
+`kNoTexture`, and the draw fell back to index 0 - which happens to be
+`effects\lightplanes\glow_galogen`, a blue glow sprite. That is the turquoise.
+
+Fix: `is_drawn_type()` covers the instanced types too, so the upload pass now
+walks all four leaf types (MT0/MT2/MT7/MT11), and a load-time line
+`trees: N instances, M without a diffuse texture` makes this visible without a
+screenshot. The tree shaders have **no `lmap#` entries** (0 of 51), which is
+correct for them: they are vertex-lit in the engine through `c_scale`/`c_bias`,
+which the demo does not do yet, so they bind the neutral 128-grey page and show
+their diffuse at roughly full brightness.
+
+What is expected in the picture, not a bug:
+- **Black under the trees**: the level's lightmaps are baked with the trees in
+  them, so the shadow is in the data. The demo only samples it.
+- **Soft/stretched lightmaps**: the lightmap pages are stored with a single mip
+  (`lmap#N: 1024x1024 DXT5, 1 mips` in the log), so magnification near the
+  camera is blocky. Generating lightmap mips is a later step; the diffuse chains
+  are uploaded (DEMO.md 2b).
+- **Distant geometry and small props vanishing**: the engine's SSA rule
+  (`r__ssa_discard 3.5`) at the 0.6 x orbit, as measured in step 27.
+- **Trees/props with no lighting variation**: no `c_scale`/`c_bias`, no wind
+  (the flora shader is `flora\leaf_wave`, animated in the engine).
+
+The 17:52 log in `<logs>/` is still the step-29 run (96.2 %
+coverage, 16 fps); the post-fix run's log has not arrived, so the number below is
+from the host: the material fix does not change any count, it only uploads 51
+more material sets (266 -> ~290 textures, more RSX memory and a few seconds of
+load).
+
+Package: `ps3_demo.gnpdrm.pkg` 721,584 B, `USRDIR/EBOOT.BIN` 705,920 B.
+Check next run: `trees: 4510 instances, 0 without a diffuse texture`, the texture
+count and KiB in the `textures:` line (memory headroom), and the tree colours.
