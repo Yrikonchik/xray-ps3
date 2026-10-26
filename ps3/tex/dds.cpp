@@ -220,4 +220,112 @@ bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, co
     return true;
 }
 
+
+namespace
+{
+std::uint32_t read_le16(const std::uint8_t* at)
+{
+    return (std::uint32_t)at[0] | ((std::uint32_t)at[1] << 8);
+}
+
+// DXT5 alpha: a0/a1 select an 8-value palette (interpolated when a0 > a1, with
+// hard 0/255 when a0 <= a1), and the 16 texels are 3-bit indices into it.
+int dxt5_alpha(const std::uint8_t* block, int texel)
+{
+    const std::uint32_t a0 = block[0];
+    const std::uint32_t a1 = block[1];
+    const std::uint64_t bits = (std::uint64_t)block[2] | ((std::uint64_t)block[3] << 8) |
+        ((std::uint64_t)block[4] << 16) | ((std::uint64_t)block[5] << 24) |
+        ((std::uint64_t)block[6] << 32) | ((std::uint64_t)block[7] << 40);
+    const int index = (int)((bits >> (texel * 3)) & 7u);
+    if (a0 > a1)
+    {
+        static const int weights[8] = {0, 7, 6, 5, 4, 3, 2, 1};
+        if (index == 0)
+            return (int)a0;
+        if (index == 1)
+            return (int)a1;
+        // ((8 - i) * a0 + (i - 1) * a1) / 7 for the six interpolated values.
+        return (int)(((std::uint32_t)weights[index] * a0 + (std::uint32_t)(7 - weights[index]) * a1) / 7u);
+    }
+    if (index == 0)
+        return (int)a0;
+    if (index == 1)
+        return (int)a1;
+    if (index == 6)
+        return 0;
+    if (index == 7)
+        return 255;
+    static const int weights2[8] = {0, 0, 4, 3, 2, 1, 0, 0};
+    return (int)(((std::uint32_t)weights2[index] * a0 + (std::uint32_t)(5 - weights2[index]) * a1) / 5u);
+}
+} // namespace
+
+bool alpha_coverage(const Header& header, const std::uint8_t* level0, std::size_t size, AlphaCoverage& out)
+{
+    out = AlphaCoverage{};
+    if (level0 == nullptr || header.width == 0 || header.height == 0)
+        return false;
+
+    const std::uint32_t broad = (header.width + 3) / 4;
+    const std::uint32_t tall = (header.height + 3) / 4;
+    const std::uint64_t need = std::uint64_t(broad) * tall * bytes_per_block(header.format);
+    if (need == 0 || need > size)
+        return false;
+
+    out.texels = header.width * header.height;
+    for (std::uint32_t by = 0; by < tall; ++by)
+    {
+        for (std::uint32_t bx = 0; bx < broad; ++bx)
+        {
+            const std::uint8_t* const block = level0 + (std::uint64_t(by) * broad + bx) * bytes_per_block(header.format);
+            for (int texel = 0; texel < 16; ++texel)
+            {
+                const std::uint32_t x = bx * 4 + (std::uint32_t)(texel & 3);
+                const std::uint32_t y = by * 4 + (std::uint32_t)(texel >> 2);
+                if (x >= header.width || y >= header.height)
+                    continue;
+
+                float alpha = 1.0f;
+                if (header.format == format_dxt1)
+                {
+                    const std::uint32_t c0 = read_le16(block);
+                    const std::uint32_t c1 = read_le16(block + 2);
+                    if (c0 <= c1)
+                    {
+                        const std::uint32_t indices = read_le32(block + 4);
+                        if (((indices >> (texel * 2)) & 3u) == 3u)
+                            alpha = 0.0f;
+                    }
+                }
+                else if (header.format == format_dxt3)
+                {
+                    const std::uint32_t nibble = (block[texel / 2] >> ((texel & 1) * 4)) & 0x0f;
+                    alpha = float(nibble) / 15.0f;
+                }
+                else if (header.format == format_dxt5)
+                {
+                    alpha = float(dxt5_alpha(block, texel)) / 255.0f;
+                }
+                else if (header.format == format_a8r8g8b8 || header.format == format_a8b8g8r8)
+                {
+                    // The alpha byte is last in both of these memory layouts.
+                    alpha = float(block[texel * 4 + 3]) / 255.0f;
+                }
+                else if (header.format == format_a1r5g5b5)
+                {
+                    const std::uint32_t value = read_le16(block + texel * 2);
+                    alpha = (value & 0x8000u) != 0 ? 1.0f : 0.0f;
+                }
+
+                if (alpha < 0.5f)
+                    ++out.transparent;
+                else if (alpha < 0.999f)
+                    ++out.partial;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace ps3tex

@@ -74,6 +74,21 @@ std::uint64_t mip_chain_bytes(const Header& header);
 // module does not know is a failure (`format_unknown`).
 bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, const char** error);
 
+// How much of a level's alpha is a cut-out. The demo needs this to decide
+// whether a material is alpha-tested: a leaf card is mostly transparent texels,
+// a bark or wall texture has none. Counts the texels whose alpha is below 0.5
+// (`transparent`) and those in between (`partial`), for one level given as its
+// tightly packed .dds payload - DXT1's 3-colour mode, DXT3's 4-bit alpha,
+// DXT5's interpolated alpha, A8R8G8B8's alpha byte and A1R5G5B5's bit. Formats
+// without alpha count as opaque. Returns false when the payload is too short.
+struct AlphaCoverage
+{
+    std::uint32_t texels = 0;
+    std::uint32_t transparent = 0; // alpha < 0.5
+    std::uint32_t partial = 0;     // 0 < alpha < 1, i.e. a gradient
+};
+bool alpha_coverage(const Header& header, const std::uint8_t* level0, std::size_t size, AlphaCoverage& out);
+
 } // namespace ps3tex
 
 #endif // PS3TEX_DDS_H

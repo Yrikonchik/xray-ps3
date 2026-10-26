@@ -3570,3 +3570,48 @@ What to check: the fps at ~683 k triangles and ~1 k draws (the same budget ran a
 at 0.45 x against 51); and the alpha-tested leaf cards now resolving instead of
 collapsing into mip soup. If the frame drops below 60, the next step is 0.50 x
 (524 k) before anything else - one constant.
+
+## 2026-10-26 - Milestone 6, step 33: the poplars - alpha measured, not guessed
+
+Step 32's run holds: **59.9 fps**, 988-1,165 draws, 654-814 k triangles, 47.1 %
+coverage, 5,108-5,273 visuals discarded (the host predicted 5,265 at that
+angle). MT0 culling plus the 0.45 x camera works.
+
+The remaining visual complaint is specific: "the trees around the main road look
+solid (poplars)". The data says they cannot be missing the alpha test *by
+shader*: every tree-like visual in the level is `flora\leaf_wave` or
+`flora\trunk_wave` (the only tree textures under `def_objects_lod` are 11 + 11
+bark instances), and both prefixes are in the rule. So the question is the
+*texture*, and it is a data question - the answer is now measured instead of
+reasoned about.
+
+`ps3tex::alpha_coverage()` (ps3/tex/dds.cpp) counts the texels of a level whose
+alpha is below 0.5:
+
+- DXT1 only counts index 3 when the block is in the 3-colour + transparent mode
+  (c0 <= c1); a 4-colour block is opaque even with index 3.
+- DXT3's 4-bit alpha, DXT5's interpolated palette (both branches), A8R8G8B8's
+  alpha byte and A1R5G5B5's bit.
+- `tools/dds-selftest.cpp` builds synthetic blocks for each case, including the
+  "short payload is rejected" path.
+
+The demo measures it for the instanced materials' diffuse textures only (45 of
+them; scanning all 304 would spend seconds of PPU time on a decision nothing else
+uses), logs `alpha cut N%` in every texture line and
+`N with an alpha cut-out` in the textures summary, and enables the test for an
+instanced material when the name rule matches **or** the texture is >2 % cut-out.
+That second arm is what would catch a card whose shader name the rule misses.
+
+Package: `ps3_demo.gnpdrm.pkg` 725,488 B, `USRDIR/EBOOT.BIN` 709,872 B.
+
+What the next log decides:
+
+    texture NNN: DXT1 512x512 DXT1, ... alpha cut NN%, trees\trees_vetkagreen1.dds
+
+- If the poplar textures (`trees_vetkagreen1`, `trees_bark_a_02`) show a large
+  cut-out and the trees still look solid, the alpha test is *on* and the problem
+  is mip collapse at that distance: the next step is a texture LOD bias or a
+  lower threshold for cut-out materials.
+- If they show `alpha cut 0%`, the poplar canopy texture is opaque data and the
+  solid look is inherent to the asset - then the lever is lighting
+  (`c_scale`/`c_bias`, which the demo still ignores), not alpha.
