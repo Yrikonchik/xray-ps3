@@ -880,6 +880,10 @@ struct Texture
     u16 width = 0;
     u16 height = 0;
     u16 mip_count = 1; // levels uploaded; 1 means the min filter must not use mips
+    /* PS3-DEMO: 15 - fraction of level-0 texels whose alpha is below 0.5, i.e.
+     * how much of the texture is an alpha cut-out (ps3tex::alpha_coverage). 0 for
+     * lightmaps and for textures without alpha. */
+    float alpha_cut = 0.0f;
     std::string alias; // fsgame alias it was opened under ($game_textures$ / $game_levels$)
     std::string path;  // as resolved, for logging and the byte-order check
 };
@@ -1239,6 +1243,20 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         }
     } guard{staging, image};
 
+    /* PS3-DEMO: 15 - only the instanced materials need the cut-out measurement:
+     * they are the cards the alpha test matters for, and measuring all 304
+     * textures would spend seconds of PPU time on a decision nothing else uses. */
+    std::vector<bool> instanced_shader(level.shaders.size(), false);
+    for (const ps3geom::Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || visual.shader_id >= instanced_shader.size())
+            continue;
+        for (std::uint8_t type : kInstancedTypes)
+            if (visual.type == type)
+                instanced_shader[visual.shader_id] = true;
+    }
+    unsigned cutout_textures = 0;
+
     std::map<std::string, u32> uploaded;
     unsigned missing = 0;
     unsigned unmapped = 0;
@@ -1387,6 +1405,22 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         stream->seek(static_cast<int>(header.data_offset));
         stream->r(staging, layout.dds_total);
 
+        /* PS3-DEMO: 15 - is this a cut-out texture? The fragment program's alpha
+         * test can only work on materials whose diffuse alpha is actually a
+         * mask; measuring it here answers that from the data instead of guessing
+         * from the shader name. Level 0 only: that is what the name says. */
+        float alpha_cut = 0.0f;
+        if (which == 0 && instanced_shader[shader] && ps3tex::is_compressed(header.format))
+        {
+            ps3tex::AlphaCoverage coverage;
+            if (ps3tex::alpha_coverage(header, static_cast<const std::uint8_t*>(staging),
+                    static_cast<std::size_t>(ps3tex::level0_bytes(header)), coverage) &&
+                coverage.texels != 0)
+                alpha_cut = float(coverage.transparent) / float(coverage.texels);
+            if (alpha_cut > 0.02f)
+                ++cutout_textures;
+        }
+
         /* PS3-DEMO: bring-up probe. Which channel carries the light? The real
          * terrain lightmap decodes to a black RGB and a live alpha, so the log
          * records both means for every page - one line each, no screenshot
@@ -1479,6 +1513,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         texture.width = (u16)header.width;
         texture.height = (u16)header.height;
         texture.mip_count = mip_count;
+        texture.alpha_cut = alpha_cut;
         texture.alias = alias;
         texture.path = path;
 
@@ -1487,10 +1522,11 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         g_textures.push_back(texture);
         bytes += size;
 
-        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, %s\n",
+        emit("[ps3] texture %lu: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, alpha cut %.0f%%, %s\n",
             (unsigned long)g_textures.size(), ps3tex::format_name(header.format), (unsigned)header.width,
             (unsigned)header.height, ps3tex::rsx_format_name(format), (unsigned)texture.mip_count,
-            (unsigned long)size, (unsigned long)layout.dds_total, (unsigned long)texture.pitch, path.c_str());
+            (unsigned long)size, (unsigned long)layout.dds_total, (unsigned long)texture.pitch,
+            double(alpha_cut * 100.0f), path.c_str());
         FS.r_close(stream);
     }
     return true;
@@ -1545,9 +1581,10 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
 
     emit("[ps3] textures: %lu uploaded for %lu shader entries, %lu KiB, %lu missing, %lu unmapped, "
-         "%lu unreadable, %lu too big, in %lu ms\n",
+         "%lu unreadable, %lu too big, %u with an alpha cut-out, in %lu ms\n",
         (unsigned long)g_textures.size(), (unsigned long)level.shaders.size(), (unsigned long)(bytes / 1024),
         (unsigned long)missing, (unsigned long)unmapped, (unsigned long)unreadable, (unsigned long)too_big,
+        cutout_textures,
         (unsigned long)(SDL_GetTicks() - start));
 
     if (g_textures.empty())
@@ -2279,6 +2316,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
     /* PS3-DEMO: 12 - tree materials, then sorted by texture/lightmap like the
      * merged groups so the binds change as rarely as possible. */
+    u32 trees_by_name = 0;
+    u32 trees_by_texture = 0;
     for (TreeDraw& tree : tree_plan)
     {
         /* The tree indices are absolute (rebased by v_base when the buffer was
@@ -2293,8 +2332,16 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         const u32 hemi = tree.shader_id < shader_hemi.size() ? shader_hemi[tree.shader_id] : kNoTexture;
         tree.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
         tree.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
-        tree.alpha_test = tree.shader_id < level.shaders.size() &&
+        /* PS3-DEMO: 15 - the name rule, plus the data: if the diffuse texture is
+         * mostly a cut-out, the material needs the test whatever its shader is
+         * called (this is what catches a card the name rule would miss). */
+        const bool by_name = tree.shader_id < level.shaders.size() &&
             material_alpha_test(level.shaders[tree.shader_id]);
+        const bool by_texture = tree.texture_index < g_textures.size() &&
+            g_textures[tree.texture_index].alpha_cut > 0.02f;
+        tree.alpha_test = by_name || by_texture;
+        trees_by_name += by_name ? 1u : 0u;
+        trees_by_texture += (by_texture && !by_name) ? 1u : 0u;
     }
     std::sort(tree_plan.begin(), tree_plan.end(), [](const TreeDraw& a, const TreeDraw& b) {
         if (a.alpha_test != b.alpha_test)
@@ -2331,8 +2378,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         u32 alpha_trees = 0;
         for (const TreeDraw& tree : trees)
             alpha_trees += tree.alpha_test ? 1u : 0u;
-        emit("[ps3] alpha test: %lu of %lu draws, %lu of %lu tree instances\n", (unsigned long)alpha_draws,
-            (unsigned long)all_draws, (unsigned long)alpha_trees, (unsigned long)trees.size());
+        emit("[ps3] alpha test: %lu of %lu draws, %lu of %lu tree instances (%lu by shader name, "
+             "%lu more by texture cut-out)\n",
+            (unsigned long)alpha_draws, (unsigned long)all_draws, (unsigned long)alpha_trees,
+            (unsigned long)trees.size(), (unsigned long)trees_by_name, (unsigned long)trees_by_texture);
     }
 
     /* PS3-DEMO: 12 - before the first frame: every tree draw must point inside its

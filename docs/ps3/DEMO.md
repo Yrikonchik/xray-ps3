@@ -357,3 +357,19 @@ merge already built.
 
 Replaced by: the engine's sector/portal traversal and `R_dsgraph` view culling,
 which also handles the hierrarhy levels the demo ignores.
+
+## 15. Alpha test by name *and* by measured cut-out
+
+`ps3/tex/dds.cpp` + `ps3/demo/main.cpp`: `ps3tex::alpha_coverage()` counts how
+much of a DXT/A surface's alpha is below 0.5 (DXT1's 3-colour mode, DXT3's
+nibbles, DXT5's interpolated alpha, A8R8G8B8, A1R5G5B5). The upload measures it
+for the instanced materials' diffuse textures, logs `alpha cut N%` per texture
+and `N with an alpha cut-out`, and a tree/prop material is alpha-tested when its
+shader name says so **or** when its texture is more than 2 % cut-out.
+
+Cost: one level-0 scan per instanced diffuse texture (45 of them), a few MB of
+PPU reads at load; the number is logged so a wrong decision is visible without a
+screenshot.
+
+Replaced by: the engine's `CBlender` alpha flags (`bALPHATEST`, alpha-ref), which
+also tell blending apart from cut-out.
