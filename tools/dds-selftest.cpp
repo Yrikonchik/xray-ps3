@@ -123,6 +123,93 @@ int main()
 {
     std::printf("-- dds header self-test --\n");
 
+    // Alpha coverage: the demo's decision "is this material alpha-tested". Each
+    // case is one level-0 payload, 8x8 pixels = 2x2 blocks.
+    {
+        ps3tex::Header header;
+        header.width = 8;
+        header.height = 8;
+
+        // DXT1, every block in the 3-colour + transparent mode with all texels
+        // at index 3: fully cut out.
+        {
+            header.format = ps3tex::format_dxt1;
+            std::vector<std::uint8_t> blocks(4 * 8, 0);
+            for (int b = 0; b < 4; ++b)
+            {
+                blocks[b * 8 + 0] = 0x00; // c0 = 0
+                blocks[b * 8 + 1] = 0x00;
+                blocks[b * 8 + 2] = 0xff; // c1 = 0xffff, so c0 <= c1
+                blocks[b * 8 + 3] = 0xff;
+                blocks[b * 8 + 4] = 0xff; // indices: 11 11 11 11 ...
+                blocks[b * 8 + 5] = 0xff;
+                blocks[b * 8 + 6] = 0xff;
+                blocks[b * 8 + 7] = 0xff;
+            }
+            ps3tex::AlphaCoverage coverage;
+            check(ps3tex::alpha_coverage(header, blocks.data(), blocks.size(), coverage),
+                "  DXT1 cut-out: coverage is computed");
+            check(coverage.texels == 64 && coverage.transparent == 64,
+                "  DXT1 3-colour mode index 3 counts as transparent");
+        }
+        // DXT1, 4-colour mode (c0 > c1): index 3 is a solid colour, not alpha.
+        {
+            header.format = ps3tex::format_dxt1;
+            std::vector<std::uint8_t> blocks(4 * 8, 0);
+            for (int b = 0; b < 4; ++b)
+            {
+                blocks[b * 8 + 0] = 0xff; // c0 = 0xffff
+                blocks[b * 8 + 1] = 0xff;
+                blocks[b * 8 + 2] = 0x00; // c1 = 0, so c0 > c1
+                blocks[b * 8 + 3] = 0x00;
+                blocks[b * 8 + 4] = 0xff;
+            }
+            ps3tex::AlphaCoverage coverage;
+            check(ps3tex::alpha_coverage(header, blocks.data(), blocks.size(), coverage) &&
+                      coverage.transparent == 0,
+                "  DXT1 4-colour mode is opaque even with index 3");
+        }
+        // DXT3, every texel at 8/15: a gradient, not a cut-out.
+        {
+            header.format = ps3tex::format_dxt3;
+            std::vector<std::uint8_t> blocks(4 * 16, 0);
+            for (int b = 0; b < 4; ++b)
+                for (int i = 0; i < 8; ++i)
+                    blocks[b * 16 + i] = 0x88;
+            ps3tex::AlphaCoverage coverage;
+            check(ps3tex::alpha_coverage(header, blocks.data(), blocks.size(), coverage) &&
+                      coverage.transparent == 0 && coverage.partial == 64,
+                "  DXT3 8/15 alpha counts as partial");
+        }
+        // DXT5 with a0 < a1 and every index 6: the hard zero.
+        {
+            header.format = ps3tex::format_dxt5;
+            std::vector<std::uint8_t> blocks(4 * 16, 0);
+            std::uint64_t indices = 0;
+            for (int texel = 0; texel < 16; ++texel)
+                indices |= (std::uint64_t)6 << (texel * 3); // every texel: index 6
+            for (int b = 0; b < 4; ++b)
+            {
+                blocks[b * 16 + 0] = 0x20; // a0 = 32
+                blocks[b * 16 + 1] = 0xff; // a1 = 255, so a0 <= a1
+                for (int i = 0; i < 6; ++i)
+                    blocks[b * 16 + 2 + i] = (std::uint8_t)((indices >> (i * 8)) & 0xff);
+            }
+            ps3tex::AlphaCoverage coverage;
+            check(ps3tex::alpha_coverage(header, blocks.data(), blocks.size(), coverage) &&
+                      coverage.transparent == 64,
+                "  DXT5 a0<=a1 index 6 is alpha 0");
+        }
+        // Short payload is rejected rather than read past its end.
+        {
+            header.format = ps3tex::format_dxt1;
+            std::vector<std::uint8_t> blocks(7, 0);
+            ps3tex::AlphaCoverage coverage;
+            check(!ps3tex::alpha_coverage(header, blocks.data(), blocks.size(), coverage),
+                "  a short payload is rejected");
+        }
+    }
+
     // DXT1, 256x256, 9 mips: level 0 is 64x64 blocks of 8 bytes.
     {
         Spec spec;
