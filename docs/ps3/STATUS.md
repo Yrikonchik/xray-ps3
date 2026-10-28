@@ -3771,3 +3771,10 @@ What this means for the demo (next step, not built yet):
 That is what the leaf-colour question needed. Nothing above is guessed: it is the
 SDK's formula and the engine's constant setup, and the plan fits the existing
 tree path (one draw per instance, one index range per model).
+
+Follow-up to step 36, the pixel half: the flora pair is `tree_wave.vs` with
+`r1/vert.ps` (`tex2D(s_base) * COLOR0 * 2`, alpha = the diffuse alpha). So the
+lighting is doubled in the pixel shader, which is why the load-time halving and
+`ps_r__Tree_SBC = 1.5` appear in the constants; and the alpha that the PS passes
+through is the same channel the demo's alpha test already discards on. That
+completes the recipe: no lightmap, no second UV, vertex colour times the texture.
