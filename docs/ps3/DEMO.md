@@ -389,3 +389,26 @@ Regenerating alpha-preserving mips is the real fix and is not done.
 
 Replaced by: the engine's texture pipeline, which builds mips with the alpha
 mode the material asks for.
+
+## 17. The culling probe: frozen camera, frozen stride, cull state only
+
+`ps3/demo/main.cpp`: frames 240-720 run four phases of 120 frames with the camera
+frozen at the angle it had at frame 240 and `g_draw_stride = 1` throughout:
+
+| phase | cull | front face |
+|---|---|---|
+| 1 | off | CCW (baseline) |
+| 2 | back | CCW |
+| 3 | back | CW |
+| 4 | front | CCW |
+
+Coverage is read on each phase's last frame, after the draw and before the flip,
+and the phase's draw time is reported when it ends. The old probe (entry 1)
+changed the draw stride *and* the cull mode between phases while the camera kept
+orbiting - the step-22 mistake - so its "both modes remove the level" could not
+be trusted.
+
+Cost: 8 s of the run is a probe (frozen shot, and phases that cull may go black).
+
+Replaced by: nothing - it is a measurement, and the answer decides whether the
+demo keeps backface culling (2x geometry headroom) or closes that question.

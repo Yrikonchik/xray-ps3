@@ -167,8 +167,9 @@ bool material_alpha_test(const std::string& name)
  * not the measurement. */
 /* Off: the merge is what this build is for, and the fps line reports it. Set to a
  * frame number to run the three-phase probe again (draw stride 1 / 2 / 10). */
-constexpr u32 kCullProbeStart = 0;
-constexpr u32 kCullProbePhaseFrames = 100;
+constexpr u32 kCullProbeStart = 240;
+constexpr u32 kCullProbePhaseFrames = 120;
+constexpr u32 kCullProbePhases = 4;
 
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 7. The marker gets its own
  * fragment-constant buffer: the GPU may still be reading a group's buffer when
@@ -978,6 +979,11 @@ u32 g_draw_stride = 1;
  * the front faces is therefore the configuration that keeps them, and that is what
  * phase 2/3 now measure. */
 u32 g_cull_mode = 0;
+/* PS3-DEMO: 17 - the culling probe's second variable. The old probe only ever
+ * set CCW and changed the draw stride between phases, which confounded it (the
+ * step-22 lesson); this one freezes the camera and the stride and varies the
+ * winding instead. */
+u32 g_front_face = GCM_FRONTFACE_CCW;
 
 
 /* Fragment-program constant buffers: one per colour group (the colour is
@@ -2495,7 +2501,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     rsxSetColorMask(g_context, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
     rsxSetShadeModel(g_context, GCM_SHADE_MODEL_SMOOTH);
     /* PS3-DEMO: 1 - the winding is being measured (DEMO.md entry 1). */
-    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
+    rsxSetFrontFace(g_context, g_front_face);
     rsxSetCullFaceEnable(g_context, g_cull_mode != 0 ? GCM_TRUE : GCM_FALSE);
     rsxSetCullFace(g_context, g_cull_mode == 2 ? GCM_CULL_FRONT : GCM_CULL_BACK);
     rsxSetZMinMaxControl(g_context, GCM_FALSE, GCM_TRUE, GCM_FALSE);
@@ -2970,9 +2976,11 @@ int main()
     u64 draw_us = 0;
     u64 flip_us = 0;
     u32 draw_frames = 0;
-    u32 cull_phase = 0; /* 0 = not started, 1 = off, 2 = CCW front, 3 = CW front */
+    u32 cull_phase = 0; /* 1 = off, 2 = back+CCW, 3 = back+CW, 4 = front+CCW */
     u32 cull_phase_start = 0;
     u64 cull_phase_us = 0;
+    float probe_angle = 0.0f;
+    bool probe_angle_set = false;
 
     while (g_running)
     {
@@ -2982,8 +2990,19 @@ int main()
         if (seconds >= (float)kDemoSeconds)
             break;
 
+        /* PS3-DEMO: 17 - during the culling probe the camera is frozen at the
+         * angle it had when the probe started, so every phase sees the same
+         * image and only the cull state changes. */
+        const u32 probe_end = kCullProbeStart != 0 ? kCullProbeStart + kCullProbePhases * kCullProbePhaseFrames : 0;
+        const bool probe_frames = kCullProbeStart != 0 && total_frames >= kCullProbeStart && total_frames < probe_end;
+        if (probe_frames && !probe_angle_set)
+        {
+            probe_angle = seconds * 0.25f;
+            probe_angle_set = true;
+        }
+
         /* PS3-DEMO: 5 - a fixed orbit, no input, no player. */
-        const float angle = seconds * 0.25f;
+        const float angle = probe_frames ? probe_angle : seconds * 0.25f;
         const float eye[3] = {center[0] + std::cos(angle) * orbit_radius, center[1] + orbit_radius * 0.45f,
             center[2] + std::sin(angle) * orbit_radius};
         const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
@@ -2992,36 +3011,41 @@ int main()
             trace("frame 0: clear and draw");
         clear_frame(kClearColour);
 
-        /* PS3-DEMO: the culling phases (DEMO.md entry 1). Phase 1 = culling off,
-         * 2 = front face CCW, 3 = front face CW; the phase's own frame count and
-         * draw time are logged when it ends, and the framebuffer coverage of the
-         * culled phases is read *after* the draw, before the flip - reading it
-         * after clear_frame measured a cleared buffer and reported 0 %. */
-        const bool probing = kCullProbeStart != 0 && total_frames >= kCullProbeStart;
-        if (probing)
+        /* PS3-DEMO: 17 - the culling probe, one variable at a time. The camera is
+         * frozen and the draw stride stays 1; the only thing that changes between
+         * phases is the cull state:
+         *
+         *   1  cull off, front CCW     the baseline
+         *   2  cull back, front CCW    what the samples assume
+         *   3  cull back, front CW     the other winding
+         *   4  cull front, front CCW   the other face
+         *
+         * Coverage is read on the last frame of each phase, after the draw and
+         * before the flip (reading after clear_frame once measured 0 %).
+         */
+        if (probe_frames)
         {
             const u32 phase = (total_frames - kCullProbeStart) / kCullProbePhaseFrames + 1;
-            const bool phase_start = total_frames == kCullProbeStart ||
-                                     (total_frames - kCullProbeStart) % kCullProbePhaseFrames == 0;
-            if (phase_start)
+            const u32 in_phase = (total_frames - kCullProbeStart) % kCullProbePhaseFrames;
+            if (total_frames == kCullProbeStart || in_phase == 0)
             {
                 if (cull_phase != 0)
                 {
                     const u32 taken = total_frames - cull_phase_start;
                     const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
-                    emit("[ps3] cull phase %u (%s): %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
-                        (unsigned)cull_phase,
-                        "", (unsigned)taken,
-                        (unsigned long)(cull_phase_us / 1000),
+                    emit("[ps3] cull phase %u: %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
+                        (unsigned)cull_phase, (unsigned)taken, (unsigned long)(cull_phase_us / 1000),
                         taken != 0 ? (float)cull_phase_us / (float)taken / 1000.0f : 0.0f, fps);
                 }
                 cull_phase = phase;
                 cull_phase_start = total_frames;
                 cull_phase_us = 0;
-                /* Phases: all draws, every 2nd, every 10th. Culling stays off (both
-                 * modes removed the level, STATUS step 17) and the flip keeps the
-                 * sample's order (the other two only moved the wait into the FIFO). */
-                g_draw_stride = cull_phase == 1 ? 1u : (cull_phase == 2 ? 2u : 10u);
+                g_draw_stride = 1;
+                g_cull_mode = (phase == 1) ? 0u : (phase == 4 ? 2u : 1u);
+                g_front_face = (phase == 3) ? GCM_FRONTFACE_CW : GCM_FRONTFACE_CCW;
+                emit("[ps3] cull phase %u: cull %s, front %s\n", (unsigned)phase,
+                    phase == 1 ? "off" : (phase == 4 ? "front" : "back"),
+                    phase == 3 ? "CW" : "CCW");
             }
 
             const u64 phase_begin = now_us();
@@ -3031,10 +3055,21 @@ int main()
             draw_us += phase_end - phase_begin;
             ++draw_frames;
 
-
+            if (in_phase == kCullProbePhaseFrames - 1)
+            {
+                emit("[ps3] cull phase %u: coverage\n", (unsigned)phase);
+                report_framebuffer(g_current_frame_buffer);
+            }
         }
         else
         {
+            if (kCullProbeStart != 0 && total_frames == probe_end)
+            {
+                g_cull_mode = 0;
+                g_front_face = GCM_FRONTFACE_CCW;
+                cull_phase = 0;
+                emit("[ps3] cull probe finished, culling off again\n");
+            }
             const u64 draw_begin = now_us();
             draw_frame(groups, view_projection, eye, windows, trees);
             draw_us += now_us() - draw_begin;
