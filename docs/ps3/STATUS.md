@@ -3707,3 +3707,67 @@ What each outcome means:
   (mixed winding, or the RSX state does not do what the samples do), the question
   is closed with evidence, and the demo keeps double-sided drawing.
 - phase 3 only: the winding is CW, and the one-line fix is `GCM_FRONTFACE_CW`.
+
+## 2026-10-28 - Milestone 6, step 36: the X-Ray SDK 0.4 is available; the tree lighting is now known
+
+Reference data is installed at `/usr/local/Xray_sdk_0.4/` (recorded in AGENTS.md
+under "Reference data outside the repo"). It carries what the vendor tree does
+not: the R1 shader **sources** (`gamedata/shaders/r1/*.vs|*.ps`, `shared/common.h`),
+the shader definition database (`gamedata/shaders.xr`, binary), the level
+compiler's material map (`gamedata/shaders_xrlc.xr`) and the environment presets
+(`gamedata/config/weathers/*.ltx`). Only derived facts go into this repo.
+
+### The flora lighting, exactly (`r1/tree_wave.vs` + `FTreeVisual::Render`)
+
+The vertex program computes a per-vertex colour and the pixel pass multiplies the
+diffuse by it; there is **no lightmap** and no second UV. The chain is:
+
+    L_base   = v.nc.w                          // per-vertex, the normal's alpha
+    L_unpack = c_scale * L_base + c_bias       // per instance, float4 each
+    L_rgb    = L_unpack.xyz                    // precalculated RGB lighting
+    L_hemi   = v_hemi_wrap(N, .75) * L_unpack.w
+    L_sun    = v_sun_wrap(N, .25) * (L_base * c_sun.x + c_sun.y)
+    L_final  = L_rgb + L_hemi + L_sun + L_ambient
+
+with `N = normalize(m_xform * unpack_normal(v.nc))`, `unpack_normal(v) = 2v-1`,
+and (from `shared/common.h` in this SDK version)
+
+    v_hemi_wrap(n, w) = L_hemi_color                        // flat, the n.y mix is commented out
+    v_sun_wrap(n, w)  = L_sun_color * (w + (1-w)*dot(n, -L_sun_dir_w))
+
+The per-instance constants come from `FTreeVisual::Render` (R1 branch), with
+`ps_r__Tree_SBC = 1.5` and the two `_5color` blocks *halved at load*
+(`FTreeVisual::Load`: rgb/hemi/sun all * 0.5):
+
+    s       = ps_r__Tree_SBC                                     // 1.5
+    c_scale = (s*scale.rgb.xyz, s*scale.hemi)
+    c_bias  = (s*bias.rgb.xyz + env.ambient.xyz, s*bias.hemi)     // R1 adds ambient!
+    c_sun   = (s*scale.sun, s*bias.sun)                           // x=*, y=+
+
+and the globals `L_ambient`, `L_hemi_color`, `L_sun_color`, `L_sun_dir_w` are the
+current environment descriptor (`weathers/*.ltx`: `ambient`, `hemi_color`,
+`sun_color`, `sun_dir`).
+
+The vertex data it reads is already in `level.geom` and currently discarded by
+the repack: the 32-byte vertex is position float3, **NORMAL D3DCOLOR (packed
+normal xyz, alpha = L_base)**, TANGENT and BINORMAL D3DCOLOR (the diffuse UV
+fraction bytes), **TEXCOORD SHORT4 (diffuse u,v then lightmap u,v)**. For trees
+the shader uses only TEX0 from `misc.xy`; the lightmap pair is unused.
+
+What this means for the demo (next step, not built yet):
+
+1. `ps3geom`: keep `c_scale`/`c_bias` (rgba + sun) from OGF_TREEDEF2 - 4,510 x 40
+   bytes - with the halving, and expose the normal + L_base of tree vertices.
+   A dedicated tree vertex buffer is cheap because models are shared: 176 models,
+   ~90 k vertices, ~3.6 MB at 40 bytes, against 106 MB if instances were baked.
+2. A second vertex program for the tree pass implementing the formula above
+   (per-instance mvp + c_scale/c_bias/c_sun + environment constants, FIFO
+   uploaded per draw like the mvp), and the same fragment program (diffuse x
+   COL0, alpha test already in place).
+3. The environment values: `weather_default.ltx` in the SDK is the reference for
+   l01_escape's day preset; the game's own level config names the weather set.
+   Until that is read, one documented preset is enough for a demo.
+
+That is what the leaf-colour question needed. Nothing above is guessed: it is the
+SDK's formula and the engine's constant setup, and the plan fits the existing
+tree path (one draw per instance, one index range per model).
