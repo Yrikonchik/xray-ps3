@@ -3615,3 +3615,45 @@ What the next log decides:
 - If they show `alpha cut 0%`, the poplar canopy texture is opaque data and the
   solid look is inherent to the asset - then the lever is lighting
   (`c_scale`/`c_bias`, which the demo still ignores), not alpha.
+
+## 2026-10-28 - Milestone 6, step 34: the poplars measured - cut-out confirmed, mips next
+
+The run with per-texture alpha measurement settles the question that started it:
+the roadside poplars are **not** a missing alpha test.
+
+    texture 266: DXT1 512x512 ..., alpha cut 49%, trees\trees_vetkagreen1.dds
+    texture 260: DXT1 256x1024 ..., alpha cut  0%, trees\trees_bark_a_02.dds
+    textures: 304 uploaded ..., 9 with an alpha cut-out
+    alpha test: 23 of 751 draws, 4357 of 4510 tree instances
+                (4357 by shader name, 0 more by texture cut-out)
+
+`trees_vetkagreen1` (the tall canopy model, 99 instances, 27.6 m) is 49 %
+transparent at level 0 - a genuine cut-out - and every one of the 4,357 flora
+instances is already alpha-tested by shader name, so the texture arm adds
+nothing. The bark is 0 %, as expected for solid geometry.
+
+That leaves two explanations, and they are distinguishable in one run: either
+the **mip chain loses DXT1's 1-bit alpha** (a coarse level recompressed as a
+4-colour block is opaque, which is exactly "solid at distance"), or the poplar
+canopy is simply a stack of dense cards and looks solid at 30-50 px.
+
+This build measures the first one: for each cut-out texture the upload walks the
+chain with `ps3tex::alpha_coverage()`, finds the last mip level that still has at
+least a quarter of level 0's cut-out, and clamps the sampler's max LOD
+(`rsxTextureControl`) to it. If the cut-out dies by mip 1, the clamp would be
+level 0 - no filtering, full shimmer - so that case is only logged, not applied.
+
+Package: `ps3_demo.gnpdrm.pkg` 725,808 B, `USRDIR/EBOOT.BIN` 710,176 B.
+
+What the next log decides (one line per cut-out texture):
+
+- `the alpha cut-out is gone by mip N, max lod M` with N >= 2: the clamp is on;
+  the poplars should get their edges back, and their distance aliasing is the
+  price.
+- `already gone by mip 1`: the mips are the problem but a clamp would alias, so
+  the next step is to **regenerate alpha-preserving mips** for the 9 cut-out
+  textures at load (decode level 0, box-filter with alpha, re-encode DXT1 in the
+  3-colour mode where any texel is transparent).
+- no line at all: the mips keep the cut-out, the poplars are dense cards at this
+  distance, and the visual lever is the per-instance lighting
+  (`c_scale`/`c_bias`) the demo still ignores.
