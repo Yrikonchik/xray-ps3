@@ -4308,3 +4308,106 @@ Package: `ps3_demo.gnpdrm.pkg` 735,856 B, `USRDIR/EBOOT.BIN` 720,240 B.
 
 1. MT11 multi-window LOD (the tree LOD is frozen to the coarsest window at load).
 2. Flora wind (wave/wind from the SDK's `tree_wave.vs`).
+
+## 2026-10-28 - Handoff after step 45 (next session)
+
+State for a fresh session. **No history split and no new branch** - the earlier
+"split" note was a misunderstanding; the work is committed normally on
+`ps3-demo`.
+
+- Branch `ps3-demo`: code at **d22dca7** (`ps3-demo: tree lighting, neutral
+  fog, real alpha blending (steps 39-45)`), followed by this docs-only handoff
+  commit; working tree clean.
+- `master` at ac442e9, submodule `openxray` at 5bc0f4b on both branches.
+- Package: `openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg` **735,856 B**,
+  `USRDIR/EBOOT.BIN` **720,240 B**.
+- Build: `PS3DEV=/usr/local/ps3dev PSL1GHT=/usr/local/ps3dev cmake --build
+  build/ps3-openxray5 --target ps3_demo -j 8`; check
+  `pkg -l .../ps3_demo.pkg | grep EBOOT`.
+
+### What is done (steps 39-45)
+
+- Step 39/40: trees use the R1 `tree_wave.vs` formula with the step-37
+  `_5color` data, a dedicated 279,266-vertex / 36-byte tree buffer, and their
+  own VP/FP. Confirmed on hardware.
+- Step 41-43: R1 weather fog in both passes; neutral-grey demo colour
+  (weather x1.1 mixed 50/50 with the clear colour, then luminance), `2 x extent`
+  distance, `fog_near 411.0 / fog_far 4786.5`. Marker skips fog branchlessly.
+  Culling probe retired (`kCullProbeStart = 0`).
+- Step 44/45: real alpha blending for `def_trans*`, `wallmarkblend` and
+  `lightplanes`; level FP outputs `base.a`; transparent items are collected after
+  the trees, SSA-tested, sorted back-to-front, depth write off. 163 alpha + 5
+  add items at full detail (30,776 / 857 tris); 168 pass items, +71 net draws.
+
+Current measured frame: 59.9 fps at frame 300, 1,210-1,237 draws, 785-815 k
+triangles, 47.2 % coverage, 398-403 texture binds, draw loop 4.04-4.11 ms of
+16.7 ms. The 26-36 fps windows in some 5-second reports are the pre-existing
+flip/vsync pattern (draw loop 4.07 ms, flip 15.3-17.3 ms), not the transparent
+pass. No new errors; the only warning is the long-standing
+`level.geom: vertex and index buffer counts differ`.
+
+Do not re-open: the leaf colour is not an alpha bug (steps 30/34/36), the poplar
+mip clamp works (step 34), and backface culling is correct but worthless
+(step 38; culling stays off).
+
+### Next, in measured order
+
+**1. MT11 multi-window LOD - measure first, likely a no-op at this orbit.**
+
+Current demo: MT11 uses the *coarsest* window uploaded at load (546,540 tree
+indices / 1,067 KiB total). The data: 1,688 MT11 instances, 97 shared models,
+7,782,129 tris at full i_count, 1,536,939 at window 0, 921,955 at the last.
+At the 0.45 x orbit the eye is ~1.19 km from the centre and every kept MT11
+instance is >= ~1.5 km away; the engine LOD pick is already the coarsest (the
+same host table shows 411/411 MT2 at the coarsest at 1.5-2.9 km). **Do this
+before writing code:** extend the host measurement to report, for MT11 at
+several orbit angles, the window index `glod_from_distance()` +
+`swi_window_for_lod()` selects and the triangle cost. If it is 100 % the last
+window, the current picture and fps cannot change, and the step is deferred.
+
+If implemented: upload every MT11 window per model (the full window list is
+~46 MiB of index data, measured in step 29, against the current 1,067 KiB),
+store the window list per `TreeModel`/`TreeDraw`, and pick per frame exactly as
+the MT2 path does. Check the RSX budget first: textures ~100 MiB + level
+geometry ~49 MiB + frame/depth 10.5 MiB + tree vertex 10 MiB is already ~170 MiB
+of 256 MiB; +46 MiB is tight. It only pays off if the camera moves closer
+(0.4 x or less), so a camera change would be a separate measured step.
+
+**2. Flora wind - the recommended visual step if MT11 LOD is a no-op.**
+
+`tree_wave.vs` (step 36) has the recipe:
+
+    wave   = (tree_wave.x, .y, .z, time * tree_speed) / 2pi
+    wind   = (sin(2pi*time/rotation), 0, cos(2pi*time/rotation), 0) * amplitude
+    dp     = calc_cyclic(wave.w + dot(world_pos, wave.xyz))
+    H      = world_pos.y - instance_base_y
+    inten  = H * dp
+    frac   = misc.z * consts.x                 // consts.x = 1/FTreeVisual_quant
+    result = calc_xz_wave(wind.xz * inten, frac)
+    world  = (world.x + result.x, world.y, world.z + result.y)
+
+`weather_default_09` has no tree keys, so the engine defaults apply:
+`m_fTreeAmplitude 0.005`, `m_fTreeSpeed 1.0`, `m_fTreeRotation 10.0`,
+`m_fTreeWave (0.1, 0.01, 0.11)` (`Environment.h:186-189`;
+`FTreeVisual_quant = 2048`). The wave is in world space; `instance_base_y` is the
+tree model matrix's translation y. The displaced world position must feed both
+the MVP and the fog factor, as in the SDK.
+
+**Data gap to measure first:** `ps3geom::TreeVertex` does not carry `misc.z`, the
+per-vertex rigidity/fraction. The tree TEXCOORD is a SHORT4; the third short is
+the candidate. Decode it on the host over all 176 models, check its range and
+whether it varies (0..2048 would make `frac = misc.z/2048` 0..1), and check
+whether it matches the tangent/binormal alpha fraction used for UVs or is a
+separate channel. Only then add it to `TreeVertex` (36 -> 40 bytes, +1.1 MB for
+the tree buffer) and the selftest. If it is not the fraction, find the correct
+source before writing the shader; do not guess.
+
+The wind uniforms are per frame (`wave`, `wind`, `consts`), the displacement is a
+few ALU per tree vertex, and the fog/mvp use the displaced position. Measure the
+fraction channel and the displacement range on the host first (one probe, one
+variable), then build the console package for the picture/fps.
+
+**3. Optional: the 26-36 fps / flip windows.** The draw loop is 4.07 ms but
+the flip is 15.3-17.3 ms and some angles miss a vsync. This predates the alpha
+pass (step 40 had the same shape). If the visual items are finished, a separate
+performance step can look at the flip path; it is not blocking.
