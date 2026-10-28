@@ -320,7 +320,8 @@ future camera moved the cut into the visible range.
 
 Replaced by: the engine's `FTreeVisual_PM` path with per-visual `LOD` and
 `FTreeVisual_ST` for MT7, once `xrRender` is ported. The `c_scale` / `c_bias`
-lighting terms and the wind are now implemented (entries 18 and 21), so only the
+lighting terms are implemented (entry 18) and the wind fraction is parsed, but
+the displacement is deferred after the step-48 A/B (entry 21); only the
 per-visual MT11 window pick is still frozen.
 
 Note: the tree/prop shader entries are disjoint from MT0/MT2's, so they are
@@ -558,13 +559,13 @@ Replaced by: `CBlender`/shader state from `xrRender` (per-material blend,
 depth-write, alpha-ref and fog flags) and the engine's R_dsgraph transparent
 sorting.
 
-## 21. Flora wind: the engine formula, fixed defaults, on the demo clock
+## 21. Flora wind: parsed and measured, displacement deferred
 
-`ps3/geom/vertex_repack.h` and `ps3/demo/shaders/tree.vcg`: tree models now carry
-the engine's per-vertex wind fraction (`TEXCOORD0.z`, the third short of the
-SHORT4; the fourth is 0) in a 40-byte `TreeVertex` (position, UV, normal, `L_base`,
-frac). `tree.vcg` implements the R1 `tree_wave.vs` displacement before both the
-view-projection and the fog:
+`ps3/geom/vertex_repack.h` carries the engine's per-vertex wind fraction
+(`TEXCOORD0.z`, the third short of the SHORT4; the fourth is 0) in a 40-byte
+`TreeVertex` (position, UV, normal, `L_base`, frac). The R1 `tree_wave.vs`
+formula was implemented and run on hardware, then deferred because it costs the
+frame more than the motion it produces at this orbit:
 
     dp     = calc_cyclic(wave.w + dot(world, wave.xyz))
     H      = world.y - model translation y
@@ -572,30 +573,42 @@ view-projection and the fog:
     shift  = wind.xz * H * dp * frac
     world += (shift.x, 0, shift.y)
 
-The view-projection is a per-frame uniform and the model matrix is per draw (the
-old per-draw MVP is gone, which also saves a 4x4 multiply per instance).
+The data gap was measured on the host over all 176 models / 279,266 vertices:
+TEXCOORD0 is SHORT4 at offset 24 on every model, z is 5..3398 with 2,896
+distinct values and varies in all 176 models; it correlates with local height in
+171/176 (mean Pearson r 0.91), so it is the rigidity/fraction channel, not the UV
+fraction byte. The engine does not clamp it and l01_escape goes above 1.0
+(max 1.66), so a future shader must not clamp either.
 
-The data gap was measured on the host over all 176 models / 279,266 vertices
-before the field was added: TEXCOORD0 is SHORT4 at offset 24 on every model, z is
-5..3398 with 2,896 distinct values and varies in all 176 models; it correlates
-with local height in 171/176 (mean Pearson r 0.91), so it is the rigidity/
-fraction channel, not the UV fraction byte. The engine does not clamp it and
-l01_escape goes above 1.0 (max 1.66), so the shader does not clamp either.
-
-`weather_default_09` has no tree keys, so the defaults are fixed:
+`weather_default_09` has no tree keys, so the defaults apply:
 `m_fTreeAmplitude .005`, `m_fTreeSpeed 1`, `m_fTreeRotation 10`,
-`m_fTreeWave (.1,.01,.11)`, `FTreeVisual_quant = 2048`. The demo drives the time
-from its monotonic clock, not a game clock.
+`m_fTreeWave (.1,.01,.11)`, `FTreeVisual_quant = 2048`. The measured worst
+displacement over all 4,510 instances is **0.425 m** (H up to 84.9 m, frac 1.66),
+but at the 0.45 x orbit the kept trees are 577-905 m away and the largest shift
+is **0.334 px** at 720p/60-degree FOV (0 of 5,368 kept instances reach 1 px).
 
-Cost: the tree vertex buffer is 279,266 x 40 B = **11.17 MB / 10.65 MiB** (was
-10.05 MB / 9.59 MiB), +1.1 MB; three more per-frame VP constants. The measured
-worst displacement over all 4,510 instances is **0.425 m** (H up to 84.9 m,
-frac 1.66), but at the 0.45 x orbit the engine's LOD/SSA-kept trees are 577-905 m
-away at the eight measured azimuths and the largest shift projects to **0.334 px**
-at 720p/60-degree FOV (zero of 5,368 kept instances reach 1 px): the wind is
-sub-pixel and cannot change a screenshot at this camera. It is an engine-parity
-step, not a visible one; a closer camera would be a separate measured step.
+The one-variable hardware A/B (STATUS steps 47/48) is why it is deferred. Same
+scene and draw/triangle counts, same 40-byte buffer candidate:
+
+| | step 45 (no wind) | step 46 (wind VP) |
+|---|---|---|
+| frames / 60 s | 2,939 (49.0 avg) | 2,129 (35.5 avg) |
+| best reports | **59.9 fps** | none; best 45.2 |
+| flip | **12.7-17.6 ms** | **19.9-26.5 ms** |
+| draw loop | 3.98-4.10 ms | 3.88-4.02 ms |
+
+The CPU draw loop improved, the GPU/flip side regressed, and the only new
+per-vertex work was the wind path. Paying that for 0.334 px is not defensible.
+
+Current state (step 48): the demo uses the step-45 tree vertex program (`mvp` +
+`model`, four attributes) again, with the 40-byte buffer so the parsed fraction
+is still uploaded but **unused**. Memory is 279,266 x 40 B = **11.17 MB /
+10.65 MiB** (was 10.05 MB / 9.59 MiB with 36 bytes). The package should be back
+to the step-45 fps/flip with a 10,908 KiB tree buffer and no `frac` attribute in
+the log. The displacement code and the measured formula stay in STATUS step 46
+for a future camera step.
 
 Replaced by: `FTreeVisual_setup::calculate()` and the current
 `CEnvDescriptor`/`Environment()` tree keys once `xrRender` and the game clock are
-ported.
+ported; the displacement then comes back when the camera is close enough to see
+it (or the engine's own LOD/GPU budget allows it).

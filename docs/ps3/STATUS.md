@@ -4495,3 +4495,136 @@ Package: `ps3_demo.gnpdrm.pkg` **736,176 B**, `USRDIR/EBOOT.BIN` **720,560 B**
    `fog(false)`, no refraction.
 3. The 26-36 fps flip/vsync windows are still the pre-existing pattern (draw loop
    ~4.1 ms, flip 15.3-17.3 ms), not this pass.
+
+## 2026-10-28 - Milestone 6, step 47: the step-46 wind runs on hardware; the flip margin is the open question
+
+The step-46 package ran. The log is clean: no new errors or warnings beyond the
+long-standing `level.geom: vertex and index buffer counts differ`.
+
+What the log proves:
+
+- `shaders: tree vp microcode 704 bytes, fp 288 bytes; attribs position 0
+  texcoord 8 normal 2 hemi 9 frac 10` - the new fraction attribute resolved and
+  the tree pass is the wind path, not the old one.
+- `trees: 4510 instances, 176 models, 546540 indices, 1067 KiB; 279266 vertices,
+  10908 KiB` - 279,266 x 40 B = 10,908 KiB, exactly the designed tree buffer.
+- `blend: 163 alpha items (30776 tris), 5 add items (857 tris)` and `4510 draws
+  checked, 0 outside their buffers` are unchanged from step 45; coverage is
+  47.1 % (step 45: 47.2 %), so the picture is the same frame.
+- frame reports: **30.0-45.2 fps**, 1,060-1,411 draws, 653,961-994,966 triangles,
+  304-314 MT2 at the coarsest, **draw loop 3.85-3.99 ms**, **flip 19.75-26.45 ms**
+  (the 30.0 fps reports are 33.4 ms frame time).
+
+The first report is the same scene as step 45's sample (1,237 draws / 783,863
+triangles vs 1,237 / 785 k) but at 37.9 fps / 19.75 ms flip; step 45's quoted
+sample was 59.9 fps / 15.3-17.3 ms. The CPU draw loop actually **improved**
+(4.04-4.11 -> 3.85-3.99 ms), which is the per-draw MVP multiply that step 46
+removed. The difference is therefore on the GPU/flip side.
+
+The only new GPU work in step 46 is the tree wind path (the tree VP blob grew
+1184 -> 1584 bytes; microcode is 704 bytes now) plus the fifth vertex attribute.
+The host bound says the wind moves the farthest tip by **0.334 px** at this
+orbit, so that GPU work currently buys no visible motion.
+
+This is not yet attributed. The handoff says the 26-36 fps / flip windows are
+the pre-existing pattern and should not be chased, but this run's average is
+35.5 fps (2,131 frames / 60 s) against step 45's 48.7 (2,922 / 60 s), and every
+report is 30-45 fps rather than mixed with 59.9. The next measurement, if the
+wind stays, is a one-variable A/B on the same console: step-45 tree path (or a
+wind-off vertex program with the same layout) against this one. Do not change
+the flip path or the camera to compensate before that A/B.
+
+Separately, `tree.vcg` now reads the instance base height as `model[1][3]`
+instead of `mul(model, float4(0,0,0,1)).y`. cgcomp compiles both to identical
+microcode (the regenerated `demo_shaders.c` is unchanged), so this is a source
+clarification, not a behaviour or performance change.
+
+Package for this log: `ps3_demo.gnpdrm.pkg` **736,176 B**,
+`USRDIR/EBOOT.BIN` **720,560 B** (same as step 46).
+
+### Next, in measured order
+
+1. A/B the wind path cost on the same console (one variable: step-45 tree path
+   vs the step-46 wind path). If it is the cause, the defensible demo choice is
+   to defer the displacement (keep the parsed frac channel and the host
+   measurement) until a camera close enough to show it exists - the wind is
+   0.334 px at 0.45 x.
+2. If wind is to be seen, measure the orbit factor that reaches 1-2 px before
+   changing the camera; a camera change is its own step.
+3. The remaining known visual deviations: per-visual MT11 LOD (deferred, 100 %
+   coarsest at this orbit), transparent sort by distance only, `lightplanes`
+   fogged although the SDK says `fog(false)`, no refraction, no sky.
+
+## 2026-10-28 - Milestone 6, step 48: the wind A/B is decisive; displacement deferred
+
+Two packages built from the same tree and data, run back to back on the same
+console. The only difference was the tree path: step 45 (36-byte vertices, no
+wind, per-draw MVP) against step 46 (40-byte vertices, wind VP, per-frame
+view-projection).
+
+| | step 45 | step 46 (wind) |
+|---|---|---|
+| frames / 60 s | **2,939 (49.0 avg)** | 2,129 (35.5 avg) |
+| reports | 52.9, 59.9, 36.0, 30.0, 51.7, 59.9, 59.9, 36.6, 30.0, 50.9, 59.9 | 37.6, 30.0, 30.0, 30.0, 44.6, 44.4, 30.0, 30.0, 30.0, 44.0, 45.2 |
+| best | **59.9 fps** | 45.2 fps |
+| flip | **12.73-17.65 ms** | **19.88-26.48 ms** |
+| draw loop | 3.98-4.10 ms | 3.88-4.02 ms |
+| first report (1,237 draws / 783,863 tris) | 52.9 fps, flip 12.92 | 37.6 fps, flip 19.88 |
+
+The scene, draw counts and triangle counts match report for report (1,237 /
+783,863, 1,210 / 812,781, 1,411 / 994,966, ...). The CPU draw loop was *lower*
+in step 46; the GPU/flip side was 7-9 ms worse and never reached 59.9. The only
+new per-vertex work was the wind path (tree VP microcode 480 -> 704 bytes, a
+fifth attribute, ~19 extra instructions), and it buys 0.334 px of motion at this
+orbit. The attribution is not an inference any more: it is the one variable.
+
+### Decision and implementation
+
+The displacement is **deferred on ps3-demo**. The parsed fraction channel and
+the host measurement stay (they are shared `ps3geom` work and correct); the demo
+returns to the step-45 tree vertex program (`mvp` + `model`, four attributes)
+with the **40-byte** buffer, so the fraction is still uploaded but unused. This
+keeps the data for a future camera step and removes the GPU cost.
+
+- `ps3/demo/shaders/tree.vcg` and `demo_shaders.c` are the step-45 versions
+  (tree VP microcode back to 480 bytes).
+- `ps3/demo/main.cpp` is the step-45 tree path, with the buffer/stride/log
+  comments updated to 40 bytes / 11.17 MB / 10,908 KiB.
+- `ps3/geom/vertex_repack.*`, `tools/geom-selftest.cpp` and
+  `tools/level-verify.cpp` keep the fraction parsing, the selftests and the
+  eight-azimuth measurement from step 46.
+
+Package: `ps3_demo.gnpdrm.pkg` **735,920 B**, `USRDIR/EBOOT.BIN` **720,304 B**
+(+64 B over step 45 for the 40-byte/frac support; the step-45 control was
+735,856 / 720,240).
+
+The deferred package ran. The wind cost is gone and the step-45 behaviour is
+back:
+
+- `tree vp microcode 480 bytes ... hemi 9;` - no `frac` attribute, the step-45
+  program.
+- `trees: ... 279266 vertices, 10908 KiB` - the 40-byte buffer is retained.
+- 2,668 frames / 60 s (44.5 avg), reports 53.5, 46.8, 30.4, 27.4, 50.1,
+  **59.9**, 47.6, 30.7, 30.0, 49.6, **59.9**; flip **12.65-19.86 ms**, draw loop
+  4.03-4.14 ms.
+- Against the step-45 control (2,939 / 49.0 avg, 59.9 x3, flip 12.73-17.65) the
+  wind regression is removed, but the average is ~9 % lower and the 59.9 reports
+  sit at 17.51/18.11 ms flip instead of 15.59-16.56. That residual is the
+  40-byte stride (the control was 36) and/or run variance; it is ~1-2 ms at some
+  angles, not the 7-9 ms wind cost. It is not chased here: the package still
+  reaches 59.9 and the draw/triangle counts match. If exact step-45 timing is
+  wanted later, the next lever is dropping the unused fraction (36-byte
+  `TreeVertex`) - a separate measured step.
+
+### Next, in measured order
+
+1. If the wind is to be seen, the camera is the variable: measure the orbit
+   factor at which kept trees move >= 1-2 px before changing it (at 0.45 x the
+   peak is 0.334 px). That is its own step, and it may need the deferred MT11
+   multi-window LOD because the trees become close.
+2. Remaining known visual deviations: per-visual MT11 LOD (deferred, 100 %
+   coarsest at this orbit), transparent sort by distance only, `lightplanes`
+   fogged although the SDK says `fog(false)`, no refraction, no sky.
+3. The 30-36 fps reports in step 45 (and the step-46 run) are the pre-existing
+   flip/vsync pattern; the A/B above isolates the wind from it, so do not chase
+   the flip path as part of the visual work.
