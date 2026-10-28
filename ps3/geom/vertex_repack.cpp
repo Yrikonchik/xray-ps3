@@ -171,4 +171,85 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
     return true;
 }
 
+
+bool repack_tree_vertices(const std::uint8_t* payload, std::size_t size, const VertexBuffer& buffer,
+                          std::uint32_t first, std::uint32_t count, std::vector<TreeVertex>& out,
+                          std::string& error)
+{
+    error.clear();
+
+    if (payload == nullptr || buffer.stride == 0)
+    {
+        error = "no payload";
+        return false;
+    }
+    if (std::uint64_t(first) + count > buffer.vertex_count)
+    {
+        error = "vertex range outside the buffer";
+        return false;
+    }
+    if (size < std::size_t(buffer.vertex_count) * buffer.stride)
+    {
+        error = "payload shorter than the vertex count";
+        return false;
+    }
+
+    const DeclElement* const position = find_element(buffer.decl, VertexUsage::Position, 0);
+    if (position == nullptr || position->type != VertexType::Float3 || std::size_t(position->offset) + 12 > buffer.stride)
+    {
+        error = "no float3 position inside the stride";
+        return false;
+    }
+    const DeclElement* const normal = find_element(buffer.decl, VertexUsage::Normal, 0);
+    if (normal == nullptr || normal->type != VertexType::D3DColor || std::size_t(normal->offset) + 4 > buffer.stride)
+    {
+        error = "no D3DCOLOR normal inside the stride (the flora program needs its alpha)";
+        return false;
+    }
+    const DeclElement* const texcoord = find_element(buffer.decl, VertexUsage::TexCoord, 0);
+    if (texcoord == nullptr || (texcoord->type != VertexType::Short2 && texcoord->type != VertexType::Short4) ||
+        std::size_t(texcoord->offset) + 4 > buffer.stride)
+    {
+        error = "no s16 texcoord0 inside the stride";
+        return false;
+    }
+    const DeclElement* const tangent = find_element(buffer.decl, VertexUsage::Tangent, 0);
+    const DeclElement* const binormal = find_element(buffer.decl, VertexUsage::Binormal, 0);
+    if (tangent != nullptr && (tangent->type != VertexType::D3DColor || std::size_t(tangent->offset) + 4 > buffer.stride))
+    {
+        error = "tangent is not a D3DCOLOR inside the stride";
+        return false;
+    }
+    if (binormal != nullptr && (binormal->type != VertexType::D3DColor || std::size_t(binormal->offset) + 4 > buffer.stride))
+    {
+        error = "binormal is not a D3DCOLOR inside the stride";
+        return false;
+    }
+
+    out.resize(count);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const std::uint8_t* const at = payload + std::size_t(first + i) * buffer.stride;
+        TreeVertex& target = out[i];
+
+        for (int axis = 0; axis < 3; ++axis)
+            target.position[axis] = read_float(at + position->offset + axis * 4);
+
+        const float primary_u = float(read_s16(at + texcoord->offset + 0));
+        const float primary_v = float(read_s16(at + texcoord->offset + 2));
+        target.uv[0] = (primary_u + float(alpha_byte(at, tangent))) * kDiffuseUVScale;
+        target.uv[1] = (primary_v + float(alpha_byte(at, binormal))) * kDiffuseUVScale;
+
+        /* Big-endian D3DCOLOR: alpha first, then r, g, b. The engine's
+         * unpack_normal is 2*v-1 on the colour channels, and the alpha is the
+         * vertex's hemisphere base (tree_wave.vs: L_base = v.nc.w). */
+        const std::uint8_t* const packed = at + normal->offset;
+        target.hemi = float(packed[0]) / 255.0f;
+        target.normal[0] = float(packed[1]) / 127.5f - 1.0f;
+        target.normal[1] = float(packed[2]) / 127.5f - 1.0f;
+        target.normal[2] = float(packed[3]) / 127.5f - 1.0f;
+    }
+    return true;
+}
+
 } // namespace ps3geom

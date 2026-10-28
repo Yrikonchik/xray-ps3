@@ -974,6 +974,113 @@ int main(int argc, char** argv)
         (long long)mt11_bad_windows, 0);
     check(tree_with_swi_data == 0, "MT7 carries no SWI data (it has no LOD)", (long long)tree_with_swi_data, 0);
 
+    /* Tree lighting data (STATUS step 36): the two _5color blocks and, per model
+     * vertex, the packed normal and the hemisphere base in its alpha. The base
+     * has to *vary* to be a real per-vertex channel - if every vertex carries
+     * 1.0 the assumption is wrong and the flora program would be fed garbage. */
+    {
+        float scale_lo[5] = {1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f};
+        float scale_hi[5] = {-1.0e30f, -1.0e30f, -1.0e30f, -1.0e30f, -1.0e30f};
+        float bias_lo[5] = {1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f};
+        float bias_hi[5] = {-1.0e30f, -1.0e30f, -1.0e30f, -1.0e30f, -1.0e30f};
+        std::size_t tree_colours = 0;
+        for (const Visual& visual : level.visuals)
+        {
+            if ((visual.type != 7 && visual.type != 11) || !visual.has_treedef)
+                continue;
+            ++tree_colours;
+            for (int i = 0; i < 5; ++i)
+            {
+                scale_lo[i] = std::min(scale_lo[i], visual.tree_scale[i]);
+                scale_hi[i] = std::max(scale_hi[i], visual.tree_scale[i]);
+                bias_lo[i] = std::min(bias_lo[i], visual.tree_bias[i]);
+                bias_hi[i] = std::max(bias_hi[i], visual.tree_bias[i]);
+            }
+        }
+        check(tree_colours == mt7_count + mt11_count, "every tree visual carries its lighting colours",
+            (long long)tree_colours, (long long)(mt7_count + mt11_count));
+        std::printf("  tree c_scale rgb %.3f..%.3f %.3f..%.3f %.3f..%.3f, hemi %.3f..%.3f, sun %.3f..%.3f\n",
+            double(scale_lo[0]), double(scale_hi[0]), double(scale_lo[1]), double(scale_hi[1]),
+            double(scale_lo[2]), double(scale_hi[2]), double(scale_lo[3]), double(scale_hi[3]),
+            double(scale_lo[4]), double(scale_hi[4]));
+        std::printf("  tree c_bias  rgb %.3f..%.3f %.3f..%.3f %.3f..%.3f, hemi %.3f..%.3f, sun %.3f..%.3f\n",
+            double(bias_lo[0]), double(bias_hi[0]), double(bias_lo[1]), double(bias_hi[1]),
+            double(bias_lo[2]), double(bias_hi[2]), double(bias_lo[3]), double(bias_hi[3]),
+            double(bias_lo[4]), double(bias_hi[4]));
+
+        /* Per model (they are shared), decode the flora vertices and look at the
+         * normal and L_base distributions. Every VB payload is read once. */
+        std::vector<std::vector<std::uint8_t>> payloads(geom.vertex_buffers.size());
+        std::vector<bool> loaded(geom.vertex_buffers.size(), false);
+        std::set<std::uint64_t> models_done;
+        std::set<unsigned> hemi_values;
+        unsigned long long tree_vertices_checked = 0;
+        unsigned long long normal_bad = 0;
+        float normal_lo = 1.0e30f;
+        float normal_hi = 0.0f;
+        float hemi_lo = 1.0e30f;
+        float hemi_hi = -1.0e30f;
+        double hemi_sum = 0.0;
+        for (const Visual& visual : level.visuals)
+        {
+            if ((visual.type != 7 && visual.type != 11) || !visual.has_container)
+                continue;
+            if (visual.vb_index >= geom.vertex_buffers.size())
+                continue;
+            const std::uint64_t key = (std::uint64_t(visual.vb_index) << 40) | (std::uint64_t(visual.v_base) << 8) |
+                std::uint64_t(visual.v_count);
+            if (!models_done.insert(key).second)
+                continue;
+
+            const VertexBuffer& buffer = geom.vertex_buffers[visual.vb_index];
+            if (!loaded[visual.vb_index])
+            {
+                payloads[visual.vb_index].resize(buffer.data_size);
+                if (!geom_source.read(buffer.data_offset, payloads[visual.vb_index].data(), buffer.data_size) ||
+                    !swap_vertex_payload(payloads[visual.vb_index].data(), buffer.vertex_count, buffer.stride,
+                        buffer.decl, 0))
+                {
+                    ++normal_bad;
+                    loaded[visual.vb_index] = true;
+                    continue;
+                }
+                loaded[visual.vb_index] = true;
+            }
+
+            std::vector<TreeVertex> vertices;
+            std::string error;
+            if (!repack_tree_vertices(payloads[visual.vb_index].data(), payloads[visual.vb_index].size(), buffer,
+                    visual.v_base, visual.v_count, vertices, error))
+            {
+                ++normal_bad;
+                continue;
+            }
+            for (const TreeVertex& vertex : vertices)
+            {
+                const float length = std::sqrt(vertex.normal[0] * vertex.normal[0] +
+                    vertex.normal[1] * vertex.normal[1] + vertex.normal[2] * vertex.normal[2]);
+                if (!(length > 0.5f && length < 1.5f))
+                    ++normal_bad;
+                normal_lo = std::min(normal_lo, length);
+                normal_hi = std::max(normal_hi, length);
+                hemi_lo = std::min(hemi_lo, vertex.hemi);
+                hemi_hi = std::max(hemi_hi, vertex.hemi);
+                hemi_sum += vertex.hemi;
+                hemi_values.insert((unsigned)(vertex.hemi * 255.0f + 0.5f));
+                ++tree_vertices_checked;
+            }
+        }
+        check(normal_bad == 0, "every tree model vertex decodes a unit-ish packed normal and a sane L_base",
+            (long long)normal_bad, 0);
+        check(hemi_values.size() > 2, "the normal's alpha is a live per-vertex channel, not a constant",
+            (long long)hemi_values.size(), 3);
+        std::printf("  tree vertices: %llu in %zu models, |normal| %.3f..%.3f, L_base %.3f..%.3f "
+                    "(mean %.3f, %zu distinct values)\n",
+            tree_vertices_checked, models_done.size(), double(normal_lo), double(normal_hi),
+            double(hemi_lo), double(hemi_hi),
+            tree_vertices_checked != 0 ? hemi_sum / double(tree_vertices_checked) : 0.0, hemi_values.size());
+    }
+
     /* The instance transform (OGF_TREEDEF2) is what places a tree: the container
      * vertices are model space, so applying the matrix to them must reproduce the
      * OGF_HEADER bbox. Many tree models are authored away from their local origin,

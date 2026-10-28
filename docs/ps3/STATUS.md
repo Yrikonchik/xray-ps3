@@ -3778,3 +3778,38 @@ lighting is doubled in the pixel shader, which is why the load-time halving and
 `ps_r__Tree_SBC = 1.5` appear in the constants; and the alpha that the PS passes
 through is the same channel the demo's alpha test already discards on. That
 completes the recipe: no lightmap, no second UV, vertex colour times the texture.
+
+## 2026-10-28 - Milestone 6, step 37: the tree lighting data is parsed and validated
+
+The shared half of the flora lighting (the recipe is step 36). `ps3geom` now
+keeps the data the SDK's formula needs, and the dump proves it is all there:
+
+- **`Visual::tree_scale[5]` / `tree_bias[5]`** - the two `_5color` blocks of
+  OGF_TREEDEF2 (rgb, hemi, sun), raw as on disk. The engine's halving and
+  `ps_r__Tree_SBC = 1.5` are applied by the consumer, not the parser. Measured
+  over all 4,510 instances: c_scale rgb -0.001..0.088, hemi 0.009..1.056, sun
+  -0.048..0.716; c_bias rgb 0.000..0.024, hemi 0.053..0.485, sun 0.000..0.282.
+  After the engine's `*0.5*1.5`: c_scale rgb <= 0.066, hemi <= 0.79,
+  c_sun.x <= 0.54.
+- **`TreeVertex` + `repack_tree_vertices()`** - position, diffuse UV (the same
+  fraction rule as the level repack), the packed normal decoded as `2*v-1`, and
+  its alpha as `L_base`; 36 bytes, range form so only the models are converted.
+  Validated on every distinct model: **279,266 vertices in 176 models**,
+  |normal| 0.987..1.013 (an 8-bit packed normal), and **L_base 0.047..0.976 with
+  236 distinct values** - so the alpha really is the live per-vertex hemisphere
+  channel the shader reads, not a constant.
+
+`geom-selftest` covers the `_5color` parse, the tree repack (normal decode,
+`L_base`, UV fractions, the range form, and the missing-normal rejection);
+`level-verify` is 28 checks, 0 failures.
+
+Memory for the next step: the dedicated tree vertex buffer is 279,266 x 36 B =
+**10.05 MB** of RSX, against ~42 MB if the shared 1.17 M vertices carried the
+normal too. The tree indices only need re-rebasing: they are already
+`v_base`-relative, so `index + new_model_base` puts them in the tree buffer.
+
+Left for step 38 (demo): a tree vertex program with the step-36 formula and the
+per-instance `c_scale`/`c_bias`/`c_sun` plus the environment constants (from the
+weather preset), a fragment program that multiplies the diffuse by the vertex
+colour (`vert.ps` semantics, x2, alpha kept for the test), the tree vertex
+buffer above, and the index re-rebase.

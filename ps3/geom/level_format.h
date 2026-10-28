@@ -321,12 +321,17 @@ struct Visual
     bool has_swi_id = false;
     std::uint32_t swi_id = 0;
 
-    // OGF_TREEDEF2 (MT7/MT11): the instance transform. A 4x4 row-major matrix
-    // whose row 3 is the position in world space (the model vertices are around
-    // the origin, unlike MT0/MT2). The two 5-float colour scales after it are
-    // lighting and are not kept. 76 bytes of the 11,538 visuals' ~1 MB.
+    // OGF_TREEDEF2 (MT7/MT11): the instance transform (a 4x4 row-major matrix
+    // whose row 3 is the world position; the model vertices are around the
+    // origin, unlike MT0/MT2) followed by two 5-float lighting colour blocks.
+    // 116 bytes of the 11,538 visuals' ~1.3 MB.
     bool has_treedef = false;
     float tree_xform[16] = {};
+    // The two _5color blocks that follow it, raw as on disk: rgb[3], hemi, sun.
+    // FTreeVisual::Load halves them and the render builds c_scale/c_bias/c_sun
+    // from them (STATUS step 36); the demo applies that, the parser does not.
+    float tree_scale[5] = {};
+    float tree_bias[5] = {};
 };
 
 struct Level

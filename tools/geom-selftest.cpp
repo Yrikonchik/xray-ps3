@@ -369,8 +369,13 @@ std::vector<std::uint8_t> make_level()
                 7.0f, 8.0f, 9.0f, 1.0f};
             for (float value : matrix)
                 treedef.f32(value);
-            for (int f = 0; f < 10; ++f)
-                treedef.f32(0.0f);
+            // Two _5color blocks: rgb, hemi, sun - recognisable values.
+            const float scale[5] = {0.5f, 0.25f, 0.125f, 0.75f, 0.625f};
+            const float bias[5] = {0.1f, 0.2f, 0.3f, 0.4f, 0.5f};
+            for (float value : scale)
+                treedef.f32(value);
+            for (float value : bias)
+                treedef.f32(value);
             ogf.chunk(12, treedef);
         }
         visuals.chunk(static_cast<std::uint32_t>(i), ogf);
@@ -467,6 +472,9 @@ void test_level()
         check(level.visuals[1].has_treedef && level.visuals[1].tree_xform[0] == 1.0f &&
                   level.visuals[1].tree_xform[12] == 7.0f && level.visuals[1].tree_xform[14] == 9.0f,
             "visual 1's OGF_TREEDEF2 matrix is read (position in row 3)");
+        check(level.visuals[1].tree_scale[0] == 0.5f && level.visuals[1].tree_scale[3] == 0.75f &&
+                  level.visuals[1].tree_scale[4] == 0.625f && level.visuals[1].tree_bias[2] == 0.3f,
+            "visual 1's two _5color lighting blocks are read (rgb, hemi, sun)");
         check(!level.visuals[0].has_treedef, "visual 0 has no OGF_TREEDEF2");
         check(level.has_bbox, "level bbox is present");
         check(level.bb_min[0] == -10.0f, "level bbox min x");
@@ -853,6 +861,65 @@ void test_vertex_repack()
     out_of_stride.decl[3].offset = 26;
     check(!ps3geom::repack_vertices(payload.data(), payload.size(), out_of_stride, rejected, error),
           "a texcoord element outside the stride is rejected");
+
+    // The tree-model layout: position float3, NORMAL D3DCOLOR (packed normal and
+    // the hemisphere base in the alpha), tangent/binormal alpha as the diffuse UV
+    // fraction, SHORT4 texcoord (tc0 + tc1). 32 bytes, two vertices.
+    {
+        ps3geom::VertexBuffer tree;
+        tree.stride = 32;
+        tree.vertex_count = 2;
+        tree.decl = {
+            element(0, ps3geom::VertexType::Float3, ps3geom::VertexUsage::Position),
+            element(12, ps3geom::VertexType::D3DColor, ps3geom::VertexUsage::Normal),
+            element(16, ps3geom::VertexType::D3DColor, ps3geom::VertexUsage::Tangent),
+            element(20, ps3geom::VertexType::D3DColor, ps3geom::VertexUsage::Binormal),
+            element(24, ps3geom::VertexType::Short4, ps3geom::VertexUsage::TexCoord),
+        };
+        std::vector<std::uint8_t> tree_payload(std::size_t(tree.stride) * 2, 0);
+        put_be_float(tree_payload, 0, 4.0f);
+        put_be_float(tree_payload, 4, 5.0f);
+        put_be_float(tree_payload, 8, 6.0f);
+        // big-endian D3DCOLOR: A R G B = hemi 1.0, nx -1, ny ~0, nz 1
+        tree_payload[12] = 0xff;
+        tree_payload[13] = 0x00;
+        tree_payload[14] = 0x80;
+        tree_payload[15] = 0xff;
+        put_be32(tree_payload, 16, 0x00000000u); // A=0 -> u fraction 0
+        put_be32(tree_payload, 20, 0x80000000u); // A=0x80 -> v fraction 128
+        put_be_s16(tree_payload, 24, 1024);      // tc0 u
+        put_be_s16(tree_payload, 26, 2048);      // tc0 v
+        put_be_s16(tree_payload, 28, 16384);     // tc1 u (unused by the flora program)
+        put_be_s16(tree_payload, 30, 8192);      // tc1 v
+
+        std::vector<ps3geom::TreeVertex> tree_vertices;
+        check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), tree, 0, 2,
+                  tree_vertices, error),
+            "a tree vertex buffer converts to the flora layout");
+        check(tree_vertices.size() == 2 && tree_vertices[0].position[2] == 6.0f,
+            "  the tree position is copied as floats");
+        check(tree_vertices.size() == 2 && std::fabs(tree_vertices[0].uv[0] - 1.0f) < 1e-6f &&
+                  std::fabs(tree_vertices[0].uv[1] - (2048.0f + 128.0f) / 1024.0f) < 1e-6f,
+            "  the tree diffuse UV follows the same fraction rule");
+        check(tree_vertices.size() == 2 && tree_vertices[0].hemi == 1.0f,
+            "  the normal's alpha is L_base");
+        check(tree_vertices.size() == 2 && std::fabs(tree_vertices[0].normal[0] + 1.0f) < 1e-6f &&
+                  std::fabs(tree_vertices[0].normal[1] - (2.0f * 128.0f / 255.0f - 1.0f)) < 1e-6f &&
+                  std::fabs(tree_vertices[0].normal[2] - 1.0f) < 1e-6f,
+            "  the packed normal decodes as 2*v-1");
+
+        // The range form is what the demo uses: vertices [1,1) of the same buffer.
+        std::vector<ps3geom::TreeVertex> second;
+        check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), tree, 1, 1,
+                  second, error) && second.size() == 1,
+            "a tree model range converts on its own");
+
+        ps3geom::VertexBuffer no_normal = tree;
+        no_normal.decl.erase(no_normal.decl.begin() + 1);
+        check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), no_normal, 0, 2,
+                  second, error),
+            "a buffer without a normal is rejected by the flora repack");
+    }
 }
 void test_lod()
 {
