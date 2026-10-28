@@ -4411,3 +4411,87 @@ variable), then build the console package for the picture/fps.
 the flip is 15.3-17.3 ms and some angles miss a vsync. This predates the alpha
 pass (step 40 had the same shape). If the visual items are finished, a separate
 performance step can look at the flip path; it is not blocking.
+
+## 2026-10-28 - Milestone 6, step 46: MT11 multi-window LOD measured a no-op; flora wind implemented
+
+Host-only measurements first (`tools/level-verify.cpp`), then one demo change.
+`level-verify` is now **31 checks, 0 failures**; `geom-selftest` passes.
+
+### 1. MT11 multi-window LOD: deferred, it cannot affect this camera
+
+New table: MT11 at the actual demo orbit (factor 0.45, 8 azimuths), with the
+engine's SSA discard (`r__ssa_discard 3.5`) and the 2,000 m tree cap, per
+instance `engine_lod(bs_radius, distance)` -> `swi_window_for_lod(item.window_count, lod)`:
+
+    azimuth   kept   tri(pick) tri(coarse)    delta    at coarsest
+       0.0    154      119357      119357       +0      154/154
+      45.0    220      197904      197904       +0      220/220
+      90.0    258      249584      249584       +0      258/258
+     135.0    291      280798      280798       +0      291/291
+     180.0    344      339547      339547       +0      344/344
+     225.0    375      379428      379428       +0      375/375
+     270.0    357      361056      361056       +0      357/357
+     315.0    240      220354      220354       +0      240/240
+
+Every kept MT11 instance picks the **last** window at every angle, and the
+triangle cost is identical to the fixed coarsest. Multi-window upload (~46 MiB)
+would be invisible and is **deferred**, per the handoff rule.
+
+### 2. Flora wind: the data gap
+
+Before changing the vertex layout, `level-verify` decoded TEXCOORD0 over all 176
+tree models / 279,266 vertices:
+
+- declaration: **176 x SHORT4 at offset 24, no TEXCOORD1, stride 32**;
+- `.z` (**TEXCOORD0.z**): **5..3398**, 2,896 distinct values, 15,227 vertices
+  above 2048 (94 models peak above), **0 constant / 176 varying** models;
+- `.w`: **0..0** on every vertex, so it is unused;
+- `.z` vs local height: **171 of 176 models have Pearson r > 0.5** (r -0.05..1.00,
+  mean 0.91).
+
+So the third short is the per-vertex rigidity/fraction, not the UV fraction byte
+(that is still the tangent/binormal alpha). `FTreeVisual_quant` is 2048, and the
+engine does not clamp `frac`; the data legitimately exceeds 1.0, so the shader
+does not clamp either.
+
+### 3. Implementation
+
+- `ps3geom::TreeVertex` is **40 bytes** (was 36): position, UV, normal, `hemi`,
+  `frac` (raw TEXCOORD0.z). `repack_tree_vertices` reads the third short of a
+  SHORT4; a SHORT2 tree yields frac 0 (D3D's missing-z default, i.e. rigid).
+  `kTreeWindQuant = 2048`.
+- `tree.vcg` implements `calc_cyclic` + `calc_xz_wave` and displaces the world
+  position before **both** `view_projection` and the fog dot product.
+- Per frame: `wave` (.1,.01,.11,time)/2pi, `wind` ((sin,0,cos)*.005), `consts`
+  (1/2048,1/2048,0,0); per draw: `model` + the flora `c_*`. The per-draw MVP is
+  replaced by a per-frame `view_projection`.
+- Demo tree vertex buffer: 279,266 x 40 B = **11.17 MB / 10.65 MiB** (+1.1 MB),
+  main staging the same +1.1 MB.
+
+`geom-selftest` now covers the raw frac copy, the SHORT2 rigid case and the
+SHORT4-without-eight-bytes rejection.
+
+### 4. Expected on hardware
+
+Structural only: the tree pass should log the extra `frac` attribute, the same
+draws/triangles as step 45, and 59.9 fps at frame 300. **The wind is sub-pixel at
+this camera**: the host bound is 0.425 m over all 4,510 instances, but at the
+eight measured azimuths the kept trees are 577-905 m away and the largest shift
+projects to **0.334 px** at 720p/60-degree FOV (0 of 5,368 kept instances reach
+1 px). A screenshot cannot show it; this step buys engine parity and removes an
+MVP multiply per instance, not a visible effect.
+
+Package: `ps3_demo.gnpdrm.pkg` **736,176 B**, `USRDIR/EBOOT.BIN` **720,560 B**
+(+320 B). (`pkg -l` must be run on the unfinalised `ps3_demo.pkg`; the finalised
+`.gnpdrm.pkg` reports "Unsupported Type".)
+
+### Next, in measured order
+
+1. If wind **is** wanted on screen, the camera is the variable, not the shader:
+   measure the orbit factor at which kept trees move by >= 1-2 px before changing
+   it. This is a separate step.
+2. The remaining known visual deviations: per-visual MT11 LOD (deferred),
+   transparent sort by distance only, `lightplanes` fogged although the SDK says
+   `fog(false)`, no refraction.
+3. The 26-36 fps flip/vsync windows are still the pre-existing pattern (draw loop
+   ~4.1 ms, flip 15.3-17.3 ms), not this pass.

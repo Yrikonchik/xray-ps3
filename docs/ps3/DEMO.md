@@ -296,30 +296,32 @@ dithering/LOD blending that goes with it).
 `ps3/demo/main.cpp`, `load_level()` and `draw_frame()`: MT7/MT11 instances are
 model-space models shared by every instance of a container. The demo builds one
 index range per *model* (79 MT7 full ranges, 97 MT11 windows: 1,067 KiB of u16
-indices), and draws one instance per draw, folding its `OGF_TREEDEF2` matrix into
-the MVP constant. The engine's own SSA rule (`ps3geom::visual_too_small`,
-`r__ssa_discard 3.5`) decides which instances are drawn.
+indices), and draws one instance per draw, with its `OGF_TREEDEF2` matrix as the
+per-draw model uniform and the view-projection uploaded once per frame. The
+engine's own SSA rule (`ps3geom::visual_too_small`, `r__ssa_discard 3.5`) decides
+which instances are drawn.
 
 Two shortcuts, both in the tree path only:
 
-1. **MT11 always uses its coarsest window.** The demo orbit is 1.5-2.9 km from
-   every tree it keeps, where the engine's LOD pick *is* the last window
-   (`level-verify` measures 411 of 411 MT2 visuals at the coarsest at 2.9 km), so
-   this freezes a value the camera would not change. A closer camera needs
-   per-frame windows and therefore every model's full window list uploaded
-   (46 MiB for MT11, measured) instead of ~1 MiB.
+1. **MT11 always uses its coarsest window.** Step 46 measured this at the actual
+   0.45 x orbit: at eight azimuths, with 154..375 kept MT11 instances, the
+   engine's `glod_from_distance` + `swi_window_for_lod` pick was the last window
+   **100 % of the time**, and the triangle cost was byte-for-byte the fixed
+   coarsest (`tri(pick) - tri(coarse) = 0`). The step was therefore deferred: a
+   per-frame window needs every model's full window list uploaded (46 MiB for
+   MT11, measured) and cannot change the picture at this camera.
 2. **A fixed `kTreeMaxDistance = 2000` m cap** on top of the SSA rule. It is a
-   frame-budget guard, not engine behaviour: at the 0.6 x orbit SSA already
-   removes everything past ~2 km, so the cap removes nothing today and only
-   bounds a future camera.
+   frame-budget guard, not engine behaviour: at the 0.45 x orbit SSA already
+   removes everything past it, so the cap removes nothing today and only bounds
+   a future camera.
 
 Cost: MT11 loses near-field detail, and the cap would clip trees abruptly if a
 future camera moved the cut into the visible range.
 
 Replaced by: the engine's `FTreeVisual_PM` path with per-visual `LOD` and
 `FTreeVisual_ST` for MT7, once `xrRender` is ported. The `c_scale` / `c_bias`
-lighting terms are now implemented (entry 18), so only the per-visual MT11
-window pick is still frozen.
+lighting terms and the wind are now implemented (entries 18 and 21), so only the
+per-visual MT11 window pick is still frozen.
 
 Note: the tree/prop shader entries are disjoint from MT0/MT2's, so they are
 included in the texture upload (`is_drawn_type()`) - missing them made every tree
@@ -428,8 +430,10 @@ computes
 
 The fragment program is `vert.ps`: `tex2D * COLOR0 * 2`, alpha passed through
 for the existing cut-out test. The model's vertices are repacked once into a
-dedicated 36-byte tree buffer (279,266 vertices in 176 models, 10.05 MB /
-9.59 MiB) instead of sharing the level's 28-byte vertices, which carry no normal.
+dedicated tree buffer (279,266 vertices in 176 models; 36 bytes / 10.05 MB /
+9.59 MiB when this step landed, 40 bytes / 11.17 MB / 10.65 MiB after the wind
+fraction was added in entry 21) instead of sharing the level's 28-byte vertices,
+which carry no normal.
 
 The environment is **one documented preset**: `[default_weather_09]` (09:00) of
 the SDK's `weathers/weather_default.ltx`, because l01_escape names the `default`
@@ -446,15 +450,14 @@ exactly as `v_base` did in the shared buffer. The index buffer stays 1,067 KiB o
 u16 instead of 2,134 KiB of u32.
 
 Cost: the lighting is correct for one moment of one weather set, not the game's
-time-of-day/weather interpolation; fog is entry 19, and it has no wind/wave and
-no per-visual sun shadowing (the engine's tree shaders have all three). The
+time-of-day/weather interpolation; fog is entry 19, the wind is entry 21, and it
+has no per-visual sun shadowing (the engine's tree shaders have all three). The
 before/after on the real tree data, host-only: raw diffuse is a flat factor 1.0;
 the formula with this preset gives mean factors 0.862 / 0.780 / 0.801 (RGB),
 82.6 % of vertices darker, 17.4 % brighter, no negative components.
 
 Replaced by: `CEnvironment::CurrentEnv` per frame (ambient/hemi/sun/sun_dir and
-the weather blend) and `tree_wave.vs`'s wave/wind once those constants are
-wired. Fog is entry 19.
+the weather blend). Fog is entry 19; wind is entry 21.
 
 ## 19. Weather fog over the level and the trees, at the demo's view distance
 
@@ -554,3 +557,45 @@ this level.
 Replaced by: `CBlender`/shader state from `xrRender` (per-material blend,
 depth-write, alpha-ref and fog flags) and the engine's R_dsgraph transparent
 sorting.
+
+## 21. Flora wind: the engine formula, fixed defaults, on the demo clock
+
+`ps3/geom/vertex_repack.h` and `ps3/demo/shaders/tree.vcg`: tree models now carry
+the engine's per-vertex wind fraction (`TEXCOORD0.z`, the third short of the
+SHORT4; the fourth is 0) in a 40-byte `TreeVertex` (position, UV, normal, `L_base`,
+frac). `tree.vcg` implements the R1 `tree_wave.vs` displacement before both the
+view-projection and the fog:
+
+    dp     = calc_cyclic(wave.w + dot(world, wave.xyz))
+    H      = world.y - model translation y
+    frac   = vertexFrac * consts.x
+    shift  = wind.xz * H * dp * frac
+    world += (shift.x, 0, shift.y)
+
+The view-projection is a per-frame uniform and the model matrix is per draw (the
+old per-draw MVP is gone, which also saves a 4x4 multiply per instance).
+
+The data gap was measured on the host over all 176 models / 279,266 vertices
+before the field was added: TEXCOORD0 is SHORT4 at offset 24 on every model, z is
+5..3398 with 2,896 distinct values and varies in all 176 models; it correlates
+with local height in 171/176 (mean Pearson r 0.91), so it is the rigidity/
+fraction channel, not the UV fraction byte. The engine does not clamp it and
+l01_escape goes above 1.0 (max 1.66), so the shader does not clamp either.
+
+`weather_default_09` has no tree keys, so the defaults are fixed:
+`m_fTreeAmplitude .005`, `m_fTreeSpeed 1`, `m_fTreeRotation 10`,
+`m_fTreeWave (.1,.01,.11)`, `FTreeVisual_quant = 2048`. The demo drives the time
+from its monotonic clock, not a game clock.
+
+Cost: the tree vertex buffer is 279,266 x 40 B = **11.17 MB / 10.65 MiB** (was
+10.05 MB / 9.59 MiB), +1.1 MB; three more per-frame VP constants. The measured
+worst displacement over all 4,510 instances is **0.425 m** (H up to 84.9 m,
+frac 1.66), but at the 0.45 x orbit the engine's LOD/SSA-kept trees are 577-905 m
+away at the eight measured azimuths and the largest shift projects to **0.334 px**
+at 720p/60-degree FOV (zero of 5,368 kept instances reach 1 px): the wind is
+sub-pixel and cannot change a screenshot at this camera. It is an engine-parity
+step, not a visible one; a closer camera would be a separate measured step.
+
+Replaced by: `FTreeVisual_setup::calculate()` and the current
+`CEnvDescriptor`/`Environment()` tree keys once `xrRender` and the game clock are
+ported.

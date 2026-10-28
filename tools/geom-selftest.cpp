@@ -864,7 +864,8 @@ void test_vertex_repack()
 
     // The tree-model layout: position float3, NORMAL D3DCOLOR (packed normal and
     // the hemisphere base in the alpha), tangent/binormal alpha as the diffuse UV
-    // fraction, SHORT4 texcoord (tc0 + tc1). 32 bytes, two vertices.
+    // fraction, SHORT4 texcoord (u, v, wind fraction, unused). 32 bytes, two
+    // vertices.
     {
         ps3geom::VertexBuffer tree;
         tree.stride = 32;
@@ -889,8 +890,8 @@ void test_vertex_repack()
         put_be32(tree_payload, 20, 0x80000000u); // A=0x80 -> v fraction 128
         put_be_s16(tree_payload, 24, 1024);      // tc0 u
         put_be_s16(tree_payload, 26, 2048);      // tc0 v
-        put_be_s16(tree_payload, 28, 16384);     // tc1 u (unused by the flora program)
-        put_be_s16(tree_payload, 30, 8192);      // tc1 v
+        put_be_s16(tree_payload, 28, 1536);      // wind fraction (raw, /2048 in the shader)
+        put_be_s16(tree_payload, 30, 0);         // unused fourth short
 
         std::vector<ps3geom::TreeVertex> tree_vertices;
         check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), tree, 0, 2,
@@ -903,6 +904,8 @@ void test_vertex_repack()
             "  the tree diffuse UV follows the same fraction rule");
         check(tree_vertices.size() == 2 && tree_vertices[0].hemi == 1.0f,
             "  the normal's alpha is L_base");
+        check(tree_vertices.size() == 2 && tree_vertices[0].frac == 1536.0f,
+            "  TEXCOORD0.z is copied as the raw wind fraction");
         check(tree_vertices.size() == 2 && std::fabs(tree_vertices[0].normal[0] + 1.0f) < 1e-6f &&
                   std::fabs(tree_vertices[0].normal[1] - (2.0f * 128.0f / 255.0f - 1.0f)) < 1e-6f &&
                   std::fabs(tree_vertices[0].normal[2] - 1.0f) < 1e-6f,
@@ -913,6 +916,20 @@ void test_vertex_repack()
         check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), tree, 1, 1,
                   second, error) && second.size() == 1,
             "a tree model range converts on its own");
+
+        // A SHORT2 tree has no .z; D3D's default is 0, so the vertex is rigid.
+        ps3geom::VertexBuffer rigid_tree = tree;
+        rigid_tree.decl.back().type = ps3geom::VertexType::Short2;
+        check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), rigid_tree, 0, 2,
+                  second, error) && second[0].frac == 0.0f,
+            "a SHORT2 tree texcoord yields a rigid (frac 0) vertex");
+
+        // SHORT4 asks for eight bytes; a stride that ends after u,v is refused.
+        ps3geom::VertexBuffer truncated_tree = tree;
+        truncated_tree.stride = 28;
+        check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), truncated_tree, 0, 2,
+                  second, error),
+            "a SHORT4 texcoord whose stride ends before the wind fraction is rejected");
 
         ps3geom::VertexBuffer no_normal = tree;
         no_normal.decl.erase(no_normal.decl.begin() + 1);

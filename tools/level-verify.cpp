@@ -1014,6 +1014,34 @@ int main(int argc, char** argv)
         std::vector<bool> loaded(geom.vertex_buffers.size(), false);
         std::set<std::uint64_t> models_done;
         std::set<unsigned> hemi_values;
+
+        /* The flora vertex program's `frac` (v.misc.z, tree_wave.vs). The tree
+         * TEXCOORD is a SHORT4 in the OGF declaration and the demo has always
+         * read only its first two shorts (u,v). Before the wind step is built,
+         * decode the third and fourth shorts over every model and measure
+         * whether the third is the 0..FTreeVisual_quant (2048) per-vertex
+         * rigidity/fraction channel: range, distinct values, per-model
+         * constancy, and whether it tracks local height. Host only. */
+        std::map<std::string, unsigned> texcoord_forms;
+        std::set<unsigned> misc_values;
+        int misc_lo = 1 << 30;
+        int misc_hi = -(1 << 30);
+        int misc_fourth_lo = 1 << 30;
+        int misc_fourth_hi = -(1 << 30);
+        unsigned long long misc_out_of_quant = 0;
+        unsigned long long misc_equals_fourth = 0;
+        unsigned models_misc_above_quant = 0;
+        unsigned models_misc_constant = 0;
+        unsigned models_misc_varying = 0;
+        unsigned models_misc_height_corr = 0;
+        float misc_corr_lo = 1.0e30f;
+        float misc_corr_hi = -1.0e30f;
+        double misc_corr_sum = 0.0;
+        unsigned long long misc_vertices = 0;
+        const auto read_be_s16 = [](const std::uint8_t* at) {
+            return int(std::int16_t(std::uint16_t((std::uint16_t(at[0]) << 8) | std::uint16_t(at[1]))));
+        };
+
         unsigned long long tree_vertices_checked = 0;
         unsigned long long normal_bad = 0;
         float normal_lo = 1.0e30f;
@@ -1027,7 +1055,7 @@ int main(int argc, char** argv)
                 continue;
             if (visual.vb_index >= geom.vertex_buffers.size())
                 continue;
-            const std::uint64_t key = (std::uint64_t(visual.vb_index) << 40) | (std::uint64_t(visual.v_base) << 8) |
+            const std::uint64_t key = (std::uint64_t(visual.vb_index) << 48) | (std::uint64_t(visual.v_base) << 16) |
                 std::uint64_t(visual.v_count);
             if (!models_done.insert(key).second)
                 continue;
@@ -1055,6 +1083,86 @@ int main(int argc, char** argv)
                 ++normal_bad;
                 continue;
             }
+            const DeclElement* const tree_tc0 = find_element(buffer.decl, VertexUsage::TexCoord, 0);
+            const DeclElement* const tree_tc1 = find_element(buffer.decl, VertexUsage::TexCoord, 1);
+            if (tree_tc0 != nullptr)
+            {
+                char form[96];
+                std::snprintf(form, sizeof(form), "tc0 type %u at %u offset, tc1 %s, stride %u",
+                    unsigned(tree_tc0->type), unsigned(tree_tc0->offset), tree_tc1 != nullptr ? "own element" : "none",
+                    unsigned(buffer.stride));
+                ++texcoord_forms[form];
+            }
+            std::vector<int> model_misc;
+            std::vector<float> model_height;
+            if (tree_tc0 != nullptr && tree_tc0->type == VertexType::Short4 &&
+                std::size_t(tree_tc0->offset) + 8 <= buffer.stride)
+            {
+                model_misc.reserve(vertices.size());
+                model_height.reserve(vertices.size());
+                for (std::size_t i = 0; i < vertices.size(); ++i)
+                {
+                    const std::uint8_t* const raw =
+                        payloads[visual.vb_index].data() + std::size_t(visual.v_base + i) * buffer.stride;
+                    const int third = read_be_s16(raw + tree_tc0->offset + 4);
+                    const int fourth = read_be_s16(raw + tree_tc0->offset + 6);
+                    misc_lo = std::min(misc_lo, third);
+                    misc_hi = std::max(misc_hi, third);
+                    misc_fourth_lo = std::min(misc_fourth_lo, fourth);
+                    misc_fourth_hi = std::max(misc_fourth_hi, fourth);
+                    misc_values.insert(unsigned(third));
+                    if (third < 0 || third > 2048)
+                        ++misc_out_of_quant;
+                    if (third == fourth)
+                        ++misc_equals_fourth;
+                    model_misc.push_back(third);
+                    model_height.push_back(vertices[i].position[1]);
+                    ++misc_vertices;
+                }
+            }
+            if (model_misc.size() > 1)
+            {
+                std::set<int> distinct(model_misc.begin(), model_misc.end());
+                if (distinct.size() == 1)
+                    ++models_misc_constant;
+                else
+                    ++models_misc_varying;
+                if (*distinct.rbegin() > 2048)
+                    ++models_misc_above_quant;
+
+                /* Pearson r between frac and local height: a rigidity channel
+                 * should grow from the trunk (0) to the canopy (1). */
+                double mean_x = 0.0;
+                double mean_y = 0.0;
+                for (std::size_t i = 0; i < model_misc.size(); ++i)
+                {
+                    mean_x += model_height[i];
+                    mean_y += model_misc[i];
+                }
+                mean_x /= double(model_misc.size());
+                mean_y /= double(model_misc.size());
+                double cov = 0.0;
+                double var_x = 0.0;
+                double var_y = 0.0;
+                for (std::size_t i = 0; i < model_misc.size(); ++i)
+                {
+                    const double dx = model_height[i] - mean_x;
+                    const double dy = double(model_misc[i]) - mean_y;
+                    cov += dx * dy;
+                    var_x += dx * dx;
+                    var_y += dy * dy;
+                }
+                if (var_x > 1.0e-12 && var_y > 1.0e-12)
+                {
+                    const float r = float(cov / std::sqrt(var_x * var_y));
+                    misc_corr_lo = std::min(misc_corr_lo, r);
+                    misc_corr_hi = std::max(misc_corr_hi, r);
+                    misc_corr_sum += r;
+                    if (r > 0.5f)
+                        ++models_misc_height_corr;
+                }
+            }
+
             for (const TreeVertex& vertex : vertices)
             {
                 const float length = std::sqrt(vertex.normal[0] * vertex.normal[0] +
@@ -1079,6 +1187,38 @@ int main(int argc, char** argv)
             tree_vertices_checked, models_done.size(), double(normal_lo), double(normal_hi),
             double(hemi_lo), double(hemi_hi),
             tree_vertices_checked != 0 ? hemi_sum / double(tree_vertices_checked) : 0.0, hemi_values.size());
+
+        /* Step 46 measurement: is TEXCOORD.z the wind rigidity? */
+        std::printf("  tree TEXCOORD declarations (%zu models):\n", models_done.size());
+        for (const auto& form : texcoord_forms)
+            std::printf("    %4u x %s\n", form.second, form.first.c_str());
+        if (misc_vertices != 0)
+        {
+            std::printf("  tree TEXCOORD.z: %llu vertices, %d..%d, %zu distinct values, %llu outside 0..2048 "
+                        "(%u models peak above)\n",
+                misc_vertices, misc_lo, misc_hi, misc_values.size(), misc_out_of_quant, models_misc_above_quant);
+            std::printf("  tree TEXCOORD.w: %d..%d, equal to .z on %llu vertices\n", misc_fourth_lo,
+                misc_fourth_hi, misc_equals_fourth);
+            std::printf("  per model: %u constant, %u varying, %u with frac/height r > 0.5 "
+                        "(r %.2f..%.2f, mean %.2f)\n",
+                models_misc_constant, models_misc_varying, models_misc_height_corr, double(misc_corr_lo),
+                double(misc_corr_hi),
+                (models_misc_constant + models_misc_varying) != 0
+                    ? misc_corr_sum / double(models_misc_constant + models_misc_varying)
+                    : 0.0);
+        }
+        else
+        {
+            std::printf("  tree TEXCOORD.z: no SHORT4 texcoord found - the wind fraction is not there\n");
+        }
+        check(misc_vertices != 0, "every tree model carries a TEXCOORD0.z wind fraction",
+            (long long)misc_vertices, 0);
+        check(models_misc_varying + models_misc_constant == (unsigned)models_done.size(),
+            "TEXCOORD0.z is present on every tree model", (long long)models_misc_varying,
+            (long long)models_done.size());
+        check(models_misc_height_corr > (models_misc_varying + models_misc_constant) / 2,
+            "the wind fraction grows with height in most tree models", (long long)models_misc_height_corr,
+            (long long)((models_misc_varying + models_misc_constant) / 2));
     }
 
     /* The instance transform (OGF_TREEDEF2) is what places a tree: the container
@@ -1121,6 +1261,196 @@ int main(int argc, char** argv)
         (long long)tree_xform_mismatch, 0);
     std::printf("  note %zu tree transforms, worst placed-bbox error %.4f m\n", tree_xforms,
         double(worst_tree_error));
+
+    /* Step 46: the wind displacement bound. The formula is the SDK's
+     * tree_wave.vs with weather_default_09's defaults (amplitude .005, speed 1,
+     * rotation 10, wave (.1,.01,.11), FTreeVisual_quant 2048):
+     *   dp    in [-1,1]
+     *   H     = placed_y - xform[13]        (matrix translation y)
+     *   frac  = TEXCOORD.z / 2048
+     *   shift = wind.xz * H * dp * frac      => |shift| <= .005 * |H| * |frac|
+     * This checks H is a real height above the instance base, not a model-space
+     * offset that would make the trees swim. Host only. */
+    {
+        const float kAmplitude = 0.005f;
+        struct Sample
+        {
+            float position[3];
+            float frac;
+        };
+        std::map<std::uint64_t, std::vector<Sample>> model_samples;
+        std::vector<bool> payload_loaded(geom.vertex_buffers.size(), false);
+        std::vector<std::vector<std::uint8_t>> payloads(geom.vertex_buffers.size());
+        float h_lo = 1.0e30f;
+        float h_hi = -1.0e30f;
+        float shift_hi = 0.0f;
+        unsigned long long shift_over_quarter = 0;
+        unsigned long long samples_measured = 0;
+        unsigned long long instances_measured = 0;
+        float frac_lo = 1.0e30f;
+        float frac_hi = -1.0e30f;
+        for (const Visual& visual : level.visuals)
+        {
+            if ((visual.type != 7 && visual.type != 11) || !visual.has_treedef || !visual.has_container)
+                continue;
+            if (visual.vb_index >= geom.vertex_buffers.size())
+                continue;
+            const std::uint64_t key = (std::uint64_t(visual.vb_index) << 48) | (std::uint64_t(visual.v_base) << 16) |
+                std::uint64_t(visual.v_count);
+            auto known = model_samples.find(key);
+            if (known == model_samples.end())
+            {
+                const VertexBuffer& buffer = geom.vertex_buffers[visual.vb_index];
+                if (!payload_loaded[visual.vb_index])
+                {
+                    payloads[visual.vb_index].resize(buffer.data_size);
+                    if (!geom_source.read(buffer.data_offset, payloads[visual.vb_index].data(), buffer.data_size) ||
+                        !swap_vertex_payload(payloads[visual.vb_index].data(), buffer.vertex_count, buffer.stride,
+                            buffer.decl, 0))
+                    {
+                        payload_loaded[visual.vb_index] = true;
+                        continue;
+                    }
+                    payload_loaded[visual.vb_index] = true;
+                }
+                const DeclElement* const position = find_element(buffer.decl, VertexUsage::Position, 0);
+                const DeclElement* const texcoord = find_element(buffer.decl, VertexUsage::TexCoord, 0);
+                if (position == nullptr || texcoord == nullptr || texcoord->type != VertexType::Short4 ||
+                    std::size_t(texcoord->offset) + 8 > buffer.stride)
+                    continue;
+                std::vector<Sample> samples;
+                samples.reserve(visual.v_count);
+                for (std::uint32_t i = 0; i < visual.v_count; ++i)
+                {
+                    const std::uint8_t* const raw =
+                        payloads[visual.vb_index].data() + std::size_t(visual.v_base + i) * buffer.stride;
+                    Sample sample = {};
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        const std::uint8_t* const p = raw + position->offset + axis * 4;
+                        const std::uint32_t bits = (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) |
+                            (std::uint32_t(p[2]) << 8) | std::uint32_t(p[3]);
+                        std::memcpy(&sample.position[axis], &bits, sizeof(float));
+                    }
+                    const std::uint8_t* const t = raw + texcoord->offset + 4;
+                    const int frac_raw = int(std::int16_t(std::uint16_t((std::uint16_t(t[0]) << 8) | t[1])));
+                    sample.frac = float(frac_raw) / 2048.0f;
+                    samples.push_back(sample);
+                }
+                known = model_samples.emplace(key, std::move(samples)).first;
+            }
+            if (known->second.empty())
+                continue;
+
+            ++instances_measured;
+            const float* const m = visual.tree_xform; // row-major, row 3 is the translation
+            const float base = m[13];
+            for (const Sample& sample : known->second)
+            {
+                const float placed_y = sample.position[0] * m[1] + sample.position[1] * m[5] +
+                    sample.position[2] * m[9] + m[13];
+                const float h = placed_y - base;
+                h_lo = std::min(h_lo, h);
+                h_hi = std::max(h_hi, h);
+                frac_lo = std::min(frac_lo, sample.frac);
+                frac_hi = std::max(frac_hi, sample.frac);
+                const float shift = kAmplitude * std::fabs(h) * std::fabs(sample.frac);
+                shift_hi = std::max(shift_hi, shift);
+                if (shift > 0.25f)
+                    ++shift_over_quarter;
+                ++samples_measured;
+            }
+        }
+
+        /* How big is that on screen at the demo orbit? Same camera as the
+         * camera-options table (0.45 x extent, azimuth 0), same SSA discard and
+         * 2,000 m tree cap. A 60-degree vertical FOV at 720p has a focal length
+         * of 360/tan(30) = 623.5 px, so a world shift s at distance d is
+         * s * 623.5 / d pixels. If the peak is well below one pixel, the wind
+         * cannot change the picture at this orbit. */
+        float bmin[3] = {1.0e30f, 1.0e30f, 1.0e30f};
+        float bmax[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+        bool have_box = false;
+        for (const Visual& visual : level.visuals)
+        {
+            if ((visual.type != 0 && visual.type != 2) || !visual.has_container || !visual.has_header)
+                continue;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                bmin[axis] = std::min(bmin[axis], visual.bb_min[axis]);
+                bmax[axis] = std::max(bmax[axis], visual.bb_max[axis]);
+            }
+            have_box = true;
+        }
+        if (have_box)
+        {
+            float centre[3];
+            float extent = 0.0f;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                centre[axis] = (bmin[axis] + bmax[axis]) * 0.5f;
+                extent = std::max(extent, bmax[axis] - bmin[axis]);
+            }
+            const float radius = extent * 0.45f;
+            const float screen = ssa_screen_size(1280.0f, 720.0f, 60.0f, 0.75f);
+            const float focal = 360.0f / std::tan(30.0f * 3.14159265358979f / 180.0f);
+            std::printf("  wind on screen at 0.45 x orbit (720p, focal %.1f px):\n", double(focal));
+            std::printf("  %8s %6s %10s %12s %10s %14s\n", "azimuth", "kept", "min D m", "max |shift|",
+                "max px", "instances >=1px");
+            const float degrees[] = {0.0f, 45.0f, 90.0f, 135.0f, 180.0f, 225.0f, 270.0f, 315.0f};
+            for (float degree : degrees)
+            {
+                const float angle = degree * 3.14159265358979f / 180.0f;
+                const float eye[3] = {centre[0] + std::cos(angle) * radius, centre[1] + radius * 0.45f,
+                    centre[2] + std::sin(angle) * radius};
+                unsigned kept = 0;
+                unsigned over_one = 0;
+                float min_distance = 1.0e30f;
+                float kept_shift = 0.0f;
+                float max_pixels = 0.0f;
+                for (const Visual& visual : level.visuals)
+                {
+                    if ((visual.type != 7 && visual.type != 11) || !visual.has_treedef || !visual.has_container)
+                        continue;
+                    if (visual.vb_index >= geom.vertex_buffers.size())
+                        continue;
+                    const std::uint64_t key = (std::uint64_t(visual.vb_index) << 48) |
+                        (std::uint64_t(visual.v_base) << 16) | std::uint64_t(visual.v_count);
+                    const auto known = model_samples.find(key);
+                    if (known == model_samples.end() || known->second.empty())
+                        continue;
+                    const float dx = eye[0] - visual.bs_center[0];
+                    const float dy = eye[1] - visual.bs_center[1];
+                    const float dz = eye[2] - visual.bs_center[2];
+                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (visual_too_small(visual.bs_radius, distance, screen, 3.5f) || distance > 2000.0f)
+                        continue;
+                    ++kept;
+                    min_distance = std::min(min_distance, distance);
+                    const float* const m = visual.tree_xform;
+                    float instance_shift = 0.0f;
+                    for (const Sample& sample : known->second)
+                    {
+                        const float placed_y = sample.position[0] * m[1] + sample.position[1] * m[5] +
+                            sample.position[2] * m[9] + m[13];
+                        const float shift = kAmplitude * std::fabs(placed_y - m[13]) * std::fabs(sample.frac);
+                        instance_shift = std::max(instance_shift, shift);
+                    }
+                    kept_shift = std::max(kept_shift, instance_shift);
+                    const float pixels = instance_shift * focal / distance;
+                    max_pixels = std::max(max_pixels, pixels);
+                    if (pixels >= 1.0f)
+                        ++over_one;
+                }
+                std::printf("  %8.1f %6u %10.0f %12.3f %10.3f %14u\n", double(degree), kept,
+                    double(min_distance), double(kept_shift), double(max_pixels), over_one);
+            }
+        }
+        std::printf("  wind bound: %llu tree instances / %llu vertices, H %.3f..%.3f m, frac %.2f..%.2f, "
+                    "|shift| max %.3f m, %llu vertices over 0.25 m\n",
+            instances_measured, samples_measured, double(h_lo), double(h_hi), double(frac_lo), double(frac_hi),
+            double(shift_hi), shift_over_quarter);
+    }
 
     /* What the engine would submit at a camera distance: LOD windows for MT2 and
      * MT11, plus the engine's own "too small to draw" rule (r_ssaDISCARD, from
@@ -1314,6 +1644,96 @@ int main(int argc, char** argv)
                 kept_by_type[0], kept_by_type[1], kept_by_type[2], kept_by_type[3], groups.size(), frame);
         }
         std::printf("  note eye m is the camera's distance from the level centre (factor 1.10 = today's shot)\n");
+    }
+
+    /* MT11 LOD at the actual demo orbit. The demo uploads only the coarsest
+     * window and draws it for every MT11 instance; this walks 8 azimuths at the
+     * real 0.45 x factor and asks the same curve the demo calls (engine_lod ->
+     * swi_window_for_lod) what it would pick per instance, after the same SSA
+     * discard and the 2,000 m tree cap. If every pick is the last window, a
+     * multi-window upload cannot change the picture or the triangle cost. */
+    if (have_draw_bbox)
+    {
+        float centre[3];
+        float extent = 0.0f;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            centre[axis] = (draw_min[axis] + draw_max[axis]) * 0.5f;
+            extent = std::max(extent, draw_max[axis] - draw_min[axis]);
+        }
+        const float radius = extent * 0.45f; // demo kOrbitFactor
+        const float screen = ssa_screen_size(1280.0f, 720.0f, 60.0f, 0.75f);
+
+        unsigned min_windows = 0;
+        unsigned max_windows = 0;
+        for (const Visual& visual : level.visuals)
+        {
+            if (visual.type != 11 || !visual.has_swi_id || visual.swi_id >= geom.swis.size())
+                continue;
+            const SwiItem& item = geom.swis[visual.swi_id];
+            if (min_windows == 0 || item.window_count < min_windows)
+                min_windows = item.window_count;
+            max_windows = std::max(max_windows, item.window_count);
+        }
+
+        std::printf("\nMT11 LOD at the demo orbit (factor 0.45, engine GLOD + r__ssa_discard 3.5"
+                    " + 2000 m tree cap, %u..%u windows per model):\n",
+            min_windows, max_windows);
+        std::printf("  %8s %6s %11s %11s %8s %14s  %s\n", "azimuth", "kept", "tri(pick)", "tri(coarse)",
+            "delta", "at coarsest", "picked window index histogram");
+        const float degrees[] = {0.0f, 45.0f, 90.0f, 135.0f, 180.0f, 225.0f, 270.0f, 315.0f};
+        for (float degree : degrees)
+        {
+            const float angle = degree * 3.14159265358979f / 180.0f;
+            const float eye[3] = {centre[0] + std::cos(angle) * radius, centre[1] + radius * 0.45f,
+                centre[2] + std::sin(angle) * radius};
+            unsigned kept = 0;
+            unsigned at_coarsest = 0;
+            unsigned long long tri_pick = 0;
+            unsigned long long tri_coarse = 0;
+            std::map<std::uint32_t, unsigned> histogram;
+            for (const Visual& visual : level.visuals)
+            {
+                if (visual.type != 11 || !visual.has_container || visual.i_count == 0)
+                    continue;
+                if (!visual.has_swi_id || visual.swi_id >= geom.swis.size())
+                    continue;
+                const SwiItem& item = geom.swis[visual.swi_id];
+                if (item.window_count == 0 ||
+                    item.first_window + item.window_count > geom.swi_windows.size())
+                    continue;
+
+                const float dx = eye[0] - visual.bs_center[0];
+                const float dy = eye[1] - visual.bs_center[1];
+                const float dz = eye[2] - visual.bs_center[2];
+                const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (visual_too_small(visual.bs_radius, distance, screen, 3.5f) || distance > 2000.0f)
+                    continue;
+
+                ++kept;
+                const std::uint32_t index =
+                    swi_window_for_lod(item.window_count, engine_lod(visual.bs_radius, distance));
+                tri_pick += geom.swi_windows[item.first_window + index].num_tris;
+                tri_coarse +=
+                    geom.swi_windows[item.first_window + item.window_count - 1].num_tris;
+                if (index + 1 == item.window_count)
+                    ++at_coarsest;
+                ++histogram[index];
+            }
+            std::string used;
+            for (const auto& entry : histogram)
+            {
+                char piece[32];
+                std::snprintf(piece, sizeof(piece), "%s%u:%u", used.empty() ? "" : ", ",
+                    entry.first, entry.second);
+                used += piece;
+            }
+            std::printf("  %8.1f %6u %11llu %11llu %+8lld %8u/%-5u  %s\n", double(degree), kept,
+                tri_pick, tri_coarse, (long long)tri_pick - (long long)tri_coarse, at_coarsest, kept,
+                used.c_str());
+        }
+        std::printf("  note tri(pick) is what a per-instance window pick would submit; tri(coarse) is"
+                    " today's fixed last window\n");
     }
 
     std::printf("level-verify: %d checks, %d failures\n", g_checks, g_failures);

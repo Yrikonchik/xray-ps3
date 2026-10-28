@@ -20,10 +20,11 @@
  *      window per visual from the camera distance, MT0 draws the whole range.
  *   6. MT7/MT11 trees are model-space models shared by many instances, placed by
  *      their OGF_TREEDEF2 matrix: one draw per instance (surviving the engine's
- *      SSA rule), with the matrix folded into the MVP constant. They get the
- *      engine's per-vertex flora lighting (tree_wave.vs formula) from a dedicated
- *      36-byte vertex buffer, their own vertex/fragment programs and the
- *      per-instance c_scale/c_bias/c_sun constants (STATUS steps 36-39).
+ *      SSA rule), with the matrix as a per-draw uniform and the view-projection
+ *      uploaded once per frame. They get the engine's per-vertex flora lighting
+ *      (tree_wave.vs formula) and wind displacement from a dedicated 40-byte
+ *      vertex buffer, their own vertex/fragment programs and the per-instance
+ *      c_scale/c_bias/c_sun constants (STATUS steps 36-39, 46).
  *   7. both passes apply the R1 weather fog (STATUS step 41): a per-vertex
  *      linear factor from the camera depth, the weather colour and the engine's
  *      near/far relation, with the demo's view distance.
@@ -41,14 +42,14 @@
  * Memory budget (720p), measured against the meter in the log:
  *   2 x 3.5 MiB colour + 3.5 MiB depth      = 10.5 MiB RSX
  *   geometry: 23.3 MiB float vertices + 18.4 MiB indices = 41.7 MiB RSX
- *     + 10.05 MB (9.59 MiB) dedicated tree vertices (279,266 x 36 B)
+ *     + 11.17 MB (10.65 MiB) dedicated tree vertices (279,266 x 40 B)
  *   textures: 254 base textures with their mip chains (34.3 MiB at level 0,
  *     measured on hardware, plus ~25 % for the smaller levels). The lightmaps
  *     are not uploaded yet (DEMO.md 2b) and would add ~26 MiB.
  *   1 MiB command buffer + 8 MiB host       = 9 MiB main
  *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging
  *     + 2 MiB geometry staging + 1.31 MiB float vertices
- *     + 10.05 MB (9.59 MiB) tree vertex staging = 28.9 MiB main
+ *     + 11.17 MB (10.65 MiB) tree vertex staging = 30.0 MiB main
  *
  * Output goes to stdout and /dev_hdd0/tmp/ps3_demo.log.
  */
@@ -282,6 +283,18 @@ constexpr float kTreeMaxDistance = 2000.0f;
  * cards, alpha-reference surfaces). The engine gets the flag from the shader /
  * blender; without a shader library the demo reads the level's shader name. */
 constexpr float kAlphaTestRef = 0.5f;
+
+/* PS3-DEMO: 46 - the flora wind (R1 tree_wave.vs). weather_default_09 carries
+ * no tree keys, so the engine defaults apply (Environment.h:186-189):
+ * m_fTreeAmplitude .005, m_fTreeSpeed 1.0, m_fTreeRotation 10.0,
+ * m_fTreeWave (.1,.01,.11). FTreeVisual_quant is 2048 (FTreeVisual.h:74-75),
+ * so consts.x = 1/2048. The time is the demo's monotonic clock: this is a
+ * picture/behaviour measurement, not a save-game clock. */
+constexpr float kWindAmplitude = 0.005f;
+constexpr float kWindSpeed = 1.0f;
+constexpr float kWindRotation = 10.0f;
+constexpr float kWindWave[3] = {0.1f, 0.01f, 0.11f};
+constexpr float kTwoPi = 6.283185307179586f;
 
 /* PS3-DEMO: 18 - the flora lighting environment (STATUS step 39).
  *
@@ -1195,13 +1208,14 @@ rsxProgramConst* g_alpha_test_const = nullptr;
 rsxProgramConst* g_fog_colour_const = nullptr;
 
 /* PS3-DEMO: 18 - the tree pass's own pair. It needs the model matrix as well as
- * the MVP (the lighting normal is in world space but the vertices are model
- * space), the per-instance flora constants and the per-frame environment. */
+ * the view-projection (the wind displacement is in world space and the lighting
+ * normal is too, while the vertices are model space), the per-instance flora
+ * constants, the per-frame environment and the per-frame wind constants. */
 rsxVertexProgram* g_tree_vpo = nullptr;
 rsxFragmentProgram* g_tree_fpo = nullptr;
 u32 g_tree_vp_ucode_size = 0;
 void* g_tree_vp_ucode = nullptr;
-rsxProgramConst* g_tree_mvp_const = nullptr;
+rsxProgramConst* g_tree_view_proj_const = nullptr;
 rsxProgramConst* g_tree_model_const = nullptr;
 rsxProgramConst* g_tree_c_scale_const = nullptr;
 rsxProgramConst* g_tree_c_bias_const = nullptr;
@@ -1211,9 +1225,13 @@ rsxProgramConst* g_tree_sun_colour_const = nullptr;
 rsxProgramConst* g_tree_sun_dir_const = nullptr;
 rsxProgramConst* g_tree_ambient_const = nullptr;
 rsxProgramConst* g_tree_fog_plane_const = nullptr;
+rsxProgramConst* g_tree_wave_const = nullptr;
+rsxProgramConst* g_tree_wind_const = nullptr;
+rsxProgramConst* g_tree_consts_const = nullptr;
 rsxProgramAttrib* g_tree_texcoord_attrib = nullptr;
 rsxProgramAttrib* g_tree_normal_attrib = nullptr;
 rsxProgramAttrib* g_tree_hemi_attrib = nullptr;
+rsxProgramAttrib* g_tree_frac_attrib = nullptr;
 u32 g_tree_position_attrib = GCM_VERTEX_ATTRIB_POS;
 u32 g_tree_fp_ucode_size = 0;
 void* g_tree_fp_ucode = nullptr;
@@ -1385,7 +1403,7 @@ bool init_shaders()
     g_tree_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(tree_vpo));
     g_tree_fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(tree_fpo));
     rsxVertexProgramGetUCode(g_tree_vpo, &g_tree_vp_ucode, &g_tree_vp_ucode_size);
-    g_tree_mvp_const = rsxVertexProgramGetConst(g_tree_vpo, "mvp");
+    g_tree_view_proj_const = rsxVertexProgramGetConst(g_tree_vpo, "view_projection");
     g_tree_model_const = rsxVertexProgramGetConst(g_tree_vpo, "model");
     g_tree_c_scale_const = rsxVertexProgramGetConst(g_tree_vpo, "c_scale");
     g_tree_c_bias_const = rsxVertexProgramGetConst(g_tree_vpo, "c_bias");
@@ -1395,31 +1413,40 @@ bool init_shaders()
     g_tree_sun_dir_const = rsxVertexProgramGetConst(g_tree_vpo, "L_sun_dir_w");
     g_tree_ambient_const = rsxVertexProgramGetConst(g_tree_vpo, "L_ambient");
     g_tree_fog_plane_const = rsxVertexProgramGetConst(g_tree_vpo, "fog_plane");
+    g_tree_wave_const = rsxVertexProgramGetConst(g_tree_vpo, "wave");
+    g_tree_wind_const = rsxVertexProgramGetConst(g_tree_vpo, "wind");
+    g_tree_consts_const = rsxVertexProgramGetConst(g_tree_vpo, "consts");
 
     g_tree_texcoord_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexTexCoord");
     g_tree_normal_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexNormal");
     g_tree_hemi_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexHemi");
+    g_tree_frac_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexFrac");
     const rsxProgramAttrib* const tree_position = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexPosition");
     if (tree_position == nullptr || g_tree_texcoord_attrib == nullptr || g_tree_normal_attrib == nullptr ||
-        g_tree_hemi_attrib == nullptr)
+        g_tree_hemi_attrib == nullptr || g_tree_frac_attrib == nullptr)
     {
-        emit("[ps3] shaders: the tree program is missing vertexPosition, vertexTexCoord, vertexNormal or vertexHemi\n");
+        emit("[ps3] shaders: the tree program is missing vertexPosition, vertexTexCoord, vertexNormal, "
+             "vertexHemi or vertexFrac\n");
         return false;
     }
     g_tree_position_attrib = tree_position->index;
 
-    if (g_tree_mvp_const == nullptr || g_tree_model_const == nullptr || g_tree_c_scale_const == nullptr ||
+    if (g_tree_view_proj_const == nullptr || g_tree_model_const == nullptr || g_tree_c_scale_const == nullptr ||
         g_tree_c_bias_const == nullptr || g_tree_c_sun_const == nullptr || g_tree_hemi_const == nullptr ||
         g_tree_sun_colour_const == nullptr || g_tree_sun_dir_const == nullptr || g_tree_ambient_const == nullptr ||
-        g_tree_fog_plane_const == nullptr)
+        g_tree_fog_plane_const == nullptr || g_tree_wave_const == nullptr || g_tree_wind_const == nullptr ||
+        g_tree_consts_const == nullptr)
     {
-        emit("[ps3] shaders: a tree vertex uniform is missing (mvp %d model %d c_scale %d c_bias %d c_sun %d "
-             "L_hemi_color %d L_sun_color %d L_sun_dir_w %d L_ambient %d fog_plane %d)\n",
-            g_tree_mvp_const != nullptr ? 1 : 0, g_tree_model_const != nullptr ? 1 : 0,
+        emit("[ps3] shaders: a tree vertex uniform is missing (view_projection %d model %d c_scale %d c_bias %d "
+             "c_sun %d L_hemi_color %d L_sun_color %d L_sun_dir_w %d L_ambient %d fog_plane %d wave %d wind %d "
+             "consts %d)\n",
+            g_tree_view_proj_const != nullptr ? 1 : 0, g_tree_model_const != nullptr ? 1 : 0,
             g_tree_c_scale_const != nullptr ? 1 : 0, g_tree_c_bias_const != nullptr ? 1 : 0,
             g_tree_c_sun_const != nullptr ? 1 : 0, g_tree_hemi_const != nullptr ? 1 : 0,
             g_tree_sun_colour_const != nullptr ? 1 : 0, g_tree_sun_dir_const != nullptr ? 1 : 0,
-            g_tree_ambient_const != nullptr ? 1 : 0, g_tree_fog_plane_const != nullptr ? 1 : 0);
+            g_tree_ambient_const != nullptr ? 1 : 0, g_tree_fog_plane_const != nullptr ? 1 : 0,
+            g_tree_wave_const != nullptr ? 1 : 0, g_tree_wind_const != nullptr ? 1 : 0,
+            g_tree_consts_const != nullptr ? 1 : 0);
         return false;
     }
 
@@ -1448,10 +1475,10 @@ bool init_shaders()
 
     environment_sun_dir(kEnvSunAltitude, kEnvSunHeading, g_tree_sun_dir);
     emit("[ps3] shaders: tree vp microcode %u bytes, fp %u bytes; attribs position %u texcoord %u normal %u "
-         "hemi %u; unit diffuse %u\n",
+         "hemi %u frac %u; unit diffuse %u\n",
         (unsigned)g_tree_vp_ucode_size, (unsigned)g_tree_fp_ucode_size, (unsigned)g_tree_position_attrib,
         (unsigned)g_tree_texcoord_attrib->index, (unsigned)g_tree_normal_attrib->index,
-        (unsigned)g_tree_hemi_attrib->index, (unsigned)g_tree_texture_unit);
+        (unsigned)g_tree_hemi_attrib->index, (unsigned)g_tree_frac_attrib->index, (unsigned)g_tree_texture_unit);
     emit("[ps3] shaders: tree environment ambient (%.4f %.4f %.4f), hemi (%.4f %.4f %.4f), "
          "sun (%.3f %.3f %.3f), sun_dir (%.4f %.4f %.4f)\n",
         kEnvAmbient[0], kEnvAmbient[1], kEnvAmbient[2], kEnvHemi[0], kEnvHemi[1], kEnvHemi[2],
@@ -2241,14 +2268,16 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
      * own OGF_TREEDEF2 transform: 79 MT7 models and 97 MT11 models, 546,540
      * indices (1,067 KiB; MT11 draws only its coarsest window), rather than the
      * per-instance copies. MT11 draws
-     * the *coarsest* window: the demo orbit is >= 1.5 km from every tree it keeps,
-     * where the engine's LOD pick is the last window (level-verify measures 411 of
-     * 411 at the coarsest for MT2 at this range). MT7 has no LOD data at all, so
+     * the *coarsest* window: step 46 measured every kept MT11 instance at the
+     * demo orbit (8 azimuths, 154..375 kept) and the engine's LOD pick was the
+     * last window 100% of the time, with zero triangle delta against a fixed
+     * coarsest - so multi-window LOD is deferred. MT7 has no LOD data at all, so
      * its models are drawn whole.
      *
-     * PS3-DEMO: 18 - the same model ranges are also repacked into a dedicated
-     * 36-byte tree vertex buffer (STATUS step 37: 279,266 vertices in 176 models,
-     * 10.05 MB / 9.59 MiB). The indices are already v_base-relative, so they address a
+     * PS3-DEMO: 18/46 - the same model ranges are also repacked into a dedicated
+     * 40-byte tree vertex buffer (STATUS steps 37/46: 279,266 vertices in 176
+     * models, 11.17 MB / 10.65 MiB; step 46 added the wind fraction). The indices
+     * are already v_base-relative, so they address a
      * model's own first vertex; the model's new base is therefore applied to the
      * vertex attribute offset, not added to the u16 index (162 of the 176 models
      * start past 65,535 in the packed buffer - measured on l01_escape). */
@@ -2456,9 +2485,9 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             return false;
         }
 
-        /* PS3-DEMO: 18 - repack this buffer's tree-model ranges into the dedicated
-         * 36-byte tree buffer. The payload is shared, so this is the one place
-         * that has the swapped bytes; each model is converted once. */
+        /* PS3-DEMO: 18/46 - repack this buffer's tree-model ranges into the
+         * dedicated 40-byte tree buffer. The payload is shared, so this is the
+         * one place that has the swapped bytes; each model is converted once. */
         for (const TreeModel& model : tree_models)
         {
             if (model.vb_index != i || tree_vertex_cpu == nullptr)
@@ -2613,7 +2642,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         total_uploaded += bytes;
     }
 
-    /* PS3-DEMO: 18 - the dedicated tree vertex buffer: 279,266 x 36 B = 10.05 MB (9.59 MiB).
+    /* PS3-DEMO: 18/46 - the dedicated tree vertex buffer: 279,266 x 40 B = 11.17 MB (10.65 MiB).
      * tree_plan's vertex offsets were model-relative until here. */
     std::uint32_t tree_vertex_rsx_base = 0;
     std::uint32_t tree_vertex_rsx_bytes = 0;
@@ -2835,7 +2864,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     u32 trees_by_texture = 0;
     for (TreeDraw& tree : tree_plan)
     {
-        /* PS3-DEMO: 18 - the tree vertices now live in the dedicated 36-byte
+        /* PS3-DEMO: 18/46 - the tree vertices now live in the dedicated 40-byte
          * buffer, and tree.vertex_offset was made absolute when that block was
          * uploaded. The indices stay model-relative (0..v_count-1), so binding
          * the model's first vertex here is the whole offset (no v_base: that was
@@ -3192,22 +3221,36 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         }
     }
 
-    /* PS3-DEMO: 12/18 - the trees, after the world-space geometry. One draw per
-     * surviving instance: the model's vertices are shared and model space. The
-     * pass switches to its own vertex/fragment programs (the level pair is left
-     * untouched) and uploads the per-instance flora constants and the model
-     * matrix, plus the environment constants once per frame.
-     * rsxSetVertexProgramParameter emits FIFO-ordered VP_UPLOAD_CONST commands
-     * (librsx commands_impl.h:759), so changing them between draws is safe. */
+    /* PS3-DEMO: 12/18/46 - the trees, after the world-space geometry. One draw
+     * per surviving instance: the model's vertices are shared and model space.
+     * The pass switches to its own vertex/fragment programs (the level pair is
+     * left untouched) and uploads the per-instance flora constants and the model
+     * matrix, plus the view-projection, environment and wind constants once per
+     * frame. rsxSetVertexProgramParameter emits FIFO-ordered VP_UPLOAD_CONST
+     * commands (librsx commands_impl.h:759), so changing them between draws is
+     * safe. */
     const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (!trees.empty())
     {
+        /* FTreeVisual_setup::calculate(): wind = (sin,0,cos) * amplitude, wave
+         * divided by 2*pi, consts = 1/quant. */
+        const float wind_time = (float)((double)now_us() * 1.0e-6);
+        const float tm_rot = kTwoPi * wind_time / kWindRotation;
+        const float wind[4] = {sinf(tm_rot) * kWindAmplitude, 0.0f, cosf(tm_rot) * kWindAmplitude, 0.0f};
+        const float wave[4] = {kWindWave[0] / kTwoPi, kWindWave[1] / kTwoPi, kWindWave[2] / kTwoPi,
+            wind_time * kWindSpeed / kTwoPi};
+        const float consts[4] = {1.0f / ps3geom::kTreeWindQuant, 1.0f / ps3geom::kTreeWindQuant, 0.0f, 0.0f};
+
         rsxLoadVertexProgram(g_context, g_tree_vpo, g_tree_vp_ucode);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_view_proj_const, view_projection.m);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_ambient_const, kEnvAmbient);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_hemi_const, kEnvHemi);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_colour_const, kEnvSun);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_dir_const, g_tree_sun_dir);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_fog_plane_const, fog_plane);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_wave_const, wave);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_wind_const, wind);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_consts_const, consts);
 
         /* Its own fragment-constant buffer: fog_color once per frame, alphaTest
          * off until a flora material asks for it (the draws are sorted by flag). */
@@ -3256,15 +3299,13 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         /* The OGF_TREEDEF2 matrix is row-major with the position in row 3 and is
          * applied as a row vector (p * M) - that is the convention level-verify
          * proves against the OGF_HEADER bbox. The vertex program does
-         * mul(mvp, p) (column), so the model matrix is its transpose before it is
-         * composed with the view-projection (ps3geom::tree_model_matrix). Using M
-         * directly leaves the translation in the w row, w runs through zero
-         * inside a triangle and the geometry stretches across the level - the
-         * step-29 stripes. The same model matrix rotates the normal. */
+         * mul(model, p) (column), so the model matrix is its transpose before
+         * upload (ps3geom::tree_model_matrix). Using M directly leaves the
+         * translation in the w row, w runs through zero inside a triangle and
+         * the geometry stretches across the level - the step-29 stripes. The same
+         * matrix rotates the normal and gives the wind its base height. */
         Mat4 model;
         ps3geom::tree_model_matrix(tree.xform, model.m);
-        const Mat4 mvp = mat4_multiply(view_projection, model);
-        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_mvp_const, mvp.m);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_model_const, model.m);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_c_scale_const, tree.c_scale);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_c_bias_const, tree.c_bias);
@@ -3277,6 +3318,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxBindVertexArrayAttrib(g_context, (u8)g_tree_normal_attrib->index, 0, tree.vertex_offset + 20,
             kTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
         rsxBindVertexArrayAttrib(g_context, (u8)g_tree_hemi_attrib->index, 0, tree.vertex_offset + 32,
+            kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_tree_frac_attrib->index, 0, tree.vertex_offset + 36,
             kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
         rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, tree.index_offset, tree.index_count, GCM_INDEX_TYPE_16B,
             GCM_LOCATION_RSX);

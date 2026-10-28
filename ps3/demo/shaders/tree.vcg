@@ -1,17 +1,17 @@
 // Vertex program for the demo's instanced trees (MT7/MT11).
 //
-// This is the demo's own implementation of the R1 flora lighting formula
-// (X-Ray SDK 0.4: gamedata/shaders/r1/tree_wave.vs + r1/common.h). The
-// derivation is recorded in docs/ps3/STATUS.md step 36; no SDK source is
-// copied here.
+// This is the demo's own implementation of the R1 flora lighting and wind
+// formulas (X-Ray SDK 0.4: gamedata/shaders/r1/tree_wave.vs + r1/common.h). The
+// derivations are recorded in docs/ps3/STATUS.md steps 36 and 46; no SDK source
+// is copied here.
 //
-// Per vertex the demo's tree layout is 36 bytes (ps3/geom/vertex_repack.h):
+// Per vertex the demo's tree layout is 40 bytes (ps3/geom/vertex_repack.h):
 //   position float3 at 0, diffuse UV float2 at 12, decoded normal float3 at 20,
-//   L_base (the packed normal's alpha) float at 32.
+//   L_base (the packed normal's alpha) float at 32, wind fraction float at 36.
 //
-// Per draw: mvp (view * model) and the model matrix for the normals, because
-// the lighting uses world-space N but the vertices are model space. Per
-// instance: c_scale/c_bias/c_sun. Per frame: the environment descriptor.
+// Per draw: the model matrix (world position and normals). Per instance:
+// c_scale/c_bias/c_sun. Per frame: view-projection, the environment descriptor,
+// the fog plane and the wind constants.
 //
 //   L_base   = hemi (the normal's alpha)
 //   L_unpack = c_scale * L_base + c_bias
@@ -25,8 +25,20 @@
 // ps_r__Tree_SBC = 1.5 - that is already folded into c_scale/c_bias/c_sun on
 // the PPU.
 //
-// Fog is the same per-vertex factor as the level pass, but the tree vertices are
-// model space, so it uses the world position from the model matrix.
+// Wind (tree_wave.vs): the world-space position is displaced before the
+// view-projection and the fog factor, so the sway and the fog agree:
+//   dp     = calc_cyclic(wave.w + dot(world, wave.xyz))
+//   H      = world.y - model translation y
+//   frac   = vertexFrac * consts.x             (consts.x = 1/2048)
+//   shift  = wind.xz * H * dp * frac
+// calc_cyclic and calc_xz_wave are the SDK's two-line helpers, written out.
+
+float calc_cyclic(float x)
+{
+	float phase = x - floor(x);              // frac(x), also for negative x
+	float f = 2.8284271f * phase - 1.4142136f;
+	return f * f - 1.0f;
+}
 
 void main
 (
@@ -34,8 +46,9 @@ void main
 	float2 vertexTexCoord : TEXCOORD0,
 	float3 vertexNormal : NORMAL,
 	float vertexHemi : TEXCOORD1,
+	float vertexFrac : TEXCOORD2,
 
-	uniform float4x4 mvp,
+	uniform float4x4 view_projection,
 	uniform float4x4 model,
 	uniform float4 c_scale,
 	uniform float4 c_bias,
@@ -45,6 +58,9 @@ void main
 	uniform float3 L_sun_dir_w,
 	uniform float3 L_ambient,
 	uniform float4 fog_plane,
+	uniform float4 wave,
+	uniform float4 wind,
+	uniform float4 consts,
 
 	out float4 oPosition : POSITION,
 	out float2 oTexCoord : TEXCOORD0,
@@ -52,8 +68,15 @@ void main
 	out float oFog : TEXCOORD2
 )
 {
-	float4 world = mul(model, float4(vertexPosition, 1.0f));
-	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
+	float4 world4 = mul(model, float4(vertexPosition, 1.0f));
+	float base = mul(model, float4(0.0f, 0.0f, 0.0f, 1.0f)).y;
+	float dp = calc_cyclic(wave.w + dot(world4.xyz, wave.xyz));
+	float H = world4.y - base;
+	float frac = vertexFrac * consts.x;
+	float2 shift = wind.xz * (H * dp) * frac;
+	float4 world = float4(world4.x + shift.x, world4.y, world4.z + shift.y, 1.0f);
+
+	oPosition = mul(view_projection, world);
 	oTexCoord = vertexTexCoord;
 	oFog = dot(world, fog_plane);
 
@@ -63,5 +86,5 @@ void main
 	float3 L_hemi = L_hemi_color.xyz * L_unpack.w;
 	float3 L_sun = L_sun_color * (0.25f + 0.75f * dot(N, -L_sun_dir_w)) *
 		(L_base * c_sun.x + c_sun.y);
-	oColor = float4(L_unpack.xyz + L_hemi + L_sun + L_ambient, 1.0f);
+	oColor = float4(L_unpack.rgb + L_hemi + L_sun + L_ambient, 1.0f);
 }
