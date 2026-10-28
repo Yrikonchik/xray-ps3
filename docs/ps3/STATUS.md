@@ -3813,3 +3813,39 @@ per-instance `c_scale`/`c_bias`/`c_sun` plus the environment constants (from the
 weather preset), a fragment program that multiplies the diffuse by the vertex
 colour (`vert.ps` semantics, x2, alpha kept for the test), the tree vertex
 buffer above, and the index re-rebase.
+
+## 2026-10-28 - Milestone 6, step 38: backface culling works, and buys nothing (the 2x was an illusion)
+
+The step-35 probe ran with the camera frozen and the stride fixed; only the cull
+state changed. Coverage per 120 frames, same shot:
+
+    phase 1  cull off,  front CCW   408128 px  44.3 %   draw 3.34 ms
+    phase 2  cull back, front CCW   408127 px  44.3 %   draw 3.34 ms
+    phase 3  cull back, front CW     17545 px   1.9 %   draw 3.34 ms
+    phase 4  cull front,front CCW    17545 px   1.9 %   draw 3.34 ms
+
+Three conclusions, all clean:
+
+1. **The winding is CCW-front and consistent.** Culling back faces with
+   `GCM_FRONTFACE_CCW` removes exactly **one pixel** in the whole frame, i.e. the
+   visible geometry is (almost) entirely front-facing. That is the level being a
+   heightmap seen from above plus two-sided tree cards; the closed props' back
+   faces are below the noise floor at this camera.
+2. **The step-17 "both cull modes remove the level" is explained.** Its phases
+   were only ever the *wrong* pair - cull back with CW and cull front with CCW -
+   both of which cull everything. The right pair (back + CCW) was never tried;
+   the step-22 lesson about varying two things per phase cost that step its
+   answer, not the hardware.
+3. **There is no 2x to win.** Draw time is 3.34 ms in every phase and the
+   coverage is identical, so backface culling is free but worthless for this
+   level and camera. The old estimate "culling is 2x" assumed half the drawn
+   triangles were back-facing; at 47 % screen coverage they are not.
+
+So culling is *correct* with `GCM_CULL_BACK` + `GCM_FRONTFACE_CCW` and can be
+enabled without changing the picture; it is left off because it saves nothing and
+two-sided cards are then at the mercy of the winding. The performance levers that
+remain are not culling: the frame is 59.9 fps at 653-994 k triangles, and the
+visual levers are the tree lighting (step 37 data, step 39 plan) and fog.
+
+Package unchanged by this run's analysis: `ps3_demo.gnpdrm.pkg` 729,328 B
+(the step-37 build; the culling probe build was 726,896 B).
