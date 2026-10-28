@@ -69,6 +69,35 @@ constexpr float kLightmapUVScale = 1.0f / 32768.0f;
 bool repack_vertices(const std::uint8_t* payload, std::size_t size, const VertexBuffer& buffer,
                      std::vector<FloatVertex>& out, std::string& error);
 
+// One tree-model vertex as the flora vertex program needs it: the same position
+// and diffuse UV as FloatVertex, plus the **packed normal** (D3DCOLOR, decoded
+// to -1..1 with the engine's unpack_normal = 2*v-1) and its alpha, which is the
+// per-vertex hemisphere base `L_base` (xrRender's tree_wave.vs: `v.nc.w`).
+// 36 bytes: position 0, uv 12, normal 20, hemi 32.
+//
+// The vertices are model space; OGF_TREEDEF2 places the instance (see
+// tree_model_matrix). Fails when the declaration has no NORMAL D3DCOLOR, i.e.
+// the buffer cannot be drawn through the flora program.
+struct TreeVertex
+{
+    float position[3];
+    float uv[2];
+    float normal[3];
+    float hemi;
+};
+
+constexpr std::uint32_t kTreeVertexStride = 36;
+
+static_assert(sizeof(TreeVertex) == kTreeVertexStride, "the flora vertex program binds 36 bytes per vertex");
+
+// Repacks `count` vertices starting at `first` of a tree model out of a payload
+// that is already in big-endian order. The range form is what the demo needs:
+// tree models share their vertex buffers, and only the models are uploaded to
+// the dedicated tree buffer (176 models, not 4,510 instances).
+bool repack_tree_vertices(const std::uint8_t* payload, std::size_t size, const VertexBuffer& buffer,
+                          std::uint32_t first, std::uint32_t count, std::vector<TreeVertex>& out,
+                          std::string& error);
+
 } // namespace ps3geom
 
 #endif // PS3GEOM_VERTEX_REPACK_H

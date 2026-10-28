@@ -450,6 +450,10 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
                 Cursor s = part.payload;
                 for (float& value : info.tree_xform)
                     value = s.f32();
+                for (float& value : info.tree_scale)
+                    value = s.f32();
+                for (float& value : info.tree_bias)
+                    value = s.f32();
                 if (!s.ok)
                     return fail(error, "fsL_VISUALS: truncated OGF_TREEDEF2");
                 info.has_treedef = true;
