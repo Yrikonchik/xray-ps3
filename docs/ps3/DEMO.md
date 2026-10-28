@@ -373,3 +373,19 @@ screenshot.
 
 Replaced by: the engine's `CBlender` alpha flags (`bALPHATEST`, alpha-ref), which
 also tell blending apart from cut-out.
+
+## 16. Cut-out textures clamp the sampler's max LOD
+
+`ps3/demo/main.cpp`: a DXT1 block only carries 1-bit alpha while it stays in the
+3-colour + transparent mode; a mip level that recompresses it as 4-colour is
+opaque, and a leaf card then goes solid at distance. For each of the 9 textures
+measured as cut-outs (entry 15), the upload walks the mip chain with
+`ps3tex::alpha_coverage()` and records the last level that still keeps the
+cut-out; `bind_texture()` sets the sampler's max LOD to it.
+
+Cost: if the cut-out dies by mip 1 the clamp would be level 0, i.e. no filtering
+at all (shimmer), so that case is only logged and the sampler is left alone.
+Regenerating alpha-preserving mips is the real fix and is not done.
+
+Replaced by: the engine's texture pipeline, which builds mips with the alpha
+mode the material asks for.

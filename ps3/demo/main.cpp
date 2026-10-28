@@ -884,6 +884,10 @@ struct Texture
      * how much of the texture is an alpha cut-out (ps3tex::alpha_coverage). 0 for
      * lightmaps and for textures without alpha. */
     float alpha_cut = 0.0f;
+    /* PS3-DEMO: 16 - the coarsest mip whose alpha is still a cut-out. The
+     * sampler's max LOD is clamped to it, because a DXT1 block that drops to
+     * the 4-colour mode makes a leaf card solid at distance. 12 = no clamp. */
+    u16 max_lod = 12;
     std::string alias; // fsgame alias it was opened under ($game_textures$ / $game_levels$)
     std::string path;  // as resolved, for logging and the byte-order check
 };
@@ -1410,6 +1414,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
          * mask; measuring it here answers that from the data instead of guessing
          * from the shader name. Level 0 only: that is what the name says. */
         float alpha_cut = 0.0f;
+        u16 max_lod = 12; // no clamp until a cut-out is found to need one
         if (which == 0 && instanced_shader[shader] && ps3tex::is_compressed(header.format))
         {
             ps3tex::AlphaCoverage coverage;
@@ -1418,7 +1423,51 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
                 coverage.texels != 0)
                 alpha_cut = float(coverage.transparent) / float(coverage.texels);
             if (alpha_cut > 0.02f)
+            {
                 ++cutout_textures;
+                /* PS3-DEMO: 16 - follow the cut-out down the chain. The level is
+                 * "still a cut-out" while at least a quarter of level 0's share
+                 * survives; the last such level becomes the sampler's max LOD. */
+                std::uint32_t last_cut_level = 0;
+                for (std::uint32_t level = 1; level < layout.level_count && level < ps3tex::kMaxChainLevels; ++level)
+                {
+                    const std::size_t offset = layout.dds_offset[level];
+                    if (offset >= layout.dds_total)
+                        break;
+                    ps3tex::Header level_header = header;
+                    level_header.width = std::max(1u, header.width >> level);
+                    level_header.height = std::max(1u, header.height >> level);
+                    level_header.mip_count = 1;
+                    ps3tex::AlphaCoverage level_coverage;
+                    if (!ps3tex::alpha_coverage(level_header,
+                            static_cast<const std::uint8_t*>(staging) + offset, layout.dds_total - offset,
+                            level_coverage) ||
+                        level_coverage.texels == 0)
+                        break;
+                    const float share =
+                        float(level_coverage.transparent) / float(level_coverage.texels);
+                    if (share < 0.25f * alpha_cut)
+                        break;
+                    last_cut_level = level;
+                }
+                if (last_cut_level + 1 < layout.level_count)
+                {
+                    /* Clamping to level 0 (the cut-out dies by mip 1) would trade
+                     * the solid look for full aliasing, so that case is only
+                     * logged; anything later is a safe clamp. */
+                    if (last_cut_level >= 1)
+                    {
+                        max_lod = (u16)last_cut_level;
+                        emit("[ps3] texture %s: the alpha cut-out is gone by mip %u, max lod %u\n",
+                            path.c_str(), (unsigned)(last_cut_level + 1), (unsigned)last_cut_level);
+                    }
+                    else
+                    {
+                        emit("[ps3] texture %s: the alpha cut-out is already gone by mip 1 (solid at distance)\n",
+                            path.c_str());
+                    }
+                }
+            }
         }
 
         /* PS3-DEMO: bring-up probe. Which channel carries the light? The real
@@ -1514,6 +1563,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         texture.height = (u16)header.height;
         texture.mip_count = mip_count;
         texture.alpha_cut = alpha_cut;
+        texture.max_lod = max_lod;
         texture.alias = alias;
         texture.path = path;
 
@@ -1632,7 +1682,7 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
      * upload, and invalidating per bind (716 a frame) is what pushed the frame
      * time over the vsync step (60 -> 30 fps). It runs once after the uploads. */
     rsxLoadTexture(g_context, unit, &description);
-    rsxTextureControl(g_context, unit, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+    rsxTextureControl(g_context, unit, GCM_TRUE, 0 << 8, texture.max_lod << 8, GCM_TEXTURE_MAX_ANISO_1);
     rsxTextureFilter(g_context, unit, 0,
         texture.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_LINEAR, GCM_TEXTURE_LINEAR,
         GCM_TEXTURE_CONVOLUTION_QUINCUNX);
