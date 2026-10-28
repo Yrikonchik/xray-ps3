@@ -9,6 +9,11 @@
 //
 // mvp is built on the PPU as projection * view (row major, so mul(mvp, v)
 // applies view then projection), the same convention as the PSL1GHT sample.
+//
+// Fog: MT0/MT2 vertices are baked world space, so the per-vertex fog factor is
+// dot(float4(world, 1), fog_plane). The PPU builds fog_plane from the camera
+// forward and the engine's near/far relation; the fragment pass does the actual
+// lerp. Interpolating the factor is what D3D's vertex fog does.
 
 void main
 (
@@ -17,13 +22,16 @@ void main
 	float2 vertexLightmap : TEXCOORD1,
 
 	uniform float4x4 mvp,
+	uniform float4 fog_plane,
 
 	out float4 oPosition : POSITION,
 	out float2 oTexCoord : TEXCOORD0,
-	out float2 oLightmap : TEXCOORD1
+	out float2 oLightmap : TEXCOORD1,
+	out float oFog : TEXCOORD2
 )
 {
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
 	oTexCoord = vertexTexCoord;
 	oLightmap = vertexLightmap;
+	oFog = dot(float4(vertexPosition, 1.0f), fog_plane);
 }

@@ -3849,3 +3849,462 @@ visual levers are the tree lighting (step 37 data, step 39 plan) and fog.
 
 Package unchanged by this run's analysis: `ps3_demo.gnpdrm.pkg` 729,328 B
 (the step-37 build; the culling probe build was 726,896 B).
+
+## 2026-10-28 - Milestone 6, step 39: the trees use the engine's per-vertex lighting
+
+The demo half of the flora lighting (recipe: step 36; data: step 37). The level
+pass is untouched; the tree pass switches to its own programs and back.
+
+### What the demo does now
+
+- **Dedicated tree vertex buffer.** The 176 models (79 MT7 + 97 MT11) are
+  repacked once from the shared 32-byte level payload into the 36-byte
+  `ps3geom::TreeVertex` layout (position, diffuse UV, decoded normal, L_base):
+  **279,266 vertices, 10.05 MB / 9.59 MiB RSX**, plus a 10.05 MB cached staging
+  copy that is freed after the one upload. The shared 28-byte buffers still carry the tree
+  ranges too (they are part of level.geom), so this is an addition, not a
+  replacement.
+- **`tree.vcg`** implements the step-36 formula with per-draw `mvp` + `model`
+  (the lighting normal is world space but the vertices are model space) and
+  `c_scale`/`c_bias`/`c_sun`, plus per-frame `L_ambient`, `L_hemi_color`,
+  `L_sun_color`, `L_sun_dir_w`.
+- **`tree.fcg`** is `vert.ps`: `tex2D(s_base) * COLOR0 * 2`, alpha passed
+  through to the existing cut-out test. It has its own fragment-constant buffer
+  (alphaTest only), and the old demo-pass tree buffer is gone.
+- **Per-instance constants on the PPU** (`tree_lighting_constants`): both
+  `_5color` blocks are halved (FTreeVisual.cpp:56-66), multiplied by
+  `ps_r__Tree_SBC = 1.5`, and only the R1 bias gets `env.ambient` added
+  (FTreeVisual.cpp:158-163). `c_sun = (scale.sun, bias.sun)`.
+- **Environment**: `[default_weather_09]` (09:00) of the SDK's
+  `weathers/weather_default.ltx` - ambient 0.0775/0.07/0.0725, hemi
+  0.775/0.7/0.725, sun 0.50/0.47/0.415, sun_dir (-24, 291). l01_escape names the
+  `default` weather set; the demo has no clock, so one documented preset is the
+  honest stand-in. The direction is built with the engine's
+  `setHP(altitude, heading)` (Environment_misc.cpp:341, vector.cpp:415), giving
+  `sun_dir = (0.8529, -0.4067, 0.3274)` and `-L_sun_dir_w` the light direction.
+- `tools/ps3-shaders.sh` now compiles `tree.{vcg,fcg}` too; all four programs
+  are emitted into the committed `demo_shaders.c` (2,560 bytes of microcode).
+
+### The u16 correction (host, measured)
+
+Step 37's handoff said "tree indices only need re-rebasing by + new_model_base".
+That cannot be done with u16 in one 279k-vertex buffer: packing the 176 models in
+first-seen order puts **162 of them past 65,535 (max model base 276,970)**,
+measured on the real level. The source indices are already `v_base`-relative
+(0..v_count-1 of their model), so they stay that way; the model base is applied
+to the vertex attribute offset, exactly like the old `v_base`. Largest model is
+11,255 vertices, so u16 still addresses it. This keeps the tree index buffer at
+1,067 KiB (546,540 u16; MT11 draws only its coarsest window), not 2,134 KiB with
+u32.
+
+### Before/after, host only
+
+A temporary host probe (`/tmp/tree-light-probe`, not committed) applies the same
+formula to every tree instance/vertex of l01_escape with the weather_09 values:
+
+    raw diffuse factor      1.000 1.000 1.000
+    lit factor mean         0.862 0.780 0.801   (R G B)
+    luminance min/mean/max  0.356 0.814 2.210
+    luminance p05/p50/p95   0.517 0.774 1.257
+    darker / brighter       82.6 % / 17.4 %
+    negative components     0
+
+So the tree layer should get its own baked-lighting colour and be a little
+darker than the raw texture, not the flat unshaded leaves of step 35. This is the
+one variable the console run adds a picture for.
+
+### Build
+
+Clean: `ps3_demo` builds and packages. `ps3_demo.gnpdrm.pkg` **731,632 B**,
+`USRDIR/EBOOT.BIN` **716,016 B** (step 37: 729,328 B). The compiled program
+tables were checked on the host: the tree VP carries all four inputs and all
+nine uniforms the demo queries; the tree FP carries `diffuseMap` and
+`alphaTest`. A missing name would have made `init_shaders()` exit before frame 0.
+
+What the next console log should show, in order:
+
+- `shaders: tree vp microcode ... attribs position ... texcoord ... normal ...
+  hemi ...; unit diffuse ...`, then `shaders: tree environment ambient ...`
+  with the numbers above (not zero, not NaN).
+- `trees: 4510 instances, 176 models, 546540 indices, 1067 KiB; 279266
+  vertices, 9817 KiB`, then `trees: vertex buffer 9817 KiB at RSX offset ...`.
+- `trees: 4510 draws checked, 0 outside their buffers`.
+- the usual 5-second frame lines at 59.9 fps; tree draws/triangles unchanged
+  (the lighting is a constant/ALU change, not a geometry change). A small fps
+  or draw-time change is the only expected cost.
+- the screenshot: leaves/trunks should now carry the scene's warm/green light
+  instead of raw texture, still alpha-tested, still crisp at distance (the step
+  35 mip clamp is untouched).
+
+If the tree pass fails to link or a constant is wrong, the tree program will
+either not draw or paint garbage only on MT7/MT11 while the level stays correct;
+that separation is the point of switching programs for the tree pass only.
+
+## 2026-10-28 - Milestone 6, step 40: the tree lighting is confirmed on hardware; 59.9 fps
+
+The step-39 package ran on the SuperSlim. The tree lighting is correct: the user
+confirms foliage and trunks now carry the scene's light instead of raw diffuse.
+The log matches the host numbers line for line:
+
+    shaders: tree vp microcode 400 bytes, fp 208 bytes; attribs position 0 texcoord 8 normal 2 hemi 9; unit diffuse 0
+    shaders: tree environment ambient (0.0775 0.0700 0.0725), hemi (0.7750 0.7000 0.7250), sun (0.500 0.470 0.415), sun_dir (0.8529 -0.4067 0.3274)
+    trees: 4510 instances, 176 models, 546540 indices, 1067 KiB; 279266 vertices, 9817 KiB
+    trees: vertex buffer 9817 KiB at RSX offset 182247424, 176 models
+    trees: 4510 instances, 0 without a diffuse texture
+    alpha test: 23 of 751 draws, 4357 of 4510 tree instances (4357 by shader name, 0 more by texture cut-out)
+    trees: 4510 draws checked, 0 outside their buffers
+
+Performance is unchanged: frame 30 coverage **47.2 %** (434,881 of 921,600
+pixels), frame 300 **59.9 fps**, 1,166 draws, 785,087 triangles, 302 MT2 at the
+coarsest LOD, 381 texture binds, draw loop **3.92 ms of 16.7 ms**. The run
+finished after 2,976 frames and exited 0. The culling probe still reports the
+same phase coverage as step 38 (44.0 / 44.0 / 1.9 / 1.9 %), as it should - it is
+now drawing lit trees, but the cull answer does not change.
+
+One correction to step 39: the demo's tree index buffer is **546,540 indices
+(1,067 KiB)**, not the 5,645,397 full-i_count total; MT11 only copies its
+coarsest window. The u16 argument is unaffected (it is about the 279,266-vertex
+tree buffer, not the index count), and the corrected size is also what step 29
+had measured. The step-39 entry above is fixed.
+
+Package: `ps3_demo.gnpdrm.pkg` 731,632 B, `USRDIR/EBOOT.BIN` 716,016 B.
+
+### Next, in measured order
+
+1. **Fog** - the level and the trees still share no atmosphere at distance.
+   The engine's own numbers are known (Blender_Recorder_StandartBinding.cpp:
+   fog_plane/fog_params from `CurrentEnv.fog_near/fog_far`, fog_color from the
+   weather preset). The demo's orbit is ~1.09 km from the centre while the
+   weather preset's `fog_distance` is 350 m, so the real preset would fog the
+   whole level; the distance range needs a measured demo decision, not a guess.
+2. Real alpha blending for def_trans*/glass/wallmarks/lightplanes.
+3. MT11 multi-window LOD (the tree LOD is frozen to the coarsest window at load).
+4. Flora wind (wave/wind from the SDK's tree_wave.vs).
+
+## 2026-10-28 - Milestone 6, step 41: weather fog over the level and the trees
+
+The first of the remaining visual items: both the level and the trees now use
+the R1 weather fog, so they share an atmosphere at distance instead of staying
+equally sharp to the horizon.
+
+### Recipe
+
+The engine's R1 fog is the DX9 fixed-function stage fed by the vertex shader's
+`o.fog = calc_fogging(w_pos) = dot(w_pos, fog_plane)`
+(`r1/common.h`, `lmap.vs`, `tree_wave.vs`). The demo does the same explicitly:
+
+- both vertex programs compute the per-vertex factor from the world position and
+  a per-frame `fog_plane` (the tree program gets world position from `model`);
+- both fragment programs `lerp(fog_color.rgb, colour, saturate(fog))` after the
+  alpha test;
+- the marker's flat clip-space triangle skips fog via `flatColour.a = 1`,
+  because its per-vertex factor is meaningless.
+
+`fog_plane` is built on the PPU per frame from the camera forward and the
+engine's near/far relation:
+
+    factor = (far - dot(p - eye, forward)) / (far - near)
+           = dot(float4(p, 1), fog_plane)
+
+This is the same linear view-depth fog D3D's vertex fog stage produces. The
+engine derives its plane from `mFullTransform`; the demo's direct view-depth
+form differs only by the projection's near offset (~2.5 m at N = 5).
+
+Colour and density are the same `[default_weather_09]` used by the tree
+lighting: `fog_color = 0.478, 0.506, 0.545`, `fog_density = 0.9`,
+`fog_distance = 350`. R1 multiplies the colour by
+`ps_r1_fog_luminance = 1.1` in the DX9 fog stage
+(`dxEnvironmentRender.cpp:213-218`), so the screen colour is
+**(0.526, 0.557, 0.600)**. The shader uniform binder leaves it unscaled, but no
+R1 pixel shader reads it - the fog is the fixed-function stage - so the demo
+uses the screen value.
+
+### The one deliberate number: distance
+
+The weather's `fog_distance = 350 m` is the game's playable view distance. The
+demo orbit is 1.19 km from the centre and the level is 2.42 km across, so the
+faithful range would fog essentially everything. Host probe over all 7,782
+drawable visuals and tree instances, triangle-weighted over 32 orbit angles:
+
+    fog distance              mean fog factor   fully fogged   clear
+    weather 350 m                  0.1 %            99.7 %       0.0 %
+    1 x extent (2.42 km)          54.8 %             0.0 %       0.3 %
+    2 x extent (4.83 km)          82.1 %             0.0 %       1.7 %
+    fixed 800..4000 m             87.4 %             0.0 %      17.7 %
+
+`2 x extent` is used: near half clear, far edge ~47 % fog, nothing fully fogged.
+It is a documented demo scale of the same colour and density, not a new
+atmosphere. The engine's near/far relation is kept exactly
+(`Environment_misc.cpp:509-510`):
+
+    fog_near = (1 - 0.9) * 0.85 * 4834.8 = 411.0 m
+    fog_far  = 0.99 * 4834.8           = 4786.5 m
+
+The clear colour is deliberately **not** changed in this step, so fog is the
+only variable. The demo has no sky; if the far edge reads as a bright band
+against the dark clear colour, the next decision is the sky/clear colour, not
+the fog math.
+
+### Build
+
+Clean: `ps3_demo` builds and packages. `ps3_demo.gnpdrm.pkg` **732,528 B**,
+`USRDIR/EBOOT.BIN` **716,912 B**. The compiled tables were checked on the host:
+the level VP has `fog_plane`, the level FP `fog_color`; the tree VP has
+`fog_plane` (index 15), the tree FP `fog_color`; the fragment programs receive
+fog in TEXCOORD2 (the level FP's texcoord mask is 0x7, the tree's 0x5).
+
+What the next console log should show:
+
+- `fog: weather_09 colour (0.478 0.506 0.545) x1.1 = (0.526 0.557 0.600),
+  density 0.9, demo distance 4835 m (2 x extent) -> near 411.0 m, far 4786.5 m`
+- `shaders: fog uniforms ready (level plane 1 colour 1, tree plane 1 colour 1)`
+- the usual frame lines: the geometry and draw count are unchanged, so the fps
+  should stay at 59.9 and the draw loop around 3.9 ms. Fog adds one dot per
+  vertex and one lerp per pixel, which is inside the noise.
+- the screenshot: near half clear, far half fading to the weather's blue-grey;
+  the trees now sit in the same atmosphere as the ground instead of staying
+  equally sharp at the horizon.
+
+If the far edge is too hazy or too bright, the single knob is
+`kFogDistanceScale` (1.0 = heavier, 2.0 = this build, 3.0 = subtler); if the
+background band is the problem, the clear colour / sky is the next step.
+
+### Next, in measured order
+
+1. Real alpha blending for def_trans*/glass/wallmarks/lightplanes.
+2. MT11 multi-window LOD (the tree LOD is frozen to the coarsest window at load).
+3. Flora wind (wave/wind from the SDK's `tree_wave.vs`).
+
+## 2026-10-28 - Milestone 6, step 42: fog colour fix, marker unfogged, culling probe retired
+
+The fog package ran. The tree lighting is still correct and the frame still
+holds, but the picture is wrong in one clear way: the terrain and the magenta
+marker read as a **bright cyan**, while the trees do not. The user's description
+is exact: "everything including terrain and purple triangle, but not trees, is a
+really noticeable cyan, doesn't look grey at all".
+
+### Why
+
+The weather's `fog_color` (0.478/0.506/0.545) is a **sky/horizon** colour. R1
+uses it with the skybox and its 1.1 luminance; the demo has no skybox, only the
+dark clear colour 0x101820. Blending level geometry toward that sky-blue against
+a dark background reads as a cyan band, and it is most obvious on the flat
+terrain. The trees keep their green/light-lit base and read as trees, not fog.
+
+The marker's fog skip was an `if (flatColour.a < 0.5f)`; the RSX build did not
+reliably keep the magenta triangle out of the fog, so it went cyan too.
+
+Host check before rebuilding: `cgcomp -d` dumps of the old and new level
+fragment program show the **same TEX0/TEX1 instructions** - the diffuse fetch
+`TEX R0, fragment.texcoord[0]` and the two `fragment.texcoord[1]` lightmap
+fetches are unchanged. Only the fog tail (TEX2, the two lerps) was added, so the
+level's texture/lightmap sampling is not the cause; the colour of the fog is.
+
+### Fix
+
+- The fog colour is now the weather colour **mixed 50/50 with the demo's clear
+  colour** (the only sky the demo has), then R1's 1.1:
+
+      weather (0.478, 0.506, 0.545) + clear (0.063, 0.094, 0.125)
+        -> 50/50 (0.270, 0.300, 0.335)
+        -> luminance 0.295 * 1.1 = (0.325, 0.325, 0.325)
+
+  A neutral dark grey that fades into the background instead of glowing. The
+  density and the 2 x extent distance are unchanged; only the colour is a demo
+  blend, and the log prints the weather value, the clear value and the result.
+- The marker's skip is branchless:
+  `colour = lerp(lerp(fog_color, colour, saturate(fog)), colour, flatColour.a)`.
+  With `flatColour.a = 1` the magenta triangle is exactly `colour`; no branch
+  for the RSX compiler to fold away.
+- **The culling probe is retired.** Step 38 already answered it: CCW-front,
+  `GCM_CULL_BACK` removes one pixel, draw time identical in all phases. The
+  probe was still burning 8 s per run and its 30/48/53 fps lines were the
+  probe, not the demo. `kCullProbeStart = 0`; the code stays behind that
+  constant for a future culling question, but it no longer runs by default.
+
+### Build
+
+Clean. `ps3_demo.gnpdrm.pkg` **731,696 B**, `USRDIR/EBOOT.BIN` **716,080 B**.
+
+What the next log should show:
+
+- `fog: weather_09 colour (0.478 0.506 0.545) x1.1, 50% with clear (0.063 0.094
+  0.125) -> demo (0.325 0.325 0.325); density 0.9, demo distance 4835 m
+  (2 x extent) -> near 411.0 m, far 4786.5 m`
+- **no `cull phase` lines** - the run stays on the normal orbit for the whole
+  60 s.
+- frame 300 still 59.9 fps, ~1,166 draws, ~785 k triangles, draw loop ~3.9 ms.
+- the screenshot: terrain should be a dark grey-blue haze at distance, not a
+  cyan band; the magenta marker must be magenta again; the trees should share
+  the same haze at distance.
+
+If the terrain still reads cyan after this, the remaining suspect is not the fog
+colour but the level's texture/lightmap sampling changing when TEXCOORD2 was
+added; the next probe would compare the level pass with and without the fog
+interpolant at a frozen camera, one variable only.
+
+### Next, in measured order
+
+1. Real alpha blending for def_trans*/glass/wallmarks/lightplanes.
+2. MT11 multi-window LOD (the tree LOD is frozen to the coarsest window at load).
+3. Flora wind (wave/wind from the SDK's `tree_wave.vs`).
+
+## 2026-10-28 - Milestone 6, step 43: fog is neutral grey and the culling probe is gone
+
+The step-42 package ran. The user's verdict: "The fog is grey now, as it should
+(little bit less noticeable, but that's a good middle-ground. Great)". The log
+confirms all three changes:
+
+    fog: weather_09 colour (0.478 0.506 0.545) x1.1, 50% with clear (0.063 0.094 0.125)
+         -> demo (0.325 0.325 0.325); density 0.9, demo distance 4835 m (2 x extent)
+         -> near 411.0 m, far 4786.5 m
+
+- **No `cull phase` lines** anywhere in the run - the probe is gone and the
+  camera stays on the normal orbit for the full 60 s.
+- Frame 30 first drawn pixel `0xff444035` (brown, not the cyan `0xff00524a` of
+  step 41); coverage 47.2 %.
+- Frame 300 lines are 59.9 fps, 1,132-1,168 draws, 785-815 k triangles, 3.89-3.91
+  ms draw loop, 381-382 texture binds.
+- 2,958 frames, clean exit 0.
+
+Package unchanged by the confirmation: `ps3_demo.gnpdrm.pkg` 731,696 B,
+`USRDIR/EBOOT.BIN` 716,080 B.
+
+The fog is kept at the middle-ground 2 x extent and the neutral-grey colour.
+No further fog change is needed for now; the next open item is real alpha
+blending.
+
+## 2026-10-28 - Milestone 6, step 44: real alpha blending for the level's transparent materials
+
+The second remaining visual item. The level's blended materials are no longer
+drawn opaque; they get the R1 blend states, the level fragment program outputs
+the diffuse alpha, and the blended items are drawn after the opaque pass and the
+trees, sorted back to front.
+
+### What the data says (host, `tools/`-style probe on l01_escape)
+
+The level has 392 shader-entry names; the blended ones are a small, specific set:
+
+    def_shaders\def_trans_v/prop\prop_bed1          13 vis   16,332 tris
+    def_shaders\def_trans_v/prop\prop_bed1a         10        3,168
+    def_shaders\def_trans/prop\prop_barbwire3      109        2,720
+    effects\wallmarkblend/wm\...                   11        1,023
+    def_shaders\def_trans_v/prop\prop_mask_setka     2          376
+    def_shaders\def_trans/... (fences, flags, glass) 6          254
+    effects\lightplanes/glow\glow_galogen             5          384
+
+Host probe total (MT2 at its coarsest window): **163 alpha items / 24,137
+triangles**, **5 add items / 384 triangles**. The console log counts the whole
+ranges and reports **30,776 / 857** (step 45); no multiply, no `wallmarkset`.
+The level's glass is `def_trans/glas\glas_dirt`, so it follows the def_trans
+rule.
+
+### The modes (from the SDK, not guessed)
+
+- `def_shaders\def_trans` / `def_trans_v`: the compiled `shaders.xr` record
+  carries "Alpha-Blend" ("Alpha-blend" for def_trans_v), i.e. SRC_ALPHA /
+  INV_SRC_ALPHA, depth write off.
+- `effects\wallmarkblend`: `r1/effects_wallmarkblend.s` -
+  `blend(srcalpha, invsrcalpha)`, `zb(true,false)`.
+- `effects\lightplanes`: `r1/effects_lightplanes.s` -
+  `blend(srcalpha, one)`, `zb(true,false)`, `fog(false)`.
+- `effects\wallmarkmult`: ZERO / SRC_COLOR, not present in l01_escape.
+- Everything else is opaque; `effects\wallmarkset` is opaque and also not
+  present.
+
+### Implementation
+
+- `ps3/demo/shaders/demo.fcg` now outputs `float4(colour, base.a)`, matching
+  R1's `lmap.ps` (`half4(final, t_base.a)`). Opaque draws ignore alpha because
+  blend is off; the transparent pass uses it as the source alpha.
+- `material_blend()` classifies the names; `Draw::blend` carries the result and
+  the alpha test is disabled for blended materials.
+- The opaque MT0/MT2 loop skips blended draws. After the opaque pass and the
+  tree pass, the transparent pass builds one item per MT0 range or MT2 visual,
+  applies the engine's SSA rule, sorts by camera distance (far to near), and
+  draws with:
+  - alpha: `SRC_ALPHA / INV_SRC_ALPHA`, depth write off;
+  - add: `SRC_ALPHA / ONE`, depth write off;
+  - depth test on, blend equation ADD.
+  The level fragment program is reloaded with its group buffer and applies fog
+  as usual.
+- An MT0 merged draw is split into its per-visual ranges for this pass; MT2
+  uses the same `apply_lod_window()` helper as the opaque loop, so the two
+  cannot disagree.
+
+### Build
+
+Clean. `ps3_demo.gnpdrm.pkg` **735,856 B**, `USRDIR/EBOOT.BIN` **720,240 B**.
+
+What the next console log should show:
+
+- `blend: 163 alpha items (30776 tris), 5 add items (857 tris), 0 multiply
+  items (0 tris)` (full detail; the host probe with MT2's coarsest window gave
+  24137 / 384), then one `blend material: <name> -> alpha/add` line per
+  classified shader entry.
+- frame 300 still 59.9 fps at 4.04-4.11 ms draw loop. The transparent pass adds
+  168 items, but the opaque pass drops the merged blended draws, so the net is
+  +71 draws (1,166 -> 1,210-1,237) and +0.12-0.19 ms; still well inside 16.7 ms.
+- the screenshot: beds/fences/barbwire/wallmarks should now be translucent
+  (texture alpha), the glass should let the background through, and the
+  halogen glow planes should add light instead of being opaque cards. Nothing
+  should disappear.
+
+Known deviations, deliberate for this step: the transparent sort is by distance
+only (the engine also uses material priority and its `sorting` flag);
+`lightplanes` has `fog(false)` in the SDK but the demo still fogs it; there is
+no refraction/distortion; `wallmarkset`/`wallmarkmult` are not exercised by this
+level.
+
+### Next, in measured order
+
+1. MT11 multi-window LOD (the tree LOD is frozen to the coarsest window at load).
+2. Flora wind (wave/wind from the SDK's `tree_wave.vs`).
+
+## 2026-10-28 - Milestone 6, step 45: alpha blending confirmed; the blend counts corrected
+
+The step-44 package ran. The log is clean:
+
+    blend: 163 alpha items (30776 tris), 5 add items (857 tris), 0 multiply items (0 tris)
+    blend material: effects\lightplanes/glow\glow_galogen -> add
+    blend material: def_shaders\def_trans_v/... -> alpha
+    ... (23 classified entries in total)
+    trees: 4510 draws checked, 0 outside their buffers
+    frame 300: 59.9 fps, 1210-1237 draws, 785-815 k triangles, 398-403 texture binds,
+               draw loop 4.04-4.11 ms of 16.7 ms
+    demo finished after 2922 frames
+    demo exiting with 0
+
+No new errors or warnings. The only warning is the long-standing
+`level.geom: vertex and index buffer counts differ`.
+
+### The one correction: the triangles
+
+The step-44 host probe used MT2's **coarsest window** and reported
+163 alpha / 24,137 tris and 5 add / 384 tris. The load-time log counts the whole
+ranges, so the console numbers are **30,776 / 857**. The item counts (163 and 5)
+match exactly, so the classification is right; only the triangle totals in the
+step-44 text were from the probe's LOD-selected geometry. Both STATUS and
+DEMO.md now quote the log's full-detail numbers and the probe's coarsest-window
+numbers separately.
+
+The net draw cost is +71 (1,166 -> 1,210-1,237), not +168: the opaque pass no
+longer submits the merged blended draws, while the transparent pass submits 168
+per-range/per-visual items. The draw loop moved 3.92 -> 4.04-4.11 ms; the final
+frame reports are 59.9 fps.
+
+### The low fps lines are not a blend regression
+
+The log still has 26-36 fps lines in some 5-second windows. They are the same
+pattern as step 40: the draw loop is 4.07 ms and the flip is 15.3-17.3 ms, so
+the frame misses a vsync at those angles. The culling probe is off, and the
+alpha pass is only ~0.15 ms of the draw loop. This is a pre-existing
+flip/fill/vsync effect, not the transparent pass; a performance step can look
+at it separately. The last reports are 59.9 fps.
+
+Package: `ps3_demo.gnpdrm.pkg` 735,856 B, `USRDIR/EBOOT.BIN` 720,240 B.
+
+### Next, in measured order
+
+1. MT11 multi-window LOD (the tree LOD is frozen to the coarsest window at load).
+2. Flora wind (wave/wind from the SDK's `tree_wave.vs`).

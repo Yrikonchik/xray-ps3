@@ -45,6 +45,8 @@ cgcomp_run() {
 cd "$shaders"
 cgcomp_run -v demo.vcg demo_vpo.vpo
 cgcomp_run -f demo.fcg demo_fpo.fpo
+cgcomp_run -v tree.vcg tree_vpo.vpo
+cgcomp_run -f tree.fcg tree_fpo.fpo
 
 python3 - <<'PY'
 import os
@@ -68,8 +70,10 @@ def emit(name, path):
 with open("demo_shaders.c", "w") as out:
     out.write(emit("demo_vpo", "demo_vpo.vpo"))
     out.write(emit("demo_fpo", "demo_fpo.fpo"))
+    out.write(emit("tree_vpo", "tree_vpo.vpo"))
+    out.write(emit("tree_fpo", "tree_fpo.fpo"))
 
 print("demo_shaders.c written")
 PY
 
-ls -l demo_shaders.c demo_vpo.vpo demo_fpo.fpo
+ls -l demo_shaders.c demo_vpo.vpo demo_fpo.fpo tree_vpo.vpo tree_fpo.fpo

@@ -20,24 +20,35 @@
  *      window per visual from the camera distance, MT0 draws the whole range.
  *   6. MT7/MT11 trees are model-space models shared by many instances, placed by
  *      their OGF_TREEDEF2 matrix: one draw per instance (surviving the engine's
- *      SSA rule), with the matrix folded into the MVP constant.
- *   7. the camera orbits the level's own bounding box and the program exits
+ *      SSA rule), with the matrix folded into the MVP constant. They get the
+ *      engine's per-vertex flora lighting (tree_wave.vs formula) from a dedicated
+ *      36-byte vertex buffer, their own vertex/fragment programs and the
+ *      per-instance c_scale/c_bias/c_sun constants (STATUS steps 36-39).
+ *   7. both passes apply the R1 weather fog (STATUS step 41): a per-vertex
+ *      linear factor from the camera depth, the weather colour and the engine's
+ *      near/far relation, with the demo's view distance.
+ *   8. the level's blended materials (def_trans*, wallmarkblend, lightplanes)
+ *      are drawn in a separate back-to-front pass with the R1 blend states
+ *      (STATUS step 44); the level fragment program outputs the diffuse alpha.
+ *   9. the camera orbits the level's own bounding box and the program exits
  *      after kDemoSeconds.
  *
  * Deliberately not done yet (each is a later step, see docs/ps3/DEMO.md):
- *   - lighting, mip chains, sky, backface culling (both faces are drawn),
+ *   - sky, backface culling (both faces are drawn),
  *   - per-visual culling for MT0: its draws are merged groups, so the engine's
  *     "too small to draw" rule is only applied to MT2 and the trees.
  *
  * Memory budget (720p), measured against the meter in the log:
  *   2 x 3.5 MiB colour + 3.5 MiB depth      = 10.5 MiB RSX
  *   geometry: 23.3 MiB float vertices + 18.4 MiB indices = 41.7 MiB RSX
+ *     + 10.05 MB (9.59 MiB) dedicated tree vertices (279,266 x 36 B)
  *   textures: 254 base textures with their mip chains (34.3 MiB at level 0,
  *     measured on hardware, plus ~25 % for the smaller levels). The lightmaps
  *     are not uploaded yet (DEMO.md 2b) and would add ~26 MiB.
  *   1 MiB command buffer + 8 MiB host       = 9 MiB main
  *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging
- *     + 2 MiB geometry staging + 1.31 MiB float vertices = 19.3 MiB main
+ *     + 2 MiB geometry staging + 1.31 MiB float vertices
+ *     + 10.05 MB (9.59 MiB) tree vertex staging = 28.9 MiB main
  *
  * Output goes to stdout and /dev_hdd0/tmp/ps3_demo.log.
  */
@@ -49,6 +60,7 @@
 #include <sysutil/video.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -85,6 +97,8 @@ extern "C"
 {
     extern const std::uint8_t demo_vpo[];
     extern const std::uint8_t demo_fpo[];
+    extern const std::uint8_t tree_vpo[];
+    extern const std::uint8_t tree_fpo[];
 }
 
 SYS_PROCESS_PARAM(1000, 0x40000)
@@ -114,6 +128,8 @@ constexpr u32 kDemoSeconds = 60;
  * texcoord is s16 with the UV fraction inside two D3DCOLOR elements. */
 /* PS3-DEMO: 2a - the native 32-byte vertex is repacked, see the comment above. */
 constexpr u32 kVertexStride = ps3geom::kFloatVertexStride;
+/* PS3-DEMO: 18 - the dedicated tree vertex layout (STATUS step 37). */
+constexpr u32 kTreeVertexStride = ps3geom::kTreeVertexStride;
 
 /* Two buffers per texture: the .dds chain as stored (tightly packed) and the
  * RSX image (every level padded to the level-0 pitch). Largest in the game is a
@@ -145,11 +161,10 @@ bool is_drawn_type(std::uint8_t type)
     return false;
 }
 
-/* PS3-DEMO: 13 - which materials the fragment program alpha-tests. The engine
- * decides from the shader/blender: def_aref* uses an alpha reference, flora* is
- * alpha-tested foliage. Blended materials (def_trans*, wallmarkblend,
- * lightplanes) are deliberately NOT here: they need real blending, which the
- * demo does not have, and alpha-testing them would just make them vanish. */
+/* PS3-DEMO: 13/20 - which materials the fragment program alpha-tests. The
+ * engine decides from the shader/blender: def_aref* uses an alpha reference,
+ * flora* is alpha-tested foliage. Blended materials (def_trans*, wallmarkblend,
+ * lightplanes) are handled by material_blend below, not by an alpha test. */
 bool material_alpha_test(const std::string& name)
 {
     if (name.compare(0, 6, "flora\\") == 0)
@@ -157,28 +172,86 @@ bool material_alpha_test(const std::string& name)
     return name.find("aref") != std::string::npos;
 }
 
-/* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 1. The level's winding is
- * not known, and getting it wrong with culling on makes the whole level vanish -
- * which is why culling has been off. Rather than spend a run per guess, the demo
- * runs three phases and reports a framebuffer coverage and a frame rate for each:
- * no culling (the baseline), front face CCW, front face CW. The correct winding
- * keeps the coverage and (if fill is the cost) doubles the frame rate; the wrong
- * one collapses the coverage to nothing. The screenshot is then a confirmation,
- * not the measurement. */
-/* Off: the merge is what this build is for, and the fps line reports it. Set to a
- * frame number to run the three-phase probe again (draw stride 1 / 2 / 10). */
-constexpr u32 kCullProbeStart = 240;
+/* PS3-DEMO: 20 - the R1 blend modes of the level's transparent materials.
+ *
+ * Derived from the SDK, not guessed:
+ *  - `def_shaders\def_trans` / `def_trans_v`: the compiled `shaders.xr` record
+ *    says "Alpha-Blend" (and "Alpha-blend" for def_trans_v), i.e.
+ *    SRC_ALPHA / INV_SRC_ALPHA with depth write off.
+ *  - `effects\wallmarkblend`: r1/effects_wallmarkblend.s:
+ *    blend(srcalpha, invsrcalpha), zb(true,false).
+ *  - `effects\lightplanes`: r1/effects_lightplanes.s:
+ *    blend(srcalpha, one), zb(true,false), fog(false).
+ *  - `effects\wallmarkmult` is zero/src-color, but it does not occur in
+ *    l01_escape; kept for completeness.
+ * Everything else is opaque. The level's glass is `def_trans/glas\...`, so it
+ * follows the def_trans rule. */
+enum class BlendMode : std::uint8_t
+{
+    opaque = 0,
+    alpha,
+    add,
+    multiply
+};
+
+BlendMode material_blend(const std::string& name)
+{
+    if (name.compare(0, 21, "def_shaders\\def_trans") == 0)
+        return BlendMode::alpha;
+    if (name.compare(0, 26, "def_shaders\\def_refl_trans") == 0)
+        return BlendMode::alpha;
+    if (name.compare(0, 21, "effects\\wallmarkblend") == 0)
+        return BlendMode::alpha;
+    if (name.compare(0, 19, "effects\\lightplanes") == 0)
+        return BlendMode::add;
+    if (name.compare(0, 20, "effects\\wallmarkmult") == 0)
+        return BlendMode::multiply;
+    return BlendMode::opaque;
+}
+
+/* Defined below; set_blend_mode is only called from the draw loop. */
+extern gcmContextData* g_context;
+
+void set_blend_mode(BlendMode mode)
+{
+    switch (mode)
+    {
+    case BlendMode::opaque:
+        rsxSetBlendEnable(g_context, GCM_FALSE);
+        break;
+    case BlendMode::alpha:
+        rsxSetBlendEnable(g_context, GCM_TRUE);
+        rsxSetBlendFunc(g_context, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
+            GCM_ONE_MINUS_SRC_ALPHA);
+        break;
+    case BlendMode::add:
+        rsxSetBlendEnable(g_context, GCM_TRUE);
+        rsxSetBlendFunc(g_context, GCM_SRC_ALPHA, GCM_ONE, GCM_ONE, GCM_ONE);
+        break;
+    case BlendMode::multiply:
+        rsxSetBlendEnable(g_context, GCM_TRUE);
+        rsxSetBlendFunc(g_context, GCM_ZERO, GCM_SRC_COLOR, GCM_ZERO, GCM_SRC_ALPHA);
+        break;
+    }
+}
+
+/* PS3-DEMO: 17 - the culling probe. Step 38 closed that question: the winding
+ * is CCW-front, GCM_CULL_BACK + GCM_FRONTFACE_CCW removes one pixel, and the
+ * draw time is identical in every phase - culling buys nothing. The probe is
+ * therefore off (0). While it was on it froze the camera for 8 s, and its
+ * 30/48/53 fps lines were the probe, not the demo. Set to a frame number only
+ * for a new culling question. */
+constexpr u32 kCullProbeStart = 0;
 constexpr u32 kCullProbePhaseFrames = 120;
 constexpr u32 kCullProbePhases = 4;
 
 /* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 7. The marker gets its own
  * fragment-constant buffer: the GPU may still be reading a group's buffer when
  * the marker sets its colour, so no two draws that set different constants share
- * one. The instanced (tree) pass has one too, because it sets its own alphaTest
- * and tint and runs after the merged groups. */
-constexpr u32 kTreeConstant = kDrawableGroupCount;
-constexpr u32 kMarkerConstant = kDrawableGroupCount + 1;
-constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 2;
+ * one. The tree pass has its own program and buffer (PS3-DEMO: 18), so it is not
+ * in this array. */
+constexpr u32 kMarkerConstant = kDrawableGroupCount;
+constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 1;
 constexpr u32 kMarkerIndexCount = 3;
 constexpr u32 kMarkerVertexCount = 3;
 /* The frame whose readback is reported (0 = none). The first frames are
@@ -209,6 +282,131 @@ constexpr float kTreeMaxDistance = 2000.0f;
  * cards, alpha-reference surfaces). The engine gets the flag from the shader /
  * blender; without a shader library the demo reads the level's shader name. */
 constexpr float kAlphaTestRef = 0.5f;
+
+/* PS3-DEMO: 18 - the flora lighting environment (STATUS step 39).
+ *
+ * l01_escape names the `default` weather set (gamedata/config/game_maps_single.ltx)
+ * but the demo has no clock, so this is one documented preset: [default_weather_09]
+ * (09:00) in gamedata/config/weathers/weather_default.ltx of the X-Ray SDK 0.4.
+ * The values are read, not derived:
+ *
+ *   ambient    = 0.0775, 0.07,   0.0725
+ *   hemi_color = 0.775,  0.7,    0.725, 1.0
+ *   sun_color  = 0.50,   0.47,   0.415
+ *   sun_dir    = -24.0,  291
+ *
+ * `sun_dir` is (altitude, heading) in degrees. Environment_misc.cpp:341 does
+ * sun_dir.setHP(deg2rad(sunVec.y), deg2rad(sunVec.x)), and _vector3::setHP
+ * (utils/xrMiscMath/vector.cpp:415) is
+ *   x = -cos(pitch)*sin(heading), y = sin(pitch), z = cos(pitch)*cos(heading).
+ * The shaders use -L_sun_dir_w, so the light comes from the opposite side; with
+ * this preset that is (0.8529, -0.4067, 0.3274) -> (-0.8529, 0.4067, -0.3274). */
+constexpr float kEnvAmbient[3] = {0.0775f, 0.07f, 0.0725f};
+constexpr float kEnvHemi[4] = {0.775f, 0.7f, 0.725f, 1.0f};
+constexpr float kEnvSun[3] = {0.50f, 0.47f, 0.415f};
+constexpr float kEnvSunAltitude = -24.0f;
+constexpr float kEnvSunHeading = 291.0f;
+
+/* The R1 tree constants (FTreeVisual.cpp:56-66,148-163): Load halves both
+ * _5color blocks, Render multiplies them by ps_r__Tree_SBC = 1.5, and only the
+ * R1 bias adds env.ambient. c_sun is (scale.sun, bias.sun) - the shader's x/y. */
+constexpr float kTreeScale = 1.5f * 0.5f;
+constexpr float kDegToRad = 3.14159265f / 180.0f;
+
+void tree_lighting_constants(const float scale[5], const float bias[5], float c_scale[4],
+    float c_bias[4], float c_sun[2])
+{
+    for (int i = 0; i < 3; ++i)
+    {
+        c_scale[i] = kTreeScale * scale[i];
+        c_bias[i] = kTreeScale * bias[i] + kEnvAmbient[i];
+    }
+    c_scale[3] = kTreeScale * scale[3];
+    c_bias[3] = kTreeScale * bias[3];
+    c_sun[0] = kTreeScale * scale[4];
+    c_sun[1] = kTreeScale * bias[4];
+}
+
+void environment_sun_dir(float altitude_degrees, float heading_degrees, float out[3])
+{
+    const float pitch = altitude_degrees * kDegToRad;
+    const float heading = heading_degrees * kDegToRad;
+    out[0] = -std::cos(pitch) * std::sin(heading);
+    out[1] = std::sin(pitch);
+    out[2] = std::cos(pitch) * std::cos(heading);
+}
+
+/* PS3-DEMO: 19/20 - R1 fog (STATUS steps 41-42).
+ *
+ * The weather preset is the same [default_weather_09]: fog_color
+ * 0.478/0.506/0.545, fog_density 0.9, fog_distance 350. R1's DX9 fog stage
+ * multiplies the colour by ps_r1_fog_luminance = 1.1
+ * (dxEnvironmentRender.cpp:213-218). That is the engine's screen colour, but
+ * the demo has no skybox: the weather fog_color is the horizon/sky colour, and
+ * on the demo's dark clear colour (0x101820) it reads as a bright cyan band.
+ *
+ * Step 42 therefore mixes it 50/50 with the clear colour - the demo's only sky -
+ * and reduces that mix to its luminance, so the haze is neutral grey instead of
+ * a blue/cyan cast. The density and distance relation below are still the
+ * engine's; only the colour is a demo blend, and it is logged as the weather
+ * value, the mix and the final grey.
+ *
+ * The demo cannot use the weather's 350 m distance: the orbit is 1.19 km from
+ * the centre and the level is 2.42 km across. A host probe over all 7,782
+ * drawable visuals and tree instances, triangle-weighted over 32 orbit angles:
+ *
+ *   weather_09 350 m    mean fog factor 0.1 %, 99.7 % fully fogged
+ *   extent      2.42 km mean 54.8 %,          0.0 % fully fogged
+ *   2*extent    4.83 km mean 82.1 %,          0.0 % fully fogged, 1.7 % clear
+ *
+ * 2*extent keeps the near half clear and fades the far edge to ~47 % fog. The
+ * engine's near/far relation is kept exactly:
+ *   fog_near = (1-density)*0.85*distance, fog_far = 0.99*distance
+ * (Environment_misc.cpp:509-510). */
+constexpr float kFogWeather[3] = {0.478f, 0.506f, 0.545f};
+constexpr float kFogClear[3] = {((kClearColour >> 16) & 0xffu) / 255.0f,
+    ((kClearColour >> 8) & 0xffu) / 255.0f, (kClearColour & 0xffu) / 255.0f};
+constexpr float kFogMix = 0.5f;
+constexpr float kFogLuminance = 1.1f;
+constexpr float kFogMixed[3] = {
+    kFogWeather[0] * (1.0f - kFogMix) + kFogClear[0] * kFogMix,
+    kFogWeather[1] * (1.0f - kFogMix) + kFogClear[1] * kFogMix,
+    kFogWeather[2] * (1.0f - kFogMix) + kFogClear[2] * kFogMix};
+/* A sky-colour fog on the demo's dark clear colour reads as a cyan cast. Use the
+ * mix's luminance so the haze is neutral grey; the weather's density/range are
+ * still the engine's, and the log prints the weather, mix and final grey. */
+constexpr float kFogGrey = (0.299f * kFogMixed[0] + 0.587f * kFogMixed[1] +
+    0.114f * kFogMixed[2]) * kFogLuminance;
+constexpr float kFogColour[3] = {kFogGrey, kFogGrey, kFogGrey};
+constexpr float kFogDensity = 0.9f;
+constexpr float kFogDistanceScale = 2.0f;
+
+/* Linear fog in view depth, as D3D's vertex fog stage does:
+ *   factor = (far - dot(p - eye, forward)) / (far - near)
+ *          = dot(float4(p, 1), fog_plane)
+ * so the vertex shaders need only one dot and the fragment pass does the lerp. */
+void fog_plane_from_camera(const float eye[3], const float target[3], float near_plane, float far_plane,
+    float out[4])
+{
+    float forward[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+    const float length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] +
+        forward[2] * forward[2]);
+    if (length < 1.0e-6f)
+    {
+        out[0] = out[1] = out[2] = 0.0f;
+        out[3] = 1.0f;
+        return;
+    }
+    const float inv = 1.0f / (far_plane - near_plane);
+    float dot_eye = 0.0f;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        forward[axis] /= length;
+        out[axis] = -forward[axis] * inv;
+        dot_eye += eye[axis] * forward[axis];
+    }
+    out[3] = (far_plane + dot_eye) * inv;
+}
 
 const char* const kLogCandidates[] =
 {
@@ -822,15 +1020,17 @@ struct MergedDraw
  * tree index buffer, so instances of one model differ only in `xform`. */
 struct TreeDraw
 {
-    std::uint32_t vb_index;      // at load, to resolve vertex_offset
-    std::uint32_t vertex_offset; // RSX offset the indices are relative to (buffer base)
+    std::uint32_t vertex_offset; // RSX byte offset of the model's first vertex, set on upload
     std::uint32_t index_offset;  // RSX offset of the model's index range
     std::uint32_t index_count;
     std::uint32_t shader_id;
     std::uint32_t texture_index;
-    std::uint32_t sun_index;
+    std::uint32_t sun_index;     // unused by the tree fragment program, kept for the sort
     std::uint32_t hemi_index;
     bool alpha_test; // PS3-DEMO: 13 - foliage cards
+    float c_scale[4]; // PS3-DEMO: 18 - R1 tree constants, see tree_lighting_constants
+    float c_bias[4];
+    float c_sun[2];
     float xform[16]; // OGF_TREEDEF2, row 3 is the position
     float sphere_center[3];
     float sphere_radius;
@@ -867,7 +1067,55 @@ struct Draw
     std::uint32_t first_range;
     std::uint32_t range_count;
     bool alpha_test;             // PS3-DEMO: 13 - discard texels below kAlphaTestRef
+    BlendMode blend = BlendMode::opaque; // PS3-DEMO: 20 - R1 blend mode of the material
 };
+
+/* PS3-DEMO: 20 - one transparent item in the per-frame back-to-front pass. MT0
+ * ranges and MT2 visuals both become one item, so they can be sorted together
+ * by distance after all opaque geometry (including the trees) is drawn. */
+struct TransparentItem
+{
+    std::uint32_t group;
+    std::uint32_t vertex_offset;
+    std::uint32_t index_offset; // absolute RSX byte offset of this item's indices
+    std::uint32_t index_count;
+    std::uint32_t texture_index;
+    std::uint32_t sun_index;
+    std::uint32_t hemi_index;
+    BlendMode blend;
+    float distance_sq;
+};
+
+/* PS3-DEMO: 11/20 - pick the MT2 LOD window for one draw, shared by the opaque
+ * and transparent passes so they cannot disagree. The window is a sub-range of
+ * index_offset; a window that does not fit falls back to the full range. */
+void apply_lod_window(const Draw& draw, const float eye[3],
+    const std::vector<ps3geom::SwiWindow>& windows, std::uint32_t& index_offset,
+    std::uint32_t& index_count, bool& coarsest)
+{
+    coarsest = false;
+    if (draw.lod_window_count == 0 || windows.empty())
+        return;
+
+    const float dx = eye[0] - draw.sphere_center[0];
+    const float dy = eye[1] - draw.sphere_center[1];
+    const float dz = eye[2] - draw.sphere_center[2];
+    const float lod = glod_from_distance(draw.sphere_radius, std::sqrt(dx * dx + dy * dy + dz * dz));
+    const std::uint32_t pick = ps3geom::swi_window_for_lod(draw.lod_window_count, lod);
+    const std::uint32_t at = draw.lod_first_window + pick;
+    if (at >= windows.size())
+        return;
+
+    const ps3geom::SwiWindow& window = windows[at];
+    const std::uint32_t offset = window.offset;
+    const std::uint32_t count = std::uint32_t(window.num_tris) * 3;
+    if (std::uint64_t(offset) + count <= draw.index_count)
+    {
+        index_offset += offset * 2;
+        index_count = count;
+        coarsest = pick + 1 == draw.lod_window_count;
+    }
+}
 
 /* --- textures ----------------------------------------------------------- */
 
@@ -935,6 +1183,7 @@ rsxFragmentProgram* g_fpo = nullptr;
 u32 g_vp_ucode_size = 0;
 void* g_vp_ucode = nullptr;
 rsxProgramConst* g_mvp_const = nullptr;
+rsxProgramConst* g_fog_plane_const = nullptr;
 rsxProgramAttrib* g_texcoord_attrib = nullptr;
 rsxProgramAttrib* g_lightmap_attrib = nullptr;
 
@@ -943,6 +1192,37 @@ void* g_fp_ucode = nullptr;
 rsxProgramConst* g_flat_colour_const = nullptr;
 rsxProgramConst* g_tint_const = nullptr;
 rsxProgramConst* g_alpha_test_const = nullptr;
+rsxProgramConst* g_fog_colour_const = nullptr;
+
+/* PS3-DEMO: 18 - the tree pass's own pair. It needs the model matrix as well as
+ * the MVP (the lighting normal is in world space but the vertices are model
+ * space), the per-instance flora constants and the per-frame environment. */
+rsxVertexProgram* g_tree_vpo = nullptr;
+rsxFragmentProgram* g_tree_fpo = nullptr;
+u32 g_tree_vp_ucode_size = 0;
+void* g_tree_vp_ucode = nullptr;
+rsxProgramConst* g_tree_mvp_const = nullptr;
+rsxProgramConst* g_tree_model_const = nullptr;
+rsxProgramConst* g_tree_c_scale_const = nullptr;
+rsxProgramConst* g_tree_c_bias_const = nullptr;
+rsxProgramConst* g_tree_c_sun_const = nullptr;
+rsxProgramConst* g_tree_hemi_const = nullptr;
+rsxProgramConst* g_tree_sun_colour_const = nullptr;
+rsxProgramConst* g_tree_sun_dir_const = nullptr;
+rsxProgramConst* g_tree_ambient_const = nullptr;
+rsxProgramConst* g_tree_fog_plane_const = nullptr;
+rsxProgramAttrib* g_tree_texcoord_attrib = nullptr;
+rsxProgramAttrib* g_tree_normal_attrib = nullptr;
+rsxProgramAttrib* g_tree_hemi_attrib = nullptr;
+u32 g_tree_position_attrib = GCM_VERTEX_ATTRIB_POS;
+u32 g_tree_fp_ucode_size = 0;
+void* g_tree_fp_ucode = nullptr;
+rsxProgramConst* g_tree_alpha_test_const = nullptr;
+rsxProgramConst* g_tree_fog_colour_const = nullptr;
+u8 g_tree_texture_unit = 0;
+u32* g_tree_fp_buffer = nullptr;
+u32 g_tree_fp_offset = 0;
+float g_tree_sun_dir[3] = {};
 
 /* The texture unit the fragment program samples from: the index of its
  * sampler2D parameter, which is what rsxLoadTexture() takes. */
@@ -1022,6 +1302,7 @@ bool init_shaders()
 
     rsxVertexProgramGetUCode(g_vpo, &g_vp_ucode, &g_vp_ucode_size);
     g_mvp_const = rsxVertexProgramGetConst(g_vpo, "mvp");
+    g_fog_plane_const = rsxVertexProgramGetConst(g_vpo, "fog_plane");
 
     g_texcoord_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexTexCoord");
     g_lightmap_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexLightmap");
@@ -1037,6 +1318,7 @@ bool init_shaders()
     g_flat_colour_const = rsxFragmentProgramGetConst(g_fpo, "flatColour");
     g_tint_const = rsxFragmentProgramGetConst(g_fpo, "tint");
     g_alpha_test_const = rsxFragmentProgramGetConst(g_fpo, "alphaTest");
+    g_fog_colour_const = rsxFragmentProgramGetConst(g_fpo, "fog_color");
 
     /* A sampler2D parameter is an *attrib* in the compiled program: its index is
      * the texture unit rsxLoadTexture() binds to (PSL1GHT rsxtest does the
@@ -1063,12 +1345,14 @@ bool init_shaders()
         (unsigned)g_position_attrib, (unsigned)g_texcoord_attrib->index, (unsigned)g_lightmap_attrib->index,
         (unsigned)g_texture_unit, (unsigned)g_lightmap_unit, (unsigned)g_hemi_unit);
 
-    if (g_mvp_const == nullptr || g_flat_colour_const == nullptr || g_tint_const == nullptr ||
-        g_alpha_test_const == nullptr)
+    if (g_mvp_const == nullptr || g_fog_plane_const == nullptr || g_flat_colour_const == nullptr ||
+        g_tint_const == nullptr || g_alpha_test_const == nullptr || g_fog_colour_const == nullptr)
     {
-        emit("[ps3] shaders: a uniform is missing (mvp %d, flatColour %d, tint %d, alphaTest %d)\n",
-            g_mvp_const != nullptr ? 1 : 0, g_flat_colour_const != nullptr ? 1 : 0,
-            g_tint_const != nullptr ? 1 : 0, g_alpha_test_const != nullptr ? 1 : 0);
+        emit("[ps3] shaders: a uniform is missing (mvp %d fog_plane %d flatColour %d tint %d alphaTest %d "
+             "fog_color %d)\n",
+            g_mvp_const != nullptr ? 1 : 0, g_fog_plane_const != nullptr ? 1 : 0,
+            g_flat_colour_const != nullptr ? 1 : 0, g_tint_const != nullptr ? 1 : 0,
+            g_alpha_test_const != nullptr ? 1 : 0, g_fog_colour_const != nullptr ? 1 : 0);
         return false;
     }
 
@@ -1093,9 +1377,88 @@ bool init_shaders()
             return false;
         }
     }
-    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u %u)\n", (unsigned)g_fp_offset[0],
-        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kTreeConstant],
-        (unsigned)g_fp_offset[kMarkerConstant]);
+    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u)\n", (unsigned)g_fp_offset[0],
+        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant]);
+
+    /* PS3-DEMO: 18 - the tree pair. Resolve it exactly like the level pair, so a
+     * renamed or optimized-away input fails here instead of drawing garbage. */
+    g_tree_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(tree_vpo));
+    g_tree_fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(tree_fpo));
+    rsxVertexProgramGetUCode(g_tree_vpo, &g_tree_vp_ucode, &g_tree_vp_ucode_size);
+    g_tree_mvp_const = rsxVertexProgramGetConst(g_tree_vpo, "mvp");
+    g_tree_model_const = rsxVertexProgramGetConst(g_tree_vpo, "model");
+    g_tree_c_scale_const = rsxVertexProgramGetConst(g_tree_vpo, "c_scale");
+    g_tree_c_bias_const = rsxVertexProgramGetConst(g_tree_vpo, "c_bias");
+    g_tree_c_sun_const = rsxVertexProgramGetConst(g_tree_vpo, "c_sun");
+    g_tree_hemi_const = rsxVertexProgramGetConst(g_tree_vpo, "L_hemi_color");
+    g_tree_sun_colour_const = rsxVertexProgramGetConst(g_tree_vpo, "L_sun_color");
+    g_tree_sun_dir_const = rsxVertexProgramGetConst(g_tree_vpo, "L_sun_dir_w");
+    g_tree_ambient_const = rsxVertexProgramGetConst(g_tree_vpo, "L_ambient");
+    g_tree_fog_plane_const = rsxVertexProgramGetConst(g_tree_vpo, "fog_plane");
+
+    g_tree_texcoord_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexTexCoord");
+    g_tree_normal_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexNormal");
+    g_tree_hemi_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexHemi");
+    const rsxProgramAttrib* const tree_position = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexPosition");
+    if (tree_position == nullptr || g_tree_texcoord_attrib == nullptr || g_tree_normal_attrib == nullptr ||
+        g_tree_hemi_attrib == nullptr)
+    {
+        emit("[ps3] shaders: the tree program is missing vertexPosition, vertexTexCoord, vertexNormal or vertexHemi\n");
+        return false;
+    }
+    g_tree_position_attrib = tree_position->index;
+
+    if (g_tree_mvp_const == nullptr || g_tree_model_const == nullptr || g_tree_c_scale_const == nullptr ||
+        g_tree_c_bias_const == nullptr || g_tree_c_sun_const == nullptr || g_tree_hemi_const == nullptr ||
+        g_tree_sun_colour_const == nullptr || g_tree_sun_dir_const == nullptr || g_tree_ambient_const == nullptr ||
+        g_tree_fog_plane_const == nullptr)
+    {
+        emit("[ps3] shaders: a tree vertex uniform is missing (mvp %d model %d c_scale %d c_bias %d c_sun %d "
+             "L_hemi_color %d L_sun_color %d L_sun_dir_w %d L_ambient %d fog_plane %d)\n",
+            g_tree_mvp_const != nullptr ? 1 : 0, g_tree_model_const != nullptr ? 1 : 0,
+            g_tree_c_scale_const != nullptr ? 1 : 0, g_tree_c_bias_const != nullptr ? 1 : 0,
+            g_tree_c_sun_const != nullptr ? 1 : 0, g_tree_hemi_const != nullptr ? 1 : 0,
+            g_tree_sun_colour_const != nullptr ? 1 : 0, g_tree_sun_dir_const != nullptr ? 1 : 0,
+            g_tree_ambient_const != nullptr ? 1 : 0, g_tree_fog_plane_const != nullptr ? 1 : 0);
+        return false;
+    }
+
+    rsxFragmentProgramGetUCode(g_tree_fpo, &g_tree_fp_ucode, &g_tree_fp_ucode_size);
+    g_tree_alpha_test_const = rsxFragmentProgramGetConst(g_tree_fpo, "alphaTest");
+    g_tree_fog_colour_const = rsxFragmentProgramGetConst(g_tree_fpo, "fog_color");
+    const rsxProgramAttrib* const tree_sampler = rsxFragmentProgramGetAttrib(g_tree_fpo, "diffuseMap");
+    if (g_tree_alpha_test_const == nullptr || g_tree_fog_colour_const == nullptr || tree_sampler == nullptr)
+    {
+        emit("[ps3] shaders: the tree fragment program is missing diffuseMap, alphaTest or fog_color\n");
+        return false;
+    }
+    g_tree_texture_unit = (u8)tree_sampler->index;
+    g_tree_fp_buffer = static_cast<u32*>(rsxMemalign(64, g_tree_fp_ucode_size));
+    if (g_tree_fp_buffer == nullptr)
+    {
+        emit("[ps3] shaders: out of RSX memory for the tree fragment constants\n");
+        return false;
+    }
+    std::memcpy(g_tree_fp_buffer, g_tree_fp_ucode, g_tree_fp_ucode_size);
+    if (rsxAddressToOffset(g_tree_fp_buffer, &g_tree_fp_offset) != 0)
+    {
+        emit("[ps3] shaders: rsxAddressToOffset failed for the tree fragment constants\n");
+        return false;
+    }
+
+    environment_sun_dir(kEnvSunAltitude, kEnvSunHeading, g_tree_sun_dir);
+    emit("[ps3] shaders: tree vp microcode %u bytes, fp %u bytes; attribs position %u texcoord %u normal %u "
+         "hemi %u; unit diffuse %u\n",
+        (unsigned)g_tree_vp_ucode_size, (unsigned)g_tree_fp_ucode_size, (unsigned)g_tree_position_attrib,
+        (unsigned)g_tree_texcoord_attrib->index, (unsigned)g_tree_normal_attrib->index,
+        (unsigned)g_tree_hemi_attrib->index, (unsigned)g_tree_texture_unit);
+    emit("[ps3] shaders: tree environment ambient (%.4f %.4f %.4f), hemi (%.4f %.4f %.4f), "
+         "sun (%.3f %.3f %.3f), sun_dir (%.4f %.4f %.4f)\n",
+        kEnvAmbient[0], kEnvAmbient[1], kEnvAmbient[2], kEnvHemi[0], kEnvHemi[1], kEnvHemi[2],
+        kEnvSun[0], kEnvSun[1], kEnvSun[2], g_tree_sun_dir[0], g_tree_sun_dir[1], g_tree_sun_dir[2]);
+    emit("[ps3] shaders: fog uniforms ready (level plane %d colour %d, tree plane %d colour %d)\n",
+        g_fog_plane_const != nullptr ? 1 : 0, g_fog_colour_const != nullptr ? 1 : 0,
+        g_tree_fog_plane_const != nullptr ? 1 : 0, g_tree_fog_colour_const != nullptr ? 1 : 0);
     return true;
 }
 
@@ -1875,26 +2238,38 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 
     /* PS3-DEMO: 12 - the trees. Instances of a tree model share one container, so
      * the model's index range is built once and every instance draws it with its
-     * own OGF_TREEDEF2 transform: 79 MT7 models and 97 MT11 models, ~1 MiB of
-     * indices, rather than the 10 MiB per-instance copies would need. MT11 draws
+     * own OGF_TREEDEF2 transform: 79 MT7 models and 97 MT11 models, 546,540
+     * indices (1,067 KiB; MT11 draws only its coarsest window), rather than the
+     * per-instance copies. MT11 draws
      * the *coarsest* window: the demo orbit is >= 1.5 km from every tree it keeps,
      * where the engine's LOD pick is the last window (level-verify measures 411 of
      * 411 at the coarsest for MT2 at this range). MT7 has no LOD data at all, so
-     * its models are drawn whole. */
+     * its models are drawn whole.
+     *
+     * PS3-DEMO: 18 - the same model ranges are also repacked into a dedicated
+     * 36-byte tree vertex buffer (STATUS step 37: 279,266 vertices in 176 models,
+     * 10.05 MB / 9.59 MiB). The indices are already v_base-relative, so they address a
+     * model's own first vertex; the model's new base is therefore applied to the
+     * vertex attribute offset, not added to the u16 index (162 of the 176 models
+     * start past 65,535 in the packed buffer - measured on l01_escape). */
     struct TreeModel
     {
+        std::uint32_t vb_index;
         std::uint32_t ib_index;
         std::uint32_t i_base; // window start, absolute in the index buffer
         std::uint32_t index_count;
-        std::uint32_t v_base; // rebase for the shared vertex buffer
+        std::uint32_t v_base; // source range for the tree repack
+        std::uint32_t v_count;
+        std::uint32_t dst_vertex; // first vertex in the tree staging buffer
         std::uint32_t dst_index; // first index in the tree staging buffer
-        std::uint32_t rsx_offset; // bytes in the RSX tree buffer, filled on upload
+        std::uint32_t rsx_offset; // bytes in the RSX tree index buffer, filled on upload
     };
     std::vector<TreeModel> tree_models;
     std::vector<TreeDraw> tree_plan;
     {
         std::map<std::uint64_t, std::size_t> by_tuple;
         std::uint32_t tree_indices = 0;
+        std::uint32_t tree_vertices = 0;
         for (const ps3geom::Visual& visual : level.visuals)
         {
             if (visual.type != 7 && visual.type != 11)
@@ -1934,26 +2309,39 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             {
                 model = tree_models.size();
                 by_tuple[key] = model;
-                TreeModel fresh;
+                TreeModel fresh = {};
+                fresh.vb_index = visual.vb_index;
                 fresh.ib_index = visual.ib_index;
                 fresh.i_base = visual.i_base + offset;
                 fresh.index_count = count;
                 fresh.v_base = visual.v_base;
+                fresh.v_count = visual.v_count;
+                fresh.dst_vertex = tree_vertices;
                 fresh.dst_index = tree_indices;
                 fresh.rsx_offset = 0;
+                tree_vertices += visual.v_count;
                 tree_indices += count;
                 tree_models.push_back(fresh);
             }
             else
             {
                 model = known->second;
+                if (tree_models[model].v_count != visual.v_count)
+                {
+                    emit("[ps3] trees: model key collision (v_count %u vs %u), instance skipped\n",
+                        (unsigned)tree_models[model].v_count, (unsigned)visual.v_count);
+                    continue;
+                }
             }
 
             TreeDraw tree = {};
-            tree.vb_index = visual.vb_index;
+            tree.vertex_offset = tree_models[model].dst_vertex * kTreeVertexStride; // base added on upload
             tree.index_offset = tree_models[model].dst_index; // index offset until upload
             tree.index_count = tree_models[model].index_count;
             tree.shader_id = visual.shader_id;
+            /* PS3-DEMO: 18 - the per-instance flora constants (STATUS step 36). */
+            tree_lighting_constants(visual.tree_scale, visual.tree_bias, tree.c_scale, tree.c_bias,
+                tree.c_sun);
             for (int i = 0; i < 16; ++i)
                 tree.xform[i] = visual.tree_xform[i];
             for (int axis = 0; axis < 3; ++axis)
@@ -1964,6 +2352,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     }
 
     std::uint8_t* tree_cpu = nullptr;
+    std::uint8_t* tree_vertex_cpu = nullptr;
+    std::size_t tree_vertex_bytes = 0;
     if (!tree_models.empty())
     {
         std::uint32_t tree_indices = tree_models.back().dst_index + tree_models.back().index_count;
@@ -1973,18 +2363,31 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             emit("[ps3] out of memory for the %lu KiB tree index buffer\n", (unsigned long)(tree_indices * 2 / 1024));
             return false;
         }
+        const std::uint32_t tree_vertices = tree_models.back().dst_vertex + tree_models.back().v_count;
+        tree_vertex_bytes = std::size_t(tree_vertices) * kTreeVertexStride;
+        tree_vertex_cpu = static_cast<std::uint8_t*>(memalign(128, tree_vertex_bytes));
+        if (tree_vertex_cpu == nullptr)
+        {
+            emit("[ps3] out of memory for the %lu KiB tree vertex buffer\n",
+                (unsigned long)(tree_vertex_bytes / 1024));
+            free(tree_cpu);
+            return false;
+        }
     }
     struct TreeGuard
     {
-        void* pointer = nullptr;
-        ~TreeGuard() { free(pointer); }
-    } tree_guard{tree_cpu};
+        void* indices = nullptr;
+        void* vertices = nullptr;
+        ~TreeGuard() { free(indices); free(vertices); }
+    } tree_guard{tree_cpu, tree_vertex_cpu};
 
-    emit("[ps3] trees: %lu instances, %lu models, %lu indices, %lu KiB\n", (unsigned long)tree_plan.size(),
-        (unsigned long)tree_models.size(),
+    emit("[ps3] trees: %lu instances, %lu models, %lu indices, %lu KiB; %lu vertices, %lu KiB\n",
+        (unsigned long)tree_plan.size(), (unsigned long)tree_models.size(),
         tree_models.empty() ? 0ul : (unsigned long)(tree_models.back().dst_index + tree_models.back().index_count),
         tree_models.empty() ? 0ul
-                            : (unsigned long)((tree_models.back().dst_index + tree_models.back().index_count) * 2 / 1024));
+                            : (unsigned long)((tree_models.back().dst_index + tree_models.back().index_count) * 2 / 1024),
+        tree_models.empty() ? 0ul : (unsigned long)(tree_models.back().dst_vertex + tree_models.back().v_count),
+        (unsigned long)(tree_vertex_bytes / 1024));
 
     /* The RSX fetches vertex and index data big-endian (PSL1GHT's own samples
      * reorder bytes for it), and level.geom stores its payloads little-endian
@@ -2051,6 +2454,25 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         {
             emit("[ps3] vertex buffer %lu: declaration does not convert\n", (unsigned long)i);
             return false;
+        }
+
+        /* PS3-DEMO: 18 - repack this buffer's tree-model ranges into the dedicated
+         * 36-byte tree buffer. The payload is shared, so this is the one place
+         * that has the swapped bytes; each model is converted once. */
+        for (const TreeModel& model : tree_models)
+        {
+            if (model.vb_index != i || tree_vertex_cpu == nullptr)
+                continue;
+            std::vector<ps3geom::TreeVertex> tree_vertices;
+            std::string tree_error;
+            if (!ps3geom::repack_tree_vertices(static_cast<const std::uint8_t*>(staging), source.data_size, source,
+                    model.v_base, model.v_count, tree_vertices, tree_error))
+            {
+                emit("[ps3] tree model in vertex buffer %lu: %s\n", (unsigned long)i, tree_error.c_str());
+                return false;
+            }
+            std::memcpy(tree_vertex_cpu + std::size_t(model.dst_vertex) * kTreeVertexStride, tree_vertices.data(),
+                std::size_t(model.v_count) * kTreeVertexStride);
         }
 
         /* PS3-DEMO: 2a - position + the engine's 24-bit diffuse UV, as floats.
@@ -2128,9 +2550,14 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             }
         }
 
-        /* PS3-DEMO: 12 - the same for each tree model's range: one copy per model,
-         * shared by every instance. The model's vertices stay in the vertex buffer
-         * (they are model space); only the placement differs. */
+        /* PS3-DEMO: 12/18 - the same for each tree model's range: one copy per
+         * model, shared by every instance. The model's vertices are in the
+         * dedicated tree buffer at dst_vertex, and the source indices are
+         * already v_base-relative, i.e. 0..v_count-1 of that model. They stay
+         * that way: the tree buffer holds 279,266 vertices, so adding the global
+         * dst_vertex (up to 276,970) to a u16 index would overflow. The model
+         * base goes into the vertex attribute offset instead, exactly like a
+         * per-model v_base did in the shared buffer. */
         for (const TreeModel& model : tree_models)
         {
             if (model.ib_index != i || tree_cpu == nullptr)
@@ -2138,7 +2565,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             std::uint16_t* const destination =
                 reinterpret_cast<std::uint16_t*>(tree_cpu + std::size_t(model.dst_index) * 2);
             for (std::uint32_t index = 0; index < model.index_count; ++index)
-                destination[index] = (std::uint16_t)(source_indices[model.i_base + index] + model.v_base);
+                destination[index] = source_indices[model.i_base + index];
         }
     }
 
@@ -2184,6 +2611,32 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         for (TreeModel& model : tree_models)
             model.rsx_offset = base + model.dst_index * 2;
         total_uploaded += bytes;
+    }
+
+    /* PS3-DEMO: 18 - the dedicated tree vertex buffer: 279,266 x 36 B = 10.05 MB (9.59 MiB).
+     * tree_plan's vertex offsets were model-relative until here. */
+    std::uint32_t tree_vertex_rsx_base = 0;
+    std::uint32_t tree_vertex_rsx_bytes = 0;
+    if (tree_vertex_cpu != nullptr)
+    {
+        void* memory = gpu_alloc(tree_vertex_bytes, "tree vertex buffer");
+        if (memory == nullptr)
+            return false;
+        std::memcpy(memory, tree_vertex_cpu, tree_vertex_bytes);
+        std::uint32_t base = 0;
+        if (rsxAddressToOffset(memory, &base) != 0)
+        {
+            emit("[ps3] rsxAddressToOffset failed for the tree vertex buffer\n");
+            return false;
+        }
+        tree_vertex_rsx_base = base;
+        tree_vertex_rsx_bytes = (std::uint32_t)tree_vertex_bytes;
+        for (TreeDraw& tree : tree_plan)
+            tree.vertex_offset = base + tree.vertex_offset;
+        total_uploaded += tree_vertex_bytes;
+        emit("[ps3] trees: vertex buffer %lu KiB at RSX offset %u, %lu models\n",
+            (unsigned long)(tree_vertex_bytes / 1024), (unsigned)tree_vertex_rsx_base,
+            (unsigned long)tree_models.size());
     }
 
     emit("[ps3] uploaded %lu KiB to RSX in %lu ms (payload converted to the RSX byte order)\n",
@@ -2281,7 +2734,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
                     draw.first_range = 0;
                     draw.range_count = 0; // MT2 draws are one visual already
-                    draw.alpha_test = source.shader_id < level.shaders.size() &&
+                    const BlendMode blend = source.shader_id < level.shaders.size() ?
+                        material_blend(level.shaders[source.shader_id]) : BlendMode::opaque;
+                    draw.blend = blend;
+                    draw.alpha_test = blend == BlendMode::opaque && source.shader_id < level.shaders.size() &&
                         material_alpha_test(level.shaders[source.shader_id]);
                     groups[group].draws.push_back(draw);
                     /* At full detail; the frame's actual count is logged per frame. */
@@ -2304,7 +2760,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             draw.texture_index = texture_index;
             draw.sun_index = sun != kNoTexture ? sun : g_neutral_lightmap;
             draw.hemi_index = hemi != kNoTexture ? hemi : g_neutral_lightmap;
-            draw.alpha_test = source.shader_id < level.shaders.size() &&
+            const BlendMode blend = source.shader_id < level.shaders.size() ?
+                material_blend(level.shaders[source.shader_id]) : BlendMode::opaque;
+            draw.blend = blend;
+            draw.alpha_test = blend == BlendMode::opaque && source.shader_id < level.shaders.size() &&
                 material_alpha_test(level.shaders[source.shader_id]);
             /* PS3-DEMO: 14 - the group's ranges, for the per-visual SSA test. They
              * are appended in the order the merge built them (dst_index order), so
@@ -2376,12 +2835,11 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     u32 trees_by_texture = 0;
     for (TreeDraw& tree : tree_plan)
     {
-        /* The tree indices are absolute (rebased by v_base when the buffer was
-         * built, like the MT0/MT2 merged buffers), so the vertex attributes are
-         * bound at the *buffer* base. Binding at v_base as well counts the model
-         * offset twice - that is the step-28 bug, where the trees stretched
-         * across the level. */
-        tree.vertex_offset = vertex_buffers[tree.vb_index].offset;
+        /* PS3-DEMO: 18 - the tree vertices now live in the dedicated 36-byte
+         * buffer, and tree.vertex_offset was made absolute when that block was
+         * uploaded. The indices stay model-relative (0..v_count-1), so binding
+         * the model's first vertex here is the whole offset (no v_base: that was
+         * the step-28 double-offset bug). */
         tree.texture_index =
             tree.shader_id < shader_texture.size() ? shader_texture[tree.shader_id] : kNoTexture;
         const u32 sun = tree.shader_id < shader_sun.size() ? shader_sun[tree.shader_id] : kNoTexture;
@@ -2440,21 +2898,72 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             (unsigned long)trees.size(), (unsigned long)trees_by_name, (unsigned long)trees_by_texture);
     }
 
+    /* PS3-DEMO: 20 - what the transparent pass will see. Items are the pass's
+     * actual draw units: one MT0 range or one MT2 visual. The counts are full
+     * detail (MT2's selected window is smaller at run time); the names are the
+     * classified shader entries, so a missing material is visible in the log. */
+    {
+        u32 alpha_items = 0, add_items = 0, multiply_items = 0;
+        unsigned long long alpha_tris = 0, add_tris = 0, multiply_tris = 0;
+        for (const Group& group : groups)
+            for (const Draw& draw : group.draws)
+            {
+                if (draw.blend == BlendMode::opaque)
+                    continue;
+                u32 items = 0;
+                unsigned long long tris = 0;
+                if (draw.range_count != 0)
+                {
+                    const MergeRange* const ranges = &group.ranges[draw.first_range];
+                    items = draw.range_count;
+                    for (std::uint32_t r = 0; r < draw.range_count; ++r)
+                        tris += ranges[r].i_count / 3;
+                }
+                else
+                {
+                    items = 1;
+                    tris = draw.index_count / 3;
+                }
+                switch (draw.blend)
+                {
+                case BlendMode::alpha:
+                    alpha_items += items;
+                    alpha_tris += tris;
+                    break;
+                case BlendMode::add:
+                    add_items += items;
+                    add_tris += tris;
+                    break;
+                case BlendMode::multiply:
+                    multiply_items += items;
+                    multiply_tris += tris;
+                    break;
+                case BlendMode::opaque: break;
+                }
+            }
+        emit("[ps3] blend: %lu alpha items (%llu tris), %lu add items (%llu tris), "
+             "%lu multiply items (%llu tris)\n",
+            (unsigned long)alpha_items, alpha_tris, (unsigned long)add_items, add_tris,
+            (unsigned long)multiply_items, multiply_tris);
+        for (const std::string& name : level.shaders)
+        {
+            const BlendMode mode = material_blend(name);
+            if (mode != BlendMode::opaque)
+                emit("[ps3] blend material: %s -> %s\n", name.c_str(),
+                    mode == BlendMode::alpha ? "alpha" : mode == BlendMode::add ? "add" : "multiply");
+        }
+    }
+
     /* PS3-DEMO: 12 - before the first frame: every tree draw must point inside its
      * own buffers. A wrong offset would make the RSX fetch whatever follows, so the
      * arithmetic is checked once here the same way the merge checks its ranges. */
     u32 bad_trees = 0;
     for (const TreeDraw& tree : trees)
     {
-        if (tree.vb_index >= vertex_buffers.size())
-        {
-            ++bad_trees;
-            continue;
-        }
-        const GpuBuffer& vb = vertex_buffers[tree.vb_index];
-        const std::uint64_t vertex_end = std::uint64_t(tree.vertex_offset) + kVertexStride;
+        const std::uint64_t vertex_end = std::uint64_t(tree.vertex_offset) + kTreeVertexStride;
         const std::uint64_t index_end = std::uint64_t(tree.index_offset) + std::uint64_t(tree.index_count) * 2;
-        if (tree.vertex_offset < vb.offset || vertex_end > std::uint64_t(vb.offset) + vb.size ||
+        if (tree.vertex_offset < tree_vertex_rsx_base ||
+            vertex_end > std::uint64_t(tree_vertex_rsx_base) + tree_vertex_rsx_bytes ||
             tree.index_offset < tree_rsx_base || index_end > std::uint64_t(tree_rsx_base) + tree_rsx_bytes)
             ++bad_trees;
     }
@@ -2482,7 +2991,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
 }
 
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
-    const std::vector<ps3geom::SwiWindow>& windows, const std::vector<TreeDraw>& trees)
+    const float fog_plane[4], const std::vector<ps3geom::SwiWindow>& windows, const std::vector<TreeDraw>& trees)
 {
     /* The RSX viewport transform starts at 2048x2048 with an offset of
      * (2048, 2048) - a 4096x4096 target - so without this call a 1280x720
@@ -2512,10 +3021,14 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     rsxSetDepthTestEnable(g_context, GCM_TRUE);
     rsxSetDepthFunc(g_context, GCM_LESS);
     rsxSetDepthWriteEnable(g_context, 1);
+    rsxSetBlendEnable(g_context, GCM_FALSE);
+    rsxSetBlendEquation(g_context, GCM_FUNC_ADD, GCM_FUNC_ADD);
 
 
     rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
+    rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
+    const float fog_colour[4] = {kFogColour[0], kFogColour[1], kFogColour[2], 1.0f};
 
     u32 bound_texture = kNoTexture;
     u32 bound_sun = kNoTexture;
@@ -2545,6 +3058,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             GCM_LOCATION_RSX);
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off, g_fp_offset[group],
             GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_fog_colour_const, fog_colour, g_fp_offset[group],
+            GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
         u32 alpha_state = 0;
 
@@ -2554,6 +3069,10 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             if (g_draw_stride > 1 && draw_index % g_draw_stride != 0)
                 continue;
             const Draw& draw = groups[group].draws[draw_index];
+            /* PS3-DEMO: 20 - blended materials go to the transparent pass after
+             * the trees; the opaque pass keeps only opaque draws. */
+            if (draw.blend != BlendMode::opaque)
+                continue;
             /* PS3-DEMO: 13 - switch the alpha test when the material needs it.
              * The draws are sorted by flag first, so this happens at most once
              * per group. The write is an inline transfer into the group's own
@@ -2606,34 +3125,13 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
              * picks. The merged buffer holds the visual's whole index range, and
              * the window is a sub-range of it (SwiWindow ::= offset, num_tris), so
              * nothing new is uploaded. MT0 has no windows (count 0) and is drawn
-             * whole. */
+             * whole. Shared with the transparent pass by apply_lod_window(). */
             std::uint32_t index_offset = draw.index_offset;
             std::uint32_t index_count = draw.index_count;
-            if (draw.lod_window_count != 0 && !windows.empty())
-            {
-                const float dx = eye[0] - draw.sphere_center[0];
-                const float dy = eye[1] - draw.sphere_center[1];
-                const float dz = eye[2] - draw.sphere_center[2];
-                const float lod = glod_from_distance(draw.sphere_radius, std::sqrt(dx * dx + dy * dy + dz * dz));
-                const std::uint32_t pick = ps3geom::swi_window_for_lod(draw.lod_window_count, lod);
-                const std::uint32_t at = draw.lod_first_window + pick;
-                if (at < windows.size())
-                {
-                    const ps3geom::SwiWindow& window = windows[at];
-                    const std::uint32_t offset = window.offset;
-                    const std::uint32_t count = std::uint32_t(window.num_tris) * 3;
-                    /* ps3geom checked this at parse time; a window that does not
-                     * fit falls back to the full range rather than reading into
-                     * the next visual's indices. */
-                    if (std::uint64_t(offset) + count <= draw.index_count)
-                    {
-                        index_offset += offset * 2;
-                        index_count = count;
-                        if (pick + 1 == draw.lod_window_count)
-                            ++g_frame_lod_coarsest;
-                    }
-                }
-            }
+            bool coarsest = false;
+            apply_lod_window(draw, eye, windows, index_offset, index_count, coarsest);
+            if (coarsest)
+                ++g_frame_lod_coarsest;
 
             rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, draw.vertex_offset, kVertexStride, 3,
                 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
@@ -2694,27 +3192,32 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         }
     }
 
-    /* PS3-DEMO: 12 - the trees, after the world-space geometry. One draw per
-     * surviving instance: the model's vertices are shared and model space, so the
-     * only per-instance state is the MVP constant. rsxSetVertexProgramParameter
-     * emits FIFO-ordered VP_UPLOAD_CONST commands (librsx commands_impl.h:709),
-     * so changing it between draws is safe. */
+    /* PS3-DEMO: 12/18 - the trees, after the world-space geometry. One draw per
+     * surviving instance: the model's vertices are shared and model space. The
+     * pass switches to its own vertex/fragment programs (the level pair is left
+     * untouched) and uploads the per-instance flora constants and the model
+     * matrix, plus the environment constants once per frame.
+     * rsxSetVertexProgramParameter emits FIFO-ordered VP_UPLOAD_CONST commands
+     * (librsx commands_impl.h:759), so changing them between draws is safe. */
     const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (!trees.empty())
     {
-        /* PS3-DEMO: 13 - the instanced pass has its own fragment-constant buffer:
-         * white tint, no flat colour, alpha test off until a flora material asks
-         * for it (the draws are sorted by flag, so it flips at most once). */
-        const float tree_tint[3] = {1.0f, 1.0f, 1.0f};
-        const float tree_flat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tree_tint, g_fp_offset[kTreeConstant],
-            GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, tree_flat,
-            g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off,
-            g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
-        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+        rsxLoadVertexProgram(g_context, g_tree_vpo, g_tree_vp_ucode);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_ambient_const, kEnvAmbient);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_hemi_const, kEnvHemi);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_colour_const, kEnvSun);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_dir_const, g_tree_sun_dir);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_fog_plane_const, fog_plane);
+
+        /* Its own fragment-constant buffer: fog_color once per frame, alphaTest
+         * off until a flora material asks for it (the draws are sorted by flag). */
+        rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_fog_colour_const, fog_colour,
+            g_tree_fp_offset, GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_alpha_test_const, alpha_off,
+            g_tree_fp_offset, GCM_LOCATION_RSX);
+        rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
     }
+    u32 tree_bound_texture = g_tree_texture_unit == g_texture_unit ? bound_texture : kNoTexture;
     u32 tree_alpha_state = 0;
     for (const TreeDraw& tree : trees)
     {
@@ -2736,29 +3239,17 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         if ((u32)tree.alpha_test != tree_alpha_state)
         {
             const float alpha_on[4] = {kAlphaTestRef, 0.0f, 0.0f, 0.0f};
-            rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const,
-                tree.alpha_test ? alpha_on : alpha_off, g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
-            rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kTreeConstant], GCM_LOCATION_RSX);
+            rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_alpha_test_const,
+                tree.alpha_test ? alpha_on : alpha_off, g_tree_fp_offset, GCM_LOCATION_RSX);
+            rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
             tree_alpha_state = (u32)tree.alpha_test;
         }
 
         const u32 wanted = tree.texture_index == kNoTexture ? 0u : tree.texture_index;
-        if (wanted != bound_texture)
+        if (wanted != tree_bound_texture)
         {
-            bind_texture(wanted, g_texture_unit, GCM_TEXTURE_REPEAT);
-            bound_texture = wanted;
-            ++g_frame_binds;
-        }
-        if (tree.sun_index != bound_sun)
-        {
-            bind_texture(tree.sun_index, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
-            bound_sun = tree.sun_index;
-            ++g_frame_binds;
-        }
-        if (tree.hemi_index != bound_hemi)
-        {
-            bind_texture(tree.hemi_index, g_hemi_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
-            bound_hemi = tree.hemi_index;
+            bind_texture(wanted, g_tree_texture_unit, GCM_TEXTURE_REPEAT);
+            tree_bound_texture = wanted;
             ++g_frame_binds;
         }
 
@@ -2769,22 +3260,175 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
          * composed with the view-projection (ps3geom::tree_model_matrix). Using M
          * directly leaves the translation in the w row, w runs through zero
          * inside a triangle and the geometry stretches across the level - the
-         * step-29 stripes. */
+         * step-29 stripes. The same model matrix rotates the normal. */
         Mat4 model;
         ps3geom::tree_model_matrix(tree.xform, model.m);
         const Mat4 mvp = mat4_multiply(view_projection, model);
-        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, mvp.m);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_mvp_const, mvp.m);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_model_const, model.m);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_c_scale_const, tree.c_scale);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_c_bias_const, tree.c_bias);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_c_sun_const, tree.c_sun);
 
-        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, tree.vertex_offset, kVertexStride, 3,
-            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, tree.vertex_offset + 12,
-            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        rsxBindVertexArrayAttrib(g_context, (u8)g_lightmap_attrib->index, 0, tree.vertex_offset + 20,
-            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_tree_position_attrib, 0, tree.vertex_offset,
+            kTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_tree_texcoord_attrib->index, 0, tree.vertex_offset + 12,
+            kTreeVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_tree_normal_attrib->index, 0, tree.vertex_offset + 20,
+            kTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        rsxBindVertexArrayAttrib(g_context, (u8)g_tree_hemi_attrib->index, 0, tree.vertex_offset + 32,
+            kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
         rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, tree.index_offset, tree.index_count, GCM_INDEX_TYPE_16B,
             GCM_LOCATION_RSX);
         ++g_frame_draws;
         g_frame_triangles += tree.index_count / 3;
+    }
+    /* The marker below uses the level vertex program and its mvp constant. Reload
+     * its fog_plane too: the tree program's constants overlapped index 4..15. */
+    if (!trees.empty())
+    {
+        rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
+    }
+
+    /* PS3-DEMO: 20 - the transparent pass, after every opaque draw (the level
+     * groups and the trees). Items are one MT0 range or one MT2 visual, sorted
+     * back to front so alpha blending composites in the right order. The engine's
+     * blended materials write no depth (zb(true,false) in the R1 .s states).
+     * Fog is applied by the same level fragment program, as it was in the
+     * opaque pass. */
+    std::vector<TransparentItem> transparent;
+    transparent.reserve(256);
+    for (std::uint32_t group = 0; group < groups.size(); ++group)
+    {
+        for (const Draw& draw : groups[group].draws)
+        {
+            if (draw.blend == BlendMode::opaque)
+                continue;
+
+            const auto push_item = [&](std::uint32_t index_offset, std::uint32_t index_count,
+                                       const float center[3], float radius) {
+                const float dx = eye[0] - center[0];
+                const float dy = eye[1] - center[1];
+                const float dz = eye[2] - center[2];
+                const float distance_sq = dx * dx + dy * dy + dz * dz;
+                if (ps3geom::visual_too_small(radius, std::sqrt(distance_sq), ssa_screen, 3.5f))
+                {
+                    ++g_frame_discarded;
+                    return;
+                }
+                TransparentItem item = {};
+                item.group = group;
+                item.vertex_offset = draw.vertex_offset;
+                item.index_offset = index_offset;
+                item.index_count = index_count;
+                item.texture_index = draw.texture_index;
+                item.sun_index = draw.sun_index;
+                item.hemi_index = draw.hemi_index;
+                item.blend = draw.blend;
+                item.distance_sq = distance_sq;
+                transparent.push_back(item);
+            };
+
+            if (draw.range_count != 0)
+            {
+                const MergeRange* const ranges = &groups[group].ranges[draw.first_range];
+                for (std::uint32_t r = 0; r < draw.range_count; ++r)
+                {
+                    const MergeRange& range = ranges[r];
+                    push_item(draw.index_offset + range.dst_index * 2, range.i_count, range.sphere_center,
+                        range.sphere_radius);
+                }
+            }
+            else
+            {
+                std::uint32_t index_offset = draw.index_offset;
+                std::uint32_t index_count = draw.index_count;
+                bool coarsest = false;
+                apply_lod_window(draw, eye, windows, index_offset, index_count, coarsest);
+                if (coarsest)
+                    ++g_frame_lod_coarsest;
+                push_item(index_offset, index_count, draw.sphere_center, draw.sphere_radius);
+            }
+        }
+    }
+    std::sort(transparent.begin(), transparent.end(), [](const TransparentItem& a, const TransparentItem& b) {
+        return a.distance_sq > b.distance_sq;
+    });
+
+    if (!transparent.empty())
+    {
+        rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
+        rsxSetBlendEquation(g_context, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        set_blend_mode(BlendMode::opaque);
+        rsxSetDepthWriteEnable(g_context, 0);
+
+        bound_texture = kNoTexture;
+        bound_sun = kNoTexture;
+        bound_hemi = kNoTexture;
+        std::uint32_t loaded_group = 0xffffffffu;
+        BlendMode current_blend = BlendMode::opaque;
+
+        const float transparent_tint[3] = {1.0f, 1.0f, 1.0f};
+        const float transparent_flat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (const TransparentItem& item : transparent)
+        {
+            if (item.group != loaded_group)
+            {
+                rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, transparent_tint,
+                    g_fp_offset[item.group], GCM_LOCATION_RSX);
+                rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, transparent_flat,
+                    g_fp_offset[item.group], GCM_LOCATION_RSX);
+                rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off,
+                    g_fp_offset[item.group], GCM_LOCATION_RSX);
+                rsxSetFragmentProgramParameter(g_context, g_fpo, g_fog_colour_const, fog_colour,
+                    g_fp_offset[item.group], GCM_LOCATION_RSX);
+                rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[item.group], GCM_LOCATION_RSX);
+                loaded_group = item.group;
+            }
+
+            if (item.blend != current_blend)
+            {
+                set_blend_mode(item.blend);
+                current_blend = item.blend;
+            }
+
+            const u32 wanted = item.texture_index == kNoTexture ? 0u : item.texture_index;
+            if (wanted != bound_texture)
+            {
+                bind_texture(wanted, g_texture_unit, GCM_TEXTURE_REPEAT);
+                bound_texture = wanted;
+                ++g_frame_binds;
+            }
+            if (item.sun_index != bound_sun)
+            {
+                bind_texture(item.sun_index, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+                bound_sun = item.sun_index;
+                ++g_frame_binds;
+            }
+            if (item.hemi_index != bound_hemi)
+            {
+                bind_texture(item.hemi_index, g_hemi_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+                bound_hemi = item.hemi_index;
+                ++g_frame_binds;
+            }
+
+            rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, item.vertex_offset, kVertexStride, 3,
+                GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+            rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, item.vertex_offset + 12,
+                kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+            rsxBindVertexArrayAttrib(g_context, (u8)g_lightmap_attrib->index, 0, item.vertex_offset + 20,
+                kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+            rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, item.index_offset, item.index_count,
+                GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+            ++g_frame_draws;
+            g_frame_triangles += item.index_count / 3;
+        }
+
+        set_blend_mode(BlendMode::opaque);
+        rsxSetDepthWriteEnable(g_context, 1);
     }
 
     /* PS3-DEMO: bring-up marker (docs/ps3/DEMO.md, entry 7). Magenta and in
@@ -2802,6 +3446,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         const float marker_alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, marker_alpha_off,
+            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_fpo, g_fog_colour_const, fog_colour,
             g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
         /* The sampler still has to point at a valid texture even though the
@@ -2964,6 +3610,17 @@ int main()
     emit("[ps3] camera: centre (%.1f %.1f %.1f), extent %.1f, orbit %.1f\n", center[0], center[1], center[2],
         extent, orbit_radius);
 
+    /* PS3-DEMO: 19 - the same weather_09 density/colour with the demo's view
+     * distance (2 x the level extent); see the constants above for the probe. */
+    const float fog_distance = kFogDistanceScale * extent;
+    const float fog_near = (1.0f - kFogDensity) * 0.85f * fog_distance;
+    const float fog_far = 0.99f * fog_distance;
+    emit("[ps3] fog: weather_09 colour (%.3f %.3f %.3f) x1.1, %.0f%% with clear (%.3f %.3f %.3f) -> "
+         "demo (%.3f %.3f %.3f); density %.1f, demo distance %.0f m (2 x extent) -> near %.1f m, far %.1f m\n",
+        kFogWeather[0], kFogWeather[1], kFogWeather[2], kFogMix * 100.0f,
+        kFogClear[0], kFogClear[1], kFogClear[2], kFogColour[0], kFogColour[1], kFogColour[2],
+        kFogDensity, fog_distance, fog_near, fog_far);
+
     const Mat4 projection = mat4_perspective(60.0f * 3.14159265f / 180.0f,
         (float)g_display_width / (float)g_display_height, 5.0f, extent * 3.0f);
 
@@ -3006,6 +3663,8 @@ int main()
         const float eye[3] = {center[0] + std::cos(angle) * orbit_radius, center[1] + orbit_radius * 0.45f,
             center[2] + std::sin(angle) * orbit_radius};
         const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
+        float fog_plane[4];
+        fog_plane_from_camera(eye, center, fog_near, fog_far, fog_plane);
 
         if (total_frames == 0)
             trace("frame 0: clear and draw");
@@ -3049,7 +3708,7 @@ int main()
             }
 
             const u64 phase_begin = now_us();
-            draw_frame(groups, view_projection, eye, windows, trees);
+            draw_frame(groups, view_projection, eye, fog_plane, windows, trees);
             const u64 phase_end = now_us();
             cull_phase_us += phase_end - phase_begin;
             draw_us += phase_end - phase_begin;
@@ -3071,7 +3730,7 @@ int main()
                 emit("[ps3] cull probe finished, culling off again\n");
             }
             const u64 draw_begin = now_us();
-            draw_frame(groups, view_projection, eye, windows, trees);
+            draw_frame(groups, view_projection, eye, fog_plane, windows, trees);
             draw_us += now_us() - draw_begin;
             ++draw_frames;
         }

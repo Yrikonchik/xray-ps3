@@ -1,6 +1,8 @@
 // Fragment program for the textured level demo: the level's diffuse texture
-// times its two baked lightmaps. No dynamic lighting, no sun, no shadowing, no
-// fog, no alpha blending, and no shader of the game's own.
+// times its two baked lightmaps, then the R1 weather fog. No dynamic lighting,
+// sun, or shadowing, and no shader of the game's own on the level (the trees
+// have their own pair, entry 18). Real alpha blending is a separate pass
+// (entry 20); this program outputs the diffuse alpha so it can use it.
 //
 // X-Ray's R1 level pass binds three textures (BlenderDefault.cpp):
 //   s_base  = the diffuse map
@@ -20,16 +22,22 @@
 // is what the bring-up marker uses: its UVs are meaningless and it must not
 // depend on a sensible texture being bound.
 //
+// The output alpha is the diffuse texture's alpha, exactly like R1's lmap.ps
+// (`half4(final, t_base.a)`). Opaque draws ignore it (blend off); the
+// transparent pass uses it as the source alpha (SRC_ALPHA / INV_SRC_ALPHA, or
+// SRC_ALPHA / ONE for lightplanes).
+//
 // alphaTest.x > 0 turns on an alpha test for the material: texels whose diffuse
 // alpha is below it are discarded. The engine chooses that per material from the
 // shader/blender (def_aref, flora); the demo flags the material name, see
-// material_alpha_test() in ps3/demo/main.cpp. 0 keeps every material opaque,
-// which is what the level's ordinary surfaces want.
+// material_alpha_test() in ps3/demo/main.cpp. 0 keeps every material opaque for
+// the alpha test; blending is a separate render state.
 
 void main
 (
 	float2 texCoord : TEXCOORD0,
 	float2 lightmapCoord : TEXCOORD1,
+	float vertexFog : TEXCOORD2,
 
 	uniform sampler2D diffuseMap,
 	uniform sampler2D sunMap,
@@ -37,6 +45,7 @@ void main
 	uniform float4 flatColour,
 	uniform float4 alphaTest,
 	uniform float3 tint,
+	uniform float4 fog_color,
 
 	out float4 oColor
 )
@@ -49,6 +58,11 @@ void main
 	float sun = tex2D(sunMap, lightmapCoord).a * 2.0f;
 	float hemi = tex2D(hemiMap, lightmapCoord).a * 2.0f;
 	float3 colour = lerp(texel * tint * (sun * hemi), flatColour.rgb, flatColour.a);
+	/* PS3-DEMO: 19 - the bring-up marker is flat clip-space geometry, so its
+	 * per-vertex fog factor means nothing. flatColour.a = 1 keeps it unfogged;
+	 * a lerp rather than a branch, so the compiler cannot fold the skip away. */
+	float3 fogged = lerp(fog_color.rgb, colour, saturate(vertexFog));
+	colour = lerp(fogged, colour, flatColour.a);
 
-	oColor = float4(colour, 1.0f);
+	oColor = float4(colour, base.a);
 }
