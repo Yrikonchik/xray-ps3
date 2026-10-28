@@ -35,6 +35,20 @@ Project root: `<repo>/`, a local-only git repo (see Git). Paths below are relati
 - `tools/`     : host-side scripts (asset/shader conversion). These run on the PC, not the PS3.
 - `docs/ps3/`  : notes. `docs/ps3/STATUS.md` is the running log (see Workflow).
 
+## Reference data outside the repo (never commit it)
+- `/usr/local/Xray_sdk_0.4/` - an installed X-Ray SDK 0.4. It is the reference
+  for anything the vendor tree does not carry as source:
+  - `gamedata/shaders/r1/*.vs|*.ps|*.s` and `gamedata/shaders/shared/common.h`:
+    the R1 shader sources (the level pass, flora/tree lighting, fog, lightmaps),
+  - `gamedata/shaders.xr`: the compiled shader definition database,
+  - `gamedata/shaders_xrlc.xr`: the level compiler's material -> shader map,
+  - `gamedata/config/weathers/*.ltx`: the environment presets (ambient,
+    hemi_color, sun_color, sun_dir) the renderer feeds the shaders.
+  Read from that path; record only **derived facts** (formulas, flags, constants)
+  in `docs/ps3/`, and write our own shader code from them. Never copy SDK or game
+  files into this repo, and never add game data anywhere tracked.
+
+
 ## Hard platform facts. Check every change against these
 - **Big-endian.** The PS3 PPU is big-endian; OpenXRay and its data files assume little-endian. Any binary read/write, network, or file-format code needs an endianness decision. Flag it; do not silently ignore it.
 - **32-bit pointers** in the PSL1GHT ABI. Do not assume `sizeof(void*) == 8`, and do not cast pointers to 64-bit ints casually.
