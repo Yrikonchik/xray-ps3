@@ -3657,3 +3657,53 @@ What the next log decides (one line per cut-out texture):
 - no line at all: the mips keep the cut-out, the poplars are dense cards at this
   distance, and the visual lever is the per-instance lighting
   (`c_scale`/`c_bias`) the demo still ignores.
+
+## 2026-10-28 - Milestone 6, step 35: the poplar mip clamp worked; the leaf colour is not a bug; a clean culling probe
+
+Step 34's run is the first time the poplars resolved: the user sees individual
+leaves and the trunk. The mechanism was exactly what the measurement predicted -
+three textures lose DXT1's 1-bit alpha in their own mip chain:
+
+    trees_vetkagreen1: the alpha cut-out is gone by mip 8, max lod 7
+    trees_elka:        gone by mip 9, max lod 8
+    trees_elka_sux:    gone by mip 9, max lod 8
+
+The other six cut-out textures keep it all the way, so no clamp. The frame held
+at 59.9 fps (988-1,343 draws, 653-994 k triangles, 3.3 ms draw loop), so the
+max-LOD clamp costs nothing measurable and fixes the solid canopy.
+
+**Leaf colour vs the ground is not a bug.** The trees are drawn with their raw
+diffuse and the *neutral* lightmap (their shaders carry no `lmap#` entries), so
+they show the texture unshaded; the ground is darkened by its baked sun/hemi
+pages. The engine also colours each tree instance from `OGF_TREEDEF2`'s
+`c_scale`/`c_bias` (the two `_5color` blocks the parser currently skips) and
+applies fog. The tree shaders themselves are only shipped as compiled `.xr`
+blobs - there is no source in `openxray/` - so reproducing their exact
+`base * (c_scale * light + c_bias)` mix now would be invention, not porting.
+Lighting and fog are the honest fixes and both are later steps.
+
+### The culling question, asked properly
+
+Backface culling is the last 2x lever and it has been blocked since step 16 on
+"both cull modes remove the level". That probe was confounded in the way step 22
+documents: it changed the draw stride (1/2/10) between phases *and* the cull
+mode, while the camera kept orbiting, so its coverage numbers could not separate
+the two. This build re-asks it with one variable:
+
+- camera frozen at the angle of frame 240, `g_draw_stride = 1` for every phase;
+- four phases of 120 frames: (1) cull off, front CCW - baseline; (2) cull back,
+  front CCW; (3) cull back, front CW; (4) cull front, front CCW;
+- coverage read on each phase's last frame, after the draw, before the flip;
+- cull state reset to off afterwards, so the rest of the run is the normal demo.
+
+Package: `ps3_demo.gnpdrm.pkg` 726,896 B, `USRDIR/EBOOT.BIN` 711,280 B.
+
+What each outcome means:
+
+- phase 2 or 3 keeps most of the baseline coverage: that (cull face, winding)
+  pair is the correct one, backface culling can go in permanently for ~2x, and
+  the trees/props need the same treatment.
+- all culled phases ~0 %: culling is not usable with this geometry as drawn
+  (mixed winding, or the RSX state does not do what the samples do), the question
+  is closed with evidence, and the demo keeps double-sided drawing.
+- phase 3 only: the winding is CW, and the one-line fix is `GCM_FRONTFACE_CW`.
