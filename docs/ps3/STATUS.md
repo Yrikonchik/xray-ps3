@@ -4690,3 +4690,83 @@ sampler is `samplerCUBE`, sky_color 1,1,1 for this preset), and draw it before
 the level. Memory budget 768 KiB; one extra draw and one cube sample per pixel.
 Then the fog colour can stop being mixed toward the dark clear colour, which is
 the step-42 workaround.
+
+## 2026-11-02 - Handoff after step 49 (next session)
+
+State for a fresh session. No new branch, no history split; keep working on
+`ps3-demo`.
+
+- Branch `ps3-demo`: **39fa5d2** (`ps3tex: cubemap header and layout support for
+  the R1 sky (step 49)`); `master` at ac442e9; submodule unchanged; working tree
+  clean.
+- `ps3_demo.gnpdrm.pkg` **736,432 B**, `USRDIR/EBOOT.BIN` **720,816 B**. The
+  step-49 smoke run is clean and its frame is the step-48 one: `textures: 304
+  uploaded ... 102557 KiB, 0 unreadable, 0 too big`, tree VP 480 bytes with no
+  `frac`, 10,908 KiB tree buffer, 59.9 fps at two angles (2,681 frames / 60 s).
+- Build: `PS3DEV=/usr/local/ps3dev PSL1GHT=/usr/local/ps3dev cmake --build
+  build/ps3-openxray5 --target ps3_demo -j 8`; check
+  `pkg -l .../ps3_demo.pkg | grep EBOOT` (the finalised `.gnpdrm.pkg` reports
+  "Unsupported Type").
+- Shaders: `CG_LIB=<dir with libCg.so> tools/ps3-shaders.sh`.
+
+### Done in steps 46-49
+
+- Step 46: MT11 multi-window LOD measured a **no-op** at the 0.45 x orbit
+  (100 % last window, zero triangle delta) -> deferred. Flora wind implemented
+  from `tree_wave.vs`; TEXCOORD0.z proven to be the rigidity channel (5..3398,
+  176/176 models varying, height r 0.91; quant 2048).
+- Steps 47/48: the wind A/B showed the wind VP costs the frame its vsync margin
+  (step 45: 59.9 fps / 12.7-17.6 ms flip; step 46: 30-45 fps / 19.9-26.5 ms)
+  for 0.334 px of motion. The displacement is **deferred**; `TreeVertex` keeps
+  the 40-byte frac channel, the demo uses the step-45 tree VP and a 40-byte
+  buffer (10,908 KiB). The residual vs the 36-byte control is ~1-2 ms at some
+  angles and is not chased.
+- Step 49: `ps3tex` parses DDS cubemaps (`caps2`, `face_count`, 6 faces), 
+  `mip_chain_bytes()` covers all faces, and `ChainLayout`/`repack_chain()`
+  handle the six faces. `dds-selftest` 111 checks, 0 failures.
+
+### Next: the demo sky pass (second half of the sky step)
+
+The data is ready: `weather_default_09` uses `sky\sky_19_cube`, a **512x512
+DXT1 cubemap, 6 faces, no mips, 768 KiB**, faces `caps2=0xFE00`, face size
+131,072 bytes (128-aligned). The SDK's R1 shader is `sky2.{vs,ps}`: a
+`samplerCUBE` sampled by the world direction, `sky_color` (1,1,1 for this
+preset), output `*2`; the engine lerps two cubes, the demo can start with one.
+
+Concrete work for the next session:
+
+1. **Load/upload the cube** in `ps3/demo/main.cpp`: resolve
+   `sky\sky_19_cube` with `ps3geom::texture_path_for` (the alias is
+   `$game_textures$`), parse with `ps3tex::parse_header`, require
+   `cubemap && face_count == 6` and DXT1, use `ps3tex::chain_layout` (face
+   fields now exist) and `repack_chain`, allocate 6 x 131,072 bytes RSX
+   (768 KiB). Add `bool cubemap` to the demo `Texture`; in `bind_texture` set
+   `description.cubemap = GCM_TRUE`, `dimension = GCM_TEXTURE_DIMS_2D`,
+   `mipmap = 1`, `pitch = 1024`, width/height 512. The faces are sequential and
+   128-aligned (GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET 128).
+2. **Draw it before the level**, depth test/write off, no fog, one draw. A
+   full-screen triangle whose vertex program reconstructs the world ray from
+   the camera basis (forward/right/up and the 60-degree FOV) is enough; a sky
+   cube is the other option. Sample the cube in a new `sky.fcg`; use
+   `sky_color` (1,1,1) and the R1 `*2`, and check the cube face orientation -
+   D3D/RSX face order is the one open hardware question, so the first run should
+   establish whether +X/-X/+Y/-Y/+Z/-Z need a swap or a Y flip. The `sky_19_cube`
+   horizon should meet the level's fog at the far plane; once it does, the
+   step-42 fog/clear colour mix can be replaced by the weather's real
+   `fog_color` (the reason for the mix was that the demo had no sky).
+3. Verify on hardware: same 304/102557 KiB texture line plus one sky line,
+   +768 KiB RSX, one extra draw, no fog on the sky, no errors, and the frame
+   budget (one cube sample per sky pixel; the level covers ~47 % of the frame).
+   Screenshot: the dark clear background should become the 09:00 sky, and the
+   fogged horizon should blend into it instead of into `0x101820`.
+
+### Settled, do not re-open
+
+- Leaf colour is not an alpha bug (steps 30/34/36); poplar mip clamp works
+  (step 34); backface culling is correct but buys nothing (step 38; culling
+  stays off).
+- MT11 multi-window LOD is 100 % coarsest at this orbit; deferred.
+- Tree wind displacement is deferred after the step-48 A/B; do not re-enable it
+  without a camera close enough to show >= 1 px of motion.
+- The 30-36 fps / flip windows are the pre-existing pattern; the step-48 A/B
+  separated the wind from them. Do not chase them as part of the visual work.
