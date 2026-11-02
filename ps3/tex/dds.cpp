@@ -15,6 +15,9 @@ constexpr std::uint32_t kFlagMipCount = 0x00020000; // DDSD_MIPMAPCOUNT
 constexpr std::uint32_t kPfFourCC = 0x00000004;     // DDPF_FOURCC
 constexpr std::uint32_t kPfRgb = 0x00000040;        // DDPF_RGB
 constexpr std::uint32_t kPfAlphaPixels = 0x00000001;
+constexpr std::uint32_t kCaps2Cubemap = 0x00000200;  // DDSCAPS2_CUBEMAP
+constexpr std::uint32_t kCaps2Volume = 0x00200000;   // DDSCAPS2_VOLUME
+constexpr std::uint32_t kCaps2AllFaces = 0x0000fc00; // +X -X +Y -Y +Z -Z
 
 std::uint32_t read_le32(const std::uint8_t* data)
 {
@@ -163,7 +166,7 @@ std::uint64_t mip_chain_bytes(const Header& header)
     std::uint64_t total = 0;
     for (std::uint32_t level = 0; level < header.mip_count; ++level)
         total += level_bytes(header, level);
-    return total;
+    return total * (header.face_count != 0 ? header.face_count : 1);
 }
 
 bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, const char** error)
@@ -200,13 +203,30 @@ bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, co
         parsed.format = detect_format(read_le32(data + 80), parsed.fourcc, read_le32(data + 88),
             read_le32(data + 92), read_le32(data + 96), read_le32(data + 100), read_le32(data + 104));
         parsed.data_offset = kHeaderBytes;
+        parsed.caps = read_le32(data + 108);
+        parsed.caps2 = read_le32(data + 112);
 
+        const bool has_cube_flag = (parsed.caps2 & kCaps2Cubemap) != 0;
+        const bool has_face_bits = (parsed.caps2 & kCaps2AllFaces) != 0;
         if (parsed.width == 0 || parsed.height == 0 || parsed.width > 8192 || parsed.height > 8192)
             reason = "dimensions out of range";
         else if (parsed.mip_count > 16)
             reason = "mip count out of range";
         else if (parsed.format == format_unknown)
             reason = "pixel format not supported by this reader";
+        else if ((parsed.caps2 & kCaps2Volume) != 0)
+            reason = "volume textures are not supported";
+        else if (has_cube_flag && (parsed.caps2 & kCaps2AllFaces) != kCaps2AllFaces)
+            reason = "cubemap is missing one or more faces";
+        else if (has_cube_flag && parsed.width != parsed.height)
+            reason = "cubemap faces are not square";
+        else if (has_face_bits && !has_cube_flag)
+            reason = "cube face bits without DDSCAPS2_CUBEMAP";
+        else if (has_cube_flag)
+        {
+            parsed.cubemap = true;
+            parsed.face_count = 6;
+        }
     }
 
     if (reason != nullptr)

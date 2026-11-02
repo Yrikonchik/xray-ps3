@@ -52,6 +52,10 @@ struct Header
     std::uint32_t fourcc = 0;      // as stored: 'D','X','T','1' read little-endian
     std::uint32_t pitch = 0;       // dwPitchOrLinearSize, for logging only
     std::uint32_t data_offset = 0; // first byte of pixel data (128)
+    std::uint32_t caps = 0;        // dwCaps, for logging / validation
+    std::uint32_t caps2 = 0;       // dwCaps2: DDSCAPS2_CUBEMAP and the face bits
+    std::uint32_t face_count = 1;  // 1 for a 2D texture, 6 for a cube map
+    bool cubemap = false;
     Format format = format_unknown;
 };
 
@@ -62,9 +66,12 @@ bool is_compressed(Format format);
 
 const char* format_name(Format format);
 
-// Bytes of mip level 0, and of the whole chain including level 0. For a
-// compressed format this is the block count times the block size; for an
-// uncompressed one it is width * height * bytes per pixel per level.
+// Bytes of one face's mip level 0, and of every face's whole chain including
+// level 0. For a compressed format this is the block count times the block
+// size; for an uncompressed one it is width * height * bytes per pixel per
+// level. A cube map has six faces (1,536 KiB for a 512x512 DXT1 sky), so
+// mip_chain_bytes() is six times one face's chain; level0_bytes() stays per
+// face, which is what the alpha-coverage check wants.
 std::uint64_t level0_bytes(const Header& header);
 
 std::uint64_t mip_chain_bytes(const Header& header);

@@ -4628,3 +4628,65 @@ back:
 3. The 30-36 fps reports in step 45 (and the step-46 run) are the pre-existing
    flip/vsync pattern; the A/B above isolates the wind from it, so do not chase
    the flip path as part of the visual work.
+
+## 2026-11-02 - Milestone 6, step 49: cubemap support in ps3tex, for the real R1 sky
+
+Host work only, the first half of the sky step. The demo still clears to its dark
+colour; no console run is expected to change until the sky pass lands.
+
+### The data
+
+`weather_default_09` (the demo's 09:00 preset) names
+`sky_texture = sky\sky_19_cube`. Every `*_cube.dds` in the game's `textures\sky`
+was censused: **512x512 DXT1, 6 faces, no mips, `caps = 0x1008`,
+`caps2 = 0xFE00`, 786,560 bytes (128 header + 6 x 128 KiB)**. The two exceptions
+are `sky_23_cube` (64x64, 12,416 B) and `sky_cube` (256x256, 196,736 B); all are
+the same format. So the sky costs 768 KiB of RSX memory and needs no decode.
+
+### What changed (shared ps3tex)
+
+- `Header` now carries `caps`, `caps2`, `cubemap` and `face_count` (1 or 6), and
+  `parse_header` validates `DDSCAPS2_CUBEMAP` (all six face bits required, square
+  faces) and rejects volume textures, missing faces and face bits without the
+  cube flag.
+- `level0_bytes()` stays **per face** (the alpha-coverage check wants one
+  surface); `mip_chain_bytes()` now covers **all faces**, so the 512x512 sky is
+  `131,072` per face and `786,432` total.
+- `ChainLayout` gained `face_count`, `face_size`, `dds_face_size`,
+  `face_offset[6]` and `dds_face_offset[6]`; `repack_chain()` repeats the same
+  per-face RSX layout six times. 2D textures are unchanged (`face_count = 1`,
+  offsets zero).
+- `tools/dds-selftest.cpp` builds a 512x512 DXT1 six-face header and checks the
+  parsed faces, both byte counts, the face offsets, a six-face repack, and the
+  rejection paths (missing face, face bits without the flag, volume, non-square).
+  **111 checks, 0 failures.**
+
+The real files were also parsed with the new code in a host one-off:
+`sky_19_cube.dds` -> 512x512 DXT1, cube, 6 faces, level0 131,072, chain
+786,432, layout total 786,432 (= file size - 128). `sky_23_cube` and `sky_cube`
+follow the same rule at their sizes.
+
+### Build and smoke run
+
+Clean: `ps3_demo.gnpdrm.pkg` **736,432 B**, `USRDIR/EBOOT.BIN` **720,816 B**
+(+512 B of parser/layout code over step 48). The 2D texture path is unchanged:
+`face_count = 1`, so the level's textures and the demo's frame are the same.
+
+The console smoke run confirms it: `textures: 304 uploaded for 396 shader
+entries, 102557 KiB, 0 missing, 0 unmapped, 0 unreadable, 0 too big, 9 with an
+alpha cut-out` is byte-for-byte the step-48 line (a 2D texture mistaken for a
+cube would be six times larger and land in `too big` or `unreadable`), the tree
+VP is still 480 bytes with no `frac`, the tree buffer is 10,908 KiB, and the
+frame reports 59.9 fps at two angles in 2,681 frames / 60 s. Only the usual
+`level.geom: vertex and index buffer counts differ` warning.
+
+### Next
+
+Second half of the sky step (demo): upload `sky_19_cube` as an RSX cubemap
+(`ps3/tex/rsx_texture` has no cube flag yet; the GCM description is
+`GCM_FALSE`), generate the sky geometry (a cube/box in the camera's far plane or
+a full-screen ray shader), sample the cube with the R1 `sky2` rule (the SDK
+sampler is `samplerCUBE`, sky_color 1,1,1 for this preset), and draw it before
+the level. Memory budget 768 KiB; one extra draw and one cube sample per pixel.
+Then the fog colour can stop being mixed toward the dark clear colour, which is
+the step-42 workaround.

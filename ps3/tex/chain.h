@@ -38,16 +38,22 @@
 namespace ps3tex
 {
 constexpr std::uint32_t kMaxChainLevels = 16;
+constexpr std::uint32_t kMaxCubeFaces = 6;
 
 struct ChainLayout
 {
     std::uint32_t pitch = 0;        // level-0 row pitch in bytes: every level uses it
     std::uint32_t level_count = 0;
-    std::uint32_t level_offset[kMaxChainLevels] = {}; // RSX image offset of each level
+    std::uint32_t level_offset[kMaxChainLevels] = {}; // RSX offset of each level within one face
     std::uint32_t level_size[kMaxChainLevels] = {};   // bytes of each level in the RSX image
-    std::uint32_t dds_offset[kMaxChainLevels] = {};   // offset of each level in the .dds payload
+    std::uint32_t dds_offset[kMaxChainLevels] = {};   // offset of each level within one .dds face
     std::uint32_t level_row_bytes[kMaxChainLevels] = {}; // one row of that level, unpadded
-    std::uint32_t total = 0;     // bytes the RSX image needs
+    std::uint32_t face_count = 1;                         // 1 for 2D, 6 for a cubemap
+    std::uint32_t face_size = 0;                          // RSX bytes of one face
+    std::uint32_t dds_face_size = 0;                      // .dds bytes of one face
+    std::uint32_t face_offset[kMaxCubeFaces] = {};        // RSX offset of each face
+    std::uint32_t dds_face_offset[kMaxCubeFaces] = {};    // .dds offset of each face
+    std::uint32_t total = 0;     // bytes the RSX image needs (all faces)
     std::uint32_t dds_total = 0; // bytes the .dds chain needs (== mip_chain_bytes())
 };
 

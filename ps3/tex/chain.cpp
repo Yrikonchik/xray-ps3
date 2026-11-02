@@ -51,6 +51,11 @@ bool chain_layout(const Header& header, ChainLayout& layout, const char** error)
         *error = "mip count outside 1..16";
         return false;
     }
+    if (header.face_count != 1 && header.face_count != kMaxCubeFaces)
+    {
+        *error = "face count must be 1 or 6";
+        return false;
+    }
     if (bytes_per_block(header.format) == 0 && rsx_swap_unit(header.format) == 0)
     {
         *error = "format has no RSX layout";
@@ -81,8 +86,18 @@ bool chain_layout(const Header& header, ChainLayout& layout, const char** error)
         dds_offset += row_bytes * rows;
     }
 
-    layout.total = rsx_offset;
-    layout.dds_total = dds_offset;
+    /* A cube map repeats the same per-face chain six times; the level offsets
+     * above stay face-relative and the face offsets place them in the image. */
+    layout.face_count = header.face_count;
+    layout.face_size = rsx_offset;
+    layout.dds_face_size = dds_offset;
+    for (std::uint32_t face = 0; face < layout.face_count; ++face)
+    {
+        layout.face_offset[face] = rsx_offset * face;
+        layout.dds_face_offset[face] = dds_offset * face;
+    }
+    layout.total = rsx_offset * layout.face_count;
+    layout.dds_total = dds_offset * layout.face_count;
     return true;
 }
 
@@ -100,22 +115,25 @@ bool repack_chain(const ChainLayout& layout, const std::uint8_t* source, std::ui
         return false;
     }
 
-    for (std::uint32_t level = 0; level < layout.level_count; ++level)
+    for (std::uint32_t face = 0; face < layout.face_count; ++face)
     {
-        const std::uint32_t rows = layout.level_size[level] / layout.pitch;
-        const std::uint32_t row_bytes = layout.level_row_bytes[level];
-        if (row_bytes > layout.pitch)
+        for (std::uint32_t level = 0; level < layout.level_count; ++level)
         {
-            *error = "level row is longer than the pitch";
-            return false;
-        }
+            const std::uint32_t rows = layout.level_size[level] / layout.pitch;
+            const std::uint32_t row_bytes = layout.level_row_bytes[level];
+            if (row_bytes > layout.pitch)
+            {
+                *error = "level row is longer than the pitch";
+                return false;
+            }
 
-        std::uint8_t* const out = destination + layout.level_offset[level];
-        const std::uint8_t* const in = source + layout.dds_offset[level];
-        for (std::uint32_t row = 0; row < rows; ++row)
-        {
-            std::memcpy(out + std::size_t(row) * layout.pitch, in + std::size_t(row) * row_bytes, row_bytes);
-            /* Padding after the row is left as it is; nothing samples it. */
+            std::uint8_t* const out = destination + layout.face_offset[face] + layout.level_offset[level];
+            const std::uint8_t* const in = source + layout.dds_face_offset[face] + layout.dds_offset[level];
+            for (std::uint32_t row = 0; row < rows; ++row)
+            {
+                std::memcpy(out + std::size_t(row) * layout.pitch, in + std::size_t(row) * row_bytes, row_bytes);
+                /* Padding after the row is left as it is; nothing samples it. */
+            }
         }
     }
     return true;
