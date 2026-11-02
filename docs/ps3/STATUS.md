@@ -4931,6 +4931,12 @@ blue sky with cloud contrast; at x2 it is almost uniformly white. The cube's
 `-Y`/horizon face mean is `(123,128,140)`, while the real fog is
 `(134,142,153)` - a good match at x1 and hopeless once x2 clips.
 
+The face order is also confirmed now, independently of the picture: RPCS3's
+`GLTexture.cpp:703` uploads RSX layer n directly to
+`GL_TEXTURE_CUBE_MAP_POSITIVE_X + n`, with no face remap or flip. RSX order is
+therefore the DDS/GL order `+X,-X,+Y,-Y,+Z,-Z`, so the identity upload is
+correct.
+
 The fix keeps the R1 `*2` in `sky.fcg` and passes the engine's effective
 `sky_color` (`kSkyColour = config 1,1,1 x 0.5`). The sky log line now prints both
 the effective and the config value, e.g. `sky_color (0.500 0.500 0.500) x2
@@ -4941,14 +4947,16 @@ the uniform value and the log format changed.
 
 ### The "stretched" impression
 
-The ray math is not the cause: `forward + right*ndc.x*tan(30 deg)*aspect +
-up*ndc.y*tan(30 deg)` matches the inverse view-projection at five NDC points to
-<= 8.4e-16, and a host render of the demo-like camera at x1 has natural cloud
-proportions. The x2 render loses all cloud contrast, which can read as smeared
-or stretched. Re-check on hardware after the x1 fix. If it still looks stretched
-on a real frame, the remaining candidate is cube-face orientation (V flip or a
-90-degree face rotation), which is a separate one-variable upload change; do not
-change the FOV or fog at the same time.
+The ray math and the face order are not the cause: `forward +
+right*ndc.x*tan(30 deg)*aspect + up*ndc.y*tan(30 deg)` matches the inverse
+view-projection at five NDC points to <= 8.4e-16, a host render of the
+demo-like camera at x1 has natural cloud proportions, and RPCS3's direct
+layer-n-to-face-n upload confirms the `+X,-X,+Y,-Y,+Z,-Z` orientation. The x2
+render loses all cloud contrast, which can read as smeared or stretched.
+Re-check on hardware after the x1 fix. If it still looks stretched on a real
+frame, take a screenshot at a known orbit angle before changing anything; the
+remaining candidates are the demo's 60-degree FOV/display aspect rather than
+the cube mapping.
 
 ### Next
 
