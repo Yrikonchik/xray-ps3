@@ -4937,6 +4937,13 @@ The face order is also confirmed now, independently of the picture: RPCS3's
 therefore the DDS/GL order `+X,-X,+Y,-Y,+Z,-Z`, so the identity upload is
 correct.
 
+The host model reproduces the console's corner exactly. The readback happened
+at frame 30, 574 ms after frame 0 (angle 0.1435 rad); the top-left NDC (-1,+1)
+ray samples `(218,255,255)` at x2, and the console readback was
+`0xffdcffff` = `(220,255,255)`. A 2/255 match proves the ray reconstruction,
+aspect, cube face order and filtering are all right on hardware. After the x1
+fix the same corner should read about `0xff6d82aa` = `(109,130,170)`.
+
 The fix keeps the R1 `*2` in `sky.fcg` and passes the engine's effective
 `sky_color` (`kSkyColour = config 1,1,1 x 0.5`). The sky log line now prints both
 the effective and the config value, e.g. `sky_color (0.500 0.500 0.500) x2
