@@ -4770,3 +4770,193 @@ Concrete work for the next session:
   without a camera close enough to show >= 1 px of motion.
 - The 30-36 fps / flip windows are the pre-existing pattern; the step-48 A/B
   separated the wind from them. Do not chase them as part of the visual work.
+
+## 2026-11-02 - Milestone 6, step 50: the demo uploads and draws the R1 sky cube
+
+The demo half of the sky step. Builds and packages cleanly; the console run and
+the brightness correction it needed are recorded in step 50a below.
+
+### Host verification, before code
+
+- `gcm_sys.h:877-963`: `gcmTexture` has `dimension` (`GCM_TEXTURE_DIMS_2D` = 2),
+  `cubemap`, `mipmap`, `pitch` ("size of a texture line in bytes") and `offset`.
+  `gcm_sys.h:697` gives `GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET = 128`.
+- `sky_19_cube.dds` re-read on the host: **786,560 B** = 128-byte header +
+  6 x 131,072 B; 512x512 DXT1, no mips, `caps = 0x1008`, `caps2 = 0xFE00`
+  (cubemap bit 0x200 plus all six face bits 0x400..0x8000), `dwPitchOrLinearSize`
+  131,072. Faces are at file offsets `128 + n*131072` in DDS order
+  `+X, -X, +Y, -Y, +Z, -Z`.
+- A DXT1 decode of the six faces also agrees with that order: `+Y` (face 2)
+  is sky (mean 121,129,154) and `-Y` (face 3) is a flat horizon/ground page
+  (123,128,140); the four sides vary as expected.
+- Real `ps3tex` code on that file: `chain_layout` gives `pitch = 1024`
+  (128 DXT1 blocks x 8 B), `level_count = 1`, `face_size = dds_face_size =
+  131,072`, `total = 786,432`, face offsets `0, 131072, ..., 655360`; every
+  offset is `% 128 == 0`. `repack_chain` is byte-identical here (there is no
+  mip padding). `dds-selftest` is still **111 checks / 0 failures**.
+- RPCS3's documented RSX linear layout agrees: layer (face) outer, mip inner,
+  faces back-to-back; only swizzled textures need an explicit inter-face
+  alignment. So the data and `ChainLayout` express the upload exactly.
+- R1 rule, derived from `r1/sky2.{vs,ps}` and
+  `dxEnvironmentRender.cpp`: `sky = I.factor * lerp(s0, s1, I.factor.w) * 2`,
+  with `factor.rgb = sky_color` and `factor.w = env.weight`; the sky box UVs are
+  world directions. One cube means `factor.w = 1`, so the demo rule is
+  `sky = sky_color * texCUBE(cube, worldDir) * 2`; `default_weather_09` has
+  `sky_color = 1,1,1`.
+- Ray check on the host: `dir = forward + right*ndc.x*tan(30 deg)*aspect +
+  up*ndc.y*tan(30 deg)` matches the inverse view-projection ray at five NDC
+  points to <= 8.4e-16.
+
+**One open question:** the GCM header does not document cube-face order. DDS is
+the D3D9 order above; the RSX is NV4x silicon and is expected to match, but only
+the first hardware frame can settle it. The upload is an identity copy (no
+guessed permutation) so that run answers it cleanly.
+
+### What changed
+
+- `ps3/demo/main.cpp`:
+  - `Texture` has `bool cubemap`; `bind_texture()` is now a table lookup over
+    `bind_texture_data(const Texture&, ...)`, and the descriptor sets
+    `description.cubemap = texture.cubemap ? GCM_TRUE : GCM_FALSE`.
+  - `upload_sky()` resolves `sky\sky_19_cube` with
+    `ps3geom::texture_path_for` (`$game_textures$`), parses the header, requires
+    cube/6 faces/DXT1, uses `chain_layout` + `repack_chain`, allocates
+    `layout.total` (786,432 B = 768 KiB) with `gpu_alloc`, and sets `pitch 1024`,
+    `width = height = 512`, `mip_count = 1`, `offset` = face 0. A second 48-byte
+    RSX block holds the three full-screen-triangle vertices.
+  - The sky is **not** in `g_textures`: the level's `textures: 304 uploaded ...
+    102557 KiB` line is unchanged, and the sky has its own line.
+  - `sky.vcg` / `sky.fcg` are compiled into `demo_shaders.c`; `init_shaders()`
+    resolves `clipPosition`, `sky_forward/right/up`, `skyMap` and `sky_color`.
+  - `draw_sky()` draws one triangle before the level with depth test/write off,
+    blend off, cull off and no fog; the level's vertex program and per-frame
+    constants are re-loaded right after it.
+  - `camera_basis()` builds forward/right/up; the main loop scales right/up by
+    `tan(30 deg)` and the aspect ratio and passes them to `draw_frame()`.
+  - Fog: the step-42 50/50 clear-colour mix and its grey reduction are gone.
+    `kFogColour = default_weather_09 fog_color (0.478, 0.506, 0.545) x 1.1`
+    (the R1 `ps_r1_fog_luminance`), as the engine does. The sky provides the
+    horizon the mix was standing in for.
+- `tools/ps3-shaders.sh`: compiles and emits `sky_vpo` / `sky_fpo`.
+- `docs/ps3/DEMO.md` entry 22 records the remaining demo shortcuts.
+
+### Build and host checks
+
+Clean (`-Wall`; only the pre-existing `TRUE`/`FALSE` and `#pragma warning`
+warnings). Package `ps3_demo.gnpdrm.pkg` **739,888 B**, `USRDIR/EBOOT.BIN`
+**724,272 B** (+3,456 B over step 49). `pkg -l` shows the EBOOT in the unfinalised
+package. The sky shader blobs are 240 B each; their headers say 4 vertex
+instructions (64 B microcode) and 7 fragment instructions (112 B), and the
+strings `clipPosition`, `sky_forward`, `sky_right`, `sky_up`, `skyMap` and
+`sky_color` survive compilation.
+
+### Hardware verification (superseded by step 50a)
+
+The lines this first build was expected to produce:
+
+    [ps3] shaders: sky vp microcode ... bytes, fp ... bytes; position attrib ... unit sky ...
+    [ps3] sky: sky\sky_19_cube.dds 512x512 DXT1 cube, 6 faces x 131072 bytes = 786432 bytes (768 KiB), pitch 1024, RSX offset ..., face align 128, DDS order +X -X +Y -Y +Z -Z, sky_color (1.000 1.000 1.000) x2
+    [ps3] fog: weather_09 colour (0.478 0.506 0.545) x1.1 -> (0.526 0.557 0.600); density 0.9, ...
+    [ps3] textures: 304 uploaded ... 102557 KiB, 0 unreadable, 0 too big ...
+    [ps3] frame ...: ... draws (+1), ... triangles (+1), ... texture binds (+1), ...
+
+Picture: the dark `0x101820` background becomes the 09:00 sky cube; the fogged
+level horizon should meet it (weather fog colour, not grey). One draw and one
+cube sample per sky pixel: the level covers ~47 % of the frame, so report the
+fps/flip delta. Do not treat the pre-existing 30-36 fps flip windows as a sky
+regression without an A/B.
+
+If the sky is mirrored/rotated, only the cube face map/flip changes; that is a
+separate one-variable run. Do not change fog or the camera in the same pass.
+
+## 2026-11-02 - Handoff after step 50 (sky code in, console run pending)
+
+- `ps3-demo` working tree has the step-50 sky code and docs; **not committed**
+  yet. Proposal:
+  `ps3-demo: upload and draw the R1 sky cube; real weather fog colour (step 50)`.
+- Package `ps3_demo.gnpdrm.pkg` **739,888 B**, `USRDIR/EBOOT.BIN` **724,272 B**.
+  Host checks: `dds-selftest` 111/0; ray-vs-inverse-VP <= 8.4e-16.
+- Next: run the package on hardware. Read the new `sky:` line and the picture.
+  The one open question is DDS vs RSX cube-face order (+X,-X,+Y,-Y,+Z,-Z);
+  identity upload is the current state. If the picture shows the cube mirrored,
+  remap/flip only that, rebuild, rerun; fog/camera stay fixed.
+- Then the remaining known visual deviations are as before: per-visual MT11 LOD
+  (deferred), transparent sort by distance only, `lightplanes` fogged although
+  the SDK says `fog(false)`, no refraction. Sky clouds/second cube/sun and the
+  engine's tonemap are deliberately out of the demo.
+- Master replay note (shared work): step 49's `ps3tex` cubemap header/layout and
+  this step's `chain_layout`/`repack_chain` use are the real port's answer; the
+  demo-only parts are the fixed `default_weather_09` sky, the full-screen ray
+  shader, and the single-cube selection. Keep the single `ps3-demo` history for
+  this session; replay the shared pieces on `master` when the renderer grows.
+
+## 2026-11-02 - Milestone 6, step 50a: first sky hardware run; the factor was doubled
+
+The step-50 package ran on the console (log copied to
+`<logs>/ps3_demo.log`). The upload, draw and log lines are
+correct, but the sky was clipped white/cyan. The cause is in the engine's
+weather loader, not the cube or the upload.
+
+### What the run showed
+
+- `shaders: sky vp microcode 64 bytes, fp 112 bytes; position attrib 0, unit sky 0`
+- `sky: sky\sky_19_cube.dds 512x512 DXT1 cube, 6 faces x 131072 bytes = 786432
+  bytes (768 KiB), pitch 1024, RSX offset 75046912, face align 128, ... sky_color
+  (1.000 1.000 1.000) x2`
+- `textures: 304 uploaded ... 102557 KiB, 0 missing, 0 unmapped, 0 unreadable,
+  0 too big, 9 with an alpha cut-out` - unchanged, as intended.
+- `framebuffer 1: corner 0xffdcffff, 921600 of 921600 pixels differ from the
+  clear colour (100.0 %)`; step 49 was `corner 0xff101820, 433284 ... (47.0 %)`.
+  The corner is the sky and the level still covers the rest.
+- 2,398 frames / 60 s vs step 49's 2,681 (-10.6 %). Best reports 59.7/59.1 vs
+  59.9; draw loop unchanged at 4.01-4.14 ms vs 4.02-4.15; flip at the 59.x
+  reports **19.44-20.16 ms** vs **17.65-18.16**. There are more 30 fps windows.
+  The only new work is the sky fill (the level covers 47 %, so the cube samples
+  the other 53 %), and the draw loop is unchanged. This is a two-run comparison,
+  not a same-console A/B; the pre-existing flip windows are still present, but
+  the ~2 ms at the 59.x reports is attributable to the sky fill.
+
+### Root cause and fix
+
+`weather_default.ltx` is ShoC-style (`environment.ltx:18-21` maps
+`default -> sect_default_weather`). `CEnvDescriptor::load()` does
+`sky_color.mul(0.5f)` when `old_style` is set (`Environment_misc.cpp:297-299`),
+and `Environment_misc.cpp:581` doubles it again for `env_color`. The sky shader
+therefore sees `0.5,0.5,0.5` for the file's `1,1,1`; with `sky2.ps`'s `*2` the
+net result is exactly **one** cube texture. Step 50 passed `1,1,1` and kept the
+`*2`, i.e. double brightness, which clipped nearly the whole sky to white.
+
+Host confirmation: a DXT1 render of the same demo-like camera at x1 is a normal
+blue sky with cloud contrast; at x2 it is almost uniformly white. The cube's
+`-Y`/horizon face mean is `(123,128,140)`, while the real fog is
+`(134,142,153)` - a good match at x1 and hopeless once x2 clips.
+
+The fix keeps the R1 `*2` in `sky.fcg` and passes the engine's effective
+`sky_color` (`kSkyColour = config 1,1,1 x 0.5`). The sky log line now prints both
+the effective and the config value, e.g. `sky_color (0.500 0.500 0.500) x2
+(config 1.000 1.000 1.000, old-style x0.5)`. Package after the fix:
+`ps3_demo.gnpdrm.pkg` **740,016 B**, `USRDIR/EBOOT.BIN` **724,400 B**. The shader
+microcode is unchanged (64 B / 112 B), so the fps/flip cost is unchanged; only
+the uniform value and the log format changed.
+
+### The "stretched" impression
+
+The ray math is not the cause: `forward + right*ndc.x*tan(30 deg)*aspect +
+up*ndc.y*tan(30 deg)` matches the inverse view-projection at five NDC points to
+<= 8.4e-16, and a host render of the demo-like camera at x1 has natural cloud
+proportions. The x2 render loses all cloud contrast, which can read as smeared
+or stretched. Re-check on hardware after the x1 fix. If it still looks stretched
+on a real frame, the remaining candidate is cube-face orientation (V flip or a
+90-degree face rotation), which is a separate one-variable upload change; do not
+change the FOV or fog at the same time.
+
+### Next
+
+1. Re-run the fixed package: the sky should be blue-grey (not white), the corner
+   should be roughly half of `0xffdcffff`, and the fogged horizon should meet
+   the cube's `-Y`/horizon colour.
+2. If the picture is still stretched (not just brighter), capture a screenshot
+   at a known camera angle and try **one** face-orientation change (V flip or
+   face rotation) in `upload_sky`; leave the FOV, fog and camera alone.
+3. If the sky is correct, the sky step is done and the next visual items are the
+   deferred MT11 LOD, transparent sort, `lightplanes` fog and refraction.

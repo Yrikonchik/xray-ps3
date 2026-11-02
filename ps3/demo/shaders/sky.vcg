@@ -1,0 +1,30 @@
+// Vertex program for the demo's sky pass.
+//
+// A single full-screen triangle in clip space. Each vertex carries the world
+// ray direction towards that corner, reconstructed on the PPU from the camera
+// basis and the 60-degree vertical FOV of mat4_perspective():
+//
+//   dir = forward + right*ndc.x*tan(fov/2)*aspect + up*ndc.y*tan(fov/2)
+//
+// The PPU folds tan(fov/2) and the aspect ratio into sky_right/sky_up, so the
+// program is one multiply-add. No depth is needed: the caller draws the sky
+// with the depth test and write off, before the level. This is the demo's
+// substitute for the engine's sky box (dxEnvironmentRender.cpp, hbox_verts):
+// the box UVs are also world directions, so sampling the cube with `dir` gives
+// the same lookup.
+
+void main
+(
+	float4 clipPosition : POSITION,
+
+	uniform float3 sky_forward,
+	uniform float3 sky_right,
+	uniform float3 sky_up,
+
+	out float4 oPosition : POSITION,
+	out float3 oDirection : TEXCOORD0
+)
+{
+	oPosition = clipPosition;
+	oDirection = sky_forward + sky_right * clipPosition.x + sky_up * clipPosition.y;
+}

@@ -27,17 +27,20 @@
  *      buffer's 4th float is the parsed wind fraction, not yet displaced: the
  *      wind was measured on hardware to cost more than its 0.334 px of motion at
  *      this orbit, so it is deferred (STATUS steps 46-48).
- *   7. both passes apply the R1 weather fog (STATUS step 41): a per-vertex
+ *   7. the weather's R1 sky cube (sky\sky_19_cube, six DXT1 faces) is drawn
+ *      first as one full-screen ray triangle with the sky2 rule, depth test and
+ *      write off (STATUS step 50).
+ *   8. both level passes apply the R1 weather fog (STATUS step 41): a per-vertex
  *      linear factor from the camera depth, the weather colour and the engine's
  *      near/far relation, with the demo's view distance.
- *   8. the level's blended materials (def_trans*, wallmarkblend, lightplanes)
+ *   9. the level's blended materials (def_trans*, wallmarkblend, lightplanes)
  *      are drawn in a separate back-to-front pass with the R1 blend states
  *      (STATUS step 44); the level fragment program outputs the diffuse alpha.
- *   9. the camera orbits the level's own bounding box and the program exits
+ *  10. the camera orbits the level's own bounding box and the program exits
  *      after kDemoSeconds.
  *
  * Deliberately not done yet (each is a later step, see docs/ps3/DEMO.md):
- *   - sky, backface culling (both faces are drawn),
+ *   - backface culling (both faces are drawn),
  *   - per-visual culling for MT0: its draws are merged groups, so the engine's
  *     "too small to draw" rule is only applied to MT2 and the trees.
  *
@@ -46,8 +49,9 @@
  *   geometry: 23.3 MiB float vertices + 18.4 MiB indices = 41.7 MiB RSX
  *     + 11.17 MB (10.65 MiB) dedicated tree vertices (279,266 x 40 B)
  *   textures: 254 base textures with their mip chains (34.3 MiB at level 0,
- *     measured on hardware, plus ~25 % for the smaller levels). The lightmaps
- *     are not uploaded yet (DEMO.md 2b) and would add ~26 MiB.
+ *     measured on hardware, plus ~25 % for the smaller levels) + 768 KiB for
+ *     the six-face sky cube. The lightmaps are not uploaded yet (DEMO.md 2b)
+ *     and would add ~26 MiB.
  *   1 MiB command buffer + 8 MiB host       = 9 MiB main
  *   level (4 MB) + 8 MiB stream window + 4 MiB texture staging
  *     + 2 MiB geometry staging + 1.31 MiB float vertices
@@ -102,6 +106,8 @@ extern "C"
     extern const std::uint8_t demo_fpo[];
     extern const std::uint8_t tree_vpo[];
     extern const std::uint8_t tree_fpo[];
+    extern const std::uint8_t sky_vpo[];
+    extern const std::uint8_t sky_fpo[];
 }
 
 SYS_PROCESS_PARAM(1000, 0x40000)
@@ -344,15 +350,15 @@ void environment_sun_dir(float altitude_degrees, float heading_degrees, float ou
  * The weather preset is the same [default_weather_09]: fog_color
  * 0.478/0.506/0.545, fog_density 0.9, fog_distance 350. R1's DX9 fog stage
  * multiplies the colour by ps_r1_fog_luminance = 1.1
- * (dxEnvironmentRender.cpp:213-218). That is the engine's screen colour, but
- * the demo has no skybox: the weather fog_color is the horizon/sky colour, and
- * on the demo's dark clear colour (0x101820) it reads as a bright cyan band.
+ * (dxEnvironmentRender.cpp:213-218). That is the engine's screen colour. Step
+ * 42 could not use it because the demo had no sky and it read as a cyan band on
+ * the dark clear colour, so it mixed 50/50 with the clear colour and reduced
+ * that to a neutral grey.
  *
- * Step 42 therefore mixes it 50/50 with the clear colour - the demo's only sky -
- * and reduces that mix to its luminance, so the haze is neutral grey instead of
- * a blue/cyan cast. The density and distance relation below are still the
- * engine's; only the colour is a demo blend, and it is logged as the weather
- * value, the mix and the final grey.
+ * Step 50 draws the real sky cube, so the stand-in is gone: the weather
+ * fog_color is the horizon colour the cube was authored against, and the
+ * engine's own relation (weather colour x 1.1) is now the fog colour. The
+ * density and distance relation below are still the engine's.
  *
  * The demo cannot use the weather's 350 m distance: the orbit is 1.19 km from
  * the centre and the level is 2.42 km across. A host probe over all 7,782
@@ -367,22 +373,25 @@ void environment_sun_dir(float altitude_degrees, float heading_degrees, float ou
  *   fog_near = (1-density)*0.85*distance, fog_far = 0.99*distance
  * (Environment_misc.cpp:509-510). */
 constexpr float kFogWeather[3] = {0.478f, 0.506f, 0.545f};
-constexpr float kFogClear[3] = {((kClearColour >> 16) & 0xffu) / 255.0f,
-    ((kClearColour >> 8) & 0xffu) / 255.0f, (kClearColour & 0xffu) / 255.0f};
-constexpr float kFogMix = 0.5f;
 constexpr float kFogLuminance = 1.1f;
-constexpr float kFogMixed[3] = {
-    kFogWeather[0] * (1.0f - kFogMix) + kFogClear[0] * kFogMix,
-    kFogWeather[1] * (1.0f - kFogMix) + kFogClear[1] * kFogMix,
-    kFogWeather[2] * (1.0f - kFogMix) + kFogClear[2] * kFogMix};
-/* A sky-colour fog on the demo's dark clear colour reads as a cyan cast. Use the
- * mix's luminance so the haze is neutral grey; the weather's density/range are
- * still the engine's, and the log prints the weather, mix and final grey. */
-constexpr float kFogGrey = (0.299f * kFogMixed[0] + 0.587f * kFogMixed[1] +
-    0.114f * kFogMixed[2]) * kFogLuminance;
-constexpr float kFogColour[3] = {kFogGrey, kFogGrey, kFogGrey};
+constexpr float kFogColour[3] = {kFogWeather[0] * kFogLuminance, kFogWeather[1] * kFogLuminance,
+    kFogWeather[2] * kFogLuminance};
 constexpr float kFogDensity = 0.9f;
 constexpr float kFogDistanceScale = 2.0f;
+
+/* PS3-DEMO: 22 - default_weather_09 sky_color.
+ *
+ * weather_default.ltx is a ShoC-style weather file (`environment.ltx` maps
+ * `default -> sect_default_weather`), and CEnvDescriptor::load() halves
+ * sky_color when `old_style` is set (Environment_misc.cpp:297-299).
+ * Environment_misc.cpp:581 doubles it again for env_color, which confirms the
+ * halving is deliberate. The sky shader therefore sees 0.5,0.5,0.5 for the
+ * file's 1,1,1; with sky2.ps's *2 the net result is exactly one cube texture,
+ * not two. Step 50's first console frame used 1,1,1 and clipped to white. */
+constexpr float kSkyConfigColour[3] = {1.0f, 1.0f, 1.0f};
+constexpr float kSkyOldStyleScale = 0.5f;
+constexpr float kSkyColour[3] = {kSkyConfigColour[0] * kSkyOldStyleScale,
+    kSkyConfigColour[1] * kSkyOldStyleScale, kSkyConfigColour[2] * kSkyOldStyleScale};
 
 /* Linear fog in view depth, as D3D's vertex fog stage does:
  *   factor = (far - dot(p - eye, forward)) / (far - near)
@@ -838,6 +847,45 @@ Mat4 mat4_look_at(const float eye[3], const float target[3])
     return result;
 }
 
+/* The same basis mat4_look_at() builds, kept separately because the sky pass
+ * needs the world-space forward/right/up vectors, not the view matrix. */
+void camera_basis(const float eye[3], const float target[3], float forward[3], float right[3], float up[3])
+{
+    const float world_up[3] = {0.0f, 1.0f, 0.0f};
+
+    for (int axis = 0; axis < 3; ++axis)
+        forward[axis] = target[axis] - eye[axis];
+    const float forward_length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] +
+        forward[2] * forward[2]);
+    if (forward_length < 1.0e-6f)
+    {
+        forward[0] = 0.0f;
+        forward[1] = 0.0f;
+        forward[2] = -1.0f;
+    }
+    else
+        for (int axis = 0; axis < 3; ++axis)
+            forward[axis] /= forward_length;
+
+    right[0] = forward[1] * world_up[2] - forward[2] * world_up[1];
+    right[1] = forward[2] * world_up[0] - forward[0] * world_up[2];
+    right[2] = forward[0] * world_up[1] - forward[1] * world_up[0];
+    const float right_length = std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+    if (right_length < 1.0e-6f)
+    {
+        right[0] = 1.0f;
+        right[1] = 0.0f;
+        right[2] = 0.0f;
+    }
+    else
+        for (int axis = 0; axis < 3; ++axis)
+            right[axis] /= right_length;
+
+    up[0] = right[1] * forward[2] - right[2] * forward[1];
+    up[1] = right[2] * forward[0] - right[0] * forward[2];
+    up[2] = right[0] * forward[1] - right[1] * forward[0];
+}
+
 /* --- frustum culling ----------------------------------------------------- */
 
 /* PS3-DEMO: 4 - the six clip planes of a view-projection matrix, extracted the
@@ -1132,6 +1180,7 @@ struct Texture
     u16 width = 0;
     u16 height = 0;
     u16 mip_count = 1; // levels uploaded; 1 means the min filter must not use mips
+    bool cubemap = false; // the six faces follow at GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET
     /* PS3-DEMO: 15 - fraction of level-0 texels whose alpha is below 0.5, i.e.
      * how much of the texture is an alpha cut-out (ps3tex::alpha_coverage). 0 for
      * lightmaps and for textures without alpha. */
@@ -1145,6 +1194,14 @@ struct Texture
 };
 
 std::vector<Texture> g_textures;
+
+/* The sky cube is not part of g_textures: the "textures: N uploaded ..." line
+ * is the level's texture budget, and the sky has its own line and its own
+ * 768 KiB. It is still a Texture so bind_texture_data() describes it the same
+ * way, with the cubemap flag set. */
+Texture g_sky_texture;
+bool g_sky_ready = false;
+u32 g_sky_vertex_offset = 0;
 
 /* A 128-grey page for draws whose material has no lightmap. */
 u32 g_neutral_lightmap = kNoTexture;
@@ -1226,6 +1283,23 @@ u8 g_tree_texture_unit = 0;
 u32* g_tree_fp_buffer = nullptr;
 u32 g_tree_fp_offset = 0;
 float g_tree_sun_dir[3] = {};
+
+/* PS3-DEMO: 22 - the sky pass's own pair. One full-screen triangle, the camera
+ * basis as three vertex constants, and the R1 sky2 rule in the fragment stage. */
+rsxVertexProgram* g_sky_vpo = nullptr;
+rsxFragmentProgram* g_sky_fpo = nullptr;
+u32 g_sky_vp_ucode_size = 0;
+void* g_sky_vp_ucode = nullptr;
+rsxProgramConst* g_sky_forward_const = nullptr;
+rsxProgramConst* g_sky_right_const = nullptr;
+rsxProgramConst* g_sky_up_const = nullptr;
+u32 g_sky_position_attrib = GCM_VERTEX_ATTRIB_POS;
+u32 g_sky_fp_ucode_size = 0;
+void* g_sky_fp_ucode = nullptr;
+rsxProgramConst* g_sky_colour_const = nullptr;
+u8 g_sky_texture_unit = 0;
+u32* g_sky_fp_buffer = nullptr;
+u32 g_sky_fp_offset = 0;
 
 /* The texture unit the fragment program samples from: the index of its
  * sampler2D parameter, which is what rsxLoadTexture() takes. */
@@ -1449,7 +1523,50 @@ bool init_shaders()
         return false;
     }
 
+    /* PS3-DEMO: 22 - the sky pair. Its vertex program takes only the clip-space
+     * triangle and three camera-basis uniforms; the fragment program samples the
+     * cube with the reconstructed world direction. */
+    g_sky_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(sky_vpo));
+    g_sky_fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(sky_fpo));
+    rsxVertexProgramGetUCode(g_sky_vpo, &g_sky_vp_ucode, &g_sky_vp_ucode_size);
+    g_sky_forward_const = rsxVertexProgramGetConst(g_sky_vpo, "sky_forward");
+    g_sky_right_const = rsxVertexProgramGetConst(g_sky_vpo, "sky_right");
+    g_sky_up_const = rsxVertexProgramGetConst(g_sky_vpo, "sky_up");
+    const rsxProgramAttrib* const sky_position = rsxVertexProgramGetAttrib(g_sky_vpo, "clipPosition");
+    if (sky_position == nullptr || g_sky_forward_const == nullptr || g_sky_right_const == nullptr ||
+        g_sky_up_const == nullptr)
+    {
+        emit("[ps3] shaders: the sky vertex program is missing clipPosition, sky_forward, sky_right or sky_up\n");
+        return false;
+    }
+    g_sky_position_attrib = sky_position->index;
+
+    rsxFragmentProgramGetUCode(g_sky_fpo, &g_sky_fp_ucode, &g_sky_fp_ucode_size);
+    g_sky_colour_const = rsxFragmentProgramGetConst(g_sky_fpo, "sky_color");
+    const rsxProgramAttrib* const sky_sampler = rsxFragmentProgramGetAttrib(g_sky_fpo, "skyMap");
+    if (g_sky_colour_const == nullptr || sky_sampler == nullptr)
+    {
+        emit("[ps3] shaders: the sky fragment program is missing skyMap or sky_color\n");
+        return false;
+    }
+    g_sky_texture_unit = (u8)sky_sampler->index;
+    g_sky_fp_buffer = static_cast<u32*>(rsxMemalign(64, g_sky_fp_ucode_size));
+    if (g_sky_fp_buffer == nullptr)
+    {
+        emit("[ps3] shaders: out of RSX memory for the sky fragment constants\n");
+        return false;
+    }
+    std::memcpy(g_sky_fp_buffer, g_sky_fp_ucode, g_sky_fp_ucode_size);
+    if (rsxAddressToOffset(g_sky_fp_buffer, &g_sky_fp_offset) != 0)
+    {
+        emit("[ps3] shaders: rsxAddressToOffset failed for the sky fragment constants\n");
+        return false;
+    }
+
     environment_sun_dir(kEnvSunAltitude, kEnvSunHeading, g_tree_sun_dir);
+    emit("[ps3] shaders: sky vp microcode %u bytes, fp %u bytes; position attrib %u, unit sky %u\n",
+        (unsigned)g_sky_vp_ucode_size, (unsigned)g_sky_fp_ucode_size, (unsigned)g_sky_position_attrib,
+        (unsigned)g_sky_texture_unit);
     emit("[ps3] shaders: tree vp microcode %u bytes, fp %u bytes; attribs position %u texcoord %u normal %u "
          "hemi %u; unit diffuse %u\n",
         (unsigned)g_tree_vp_ucode_size, (unsigned)g_tree_fp_ucode_size, (unsigned)g_tree_position_attrib,
@@ -2017,13 +2134,170 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     return true;
 }
 
-/* Binds one texture to a fragment program sampler unit. */
-void bind_texture(u32 index, u8 unit, u8 wrap)
+/* PS3-DEMO: 22 - the real R1 sky cube (STATUS step 50).
+ *
+ * weather_default_09 names sky\sky_19_cube: 512x512 DXT1, six faces, no mips,
+ * caps2 0xFE00. The DDS faces are sequential (128 + n*131,072) and
+ * ps3tex::ChainLayout puts them at 0, 131072, ... in RSX memory; every face is
+ * 128-byte aligned (GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET, gcm_sys.h:697). This is
+ * deliberately not added to g_textures: the level's "textures: N ... KiB" line
+ * stays the level's budget, and the sky gets its own line.
+ *
+ * DDS stores the faces in D3D9 order +X,-X,+Y,-Y,+Z,-Z. gcm_sys.h does not
+ * document the RSX face order; the upload is an identity copy so the first
+ * hardware frame answers that one open question instead of guessing here. */
+bool upload_sky()
 {
-    if (index >= g_textures.size())
-        return;
-    const Texture& texture = g_textures[index];
+    const char* const kSkyName = "sky\\sky_19_cube";
 
+    trace("sky: resolving sky\\sky_19_cube");
+    std::string alias;
+    std::string path;
+    ps3geom::texture_path_for(kSkyName, kLevelDirName, alias, path);
+
+    CStreamReader* stream = FS.rs_open(alias.c_str(), path.c_str());
+    if (stream == nullptr)
+    {
+        emit("[ps3] sky: %s is missing (tried %s)\n", kSkyName, path.c_str());
+        return false;
+    }
+
+    std::uint8_t header_bytes[128];
+    if (stream->length() < static_cast<int>(sizeof(header_bytes)))
+    {
+        emit("[ps3] sky: %s is shorter than a DDS header\n", path.c_str());
+        FS.r_close(stream);
+        return false;
+    }
+    stream->seek(0);
+    stream->r(header_bytes, sizeof(header_bytes));
+
+    ps3tex::Header header;
+    const char* error = nullptr;
+    if (!ps3tex::parse_header(header_bytes, sizeof(header_bytes), header, &error))
+    {
+        emit("[ps3] sky: unreadable (%s): %s\n", error, path.c_str());
+        FS.r_close(stream);
+        return false;
+    }
+    if (!header.cubemap || header.face_count != 6)
+    {
+        emit("[ps3] sky: %s is not a six-face cubemap (cube %d, faces %u)\n", path.c_str(),
+            header.cubemap ? 1 : 0, (unsigned)header.face_count);
+        FS.r_close(stream);
+        return false;
+    }
+    if (header.format != ps3tex::format_dxt1)
+    {
+        emit("[ps3] sky: %s is %s, expected DXT1\n", path.c_str(), ps3tex::format_name(header.format));
+        FS.r_close(stream);
+        return false;
+    }
+
+    ps3tex::ChainLayout layout;
+    const char* layout_error = nullptr;
+    if (!ps3tex::chain_layout(header, layout, &layout_error) ||
+        std::uint64_t(header.data_offset) + layout.dds_total > std::uint64_t(stream->length()) ||
+        layout.total > kTextureImageBytes || layout.dds_total > kTextureStagingBytes)
+    {
+        emit("[ps3] sky: bad layout (%s): %s, file %ld bytes, needs %lu + %lu\n", path.c_str(),
+            layout_error != nullptr ? layout_error : "file or buffer too small",
+            (long)stream->length(), (unsigned long)header.data_offset, (unsigned long)layout.dds_total);
+        FS.r_close(stream);
+        return false;
+    }
+
+    void* staging = memalign(128, layout.dds_total);
+    void* image = memalign(128, layout.total);
+    if (staging == nullptr || image == nullptr)
+    {
+        emit("[ps3] sky: out of host memory for %lu + %lu bytes\n", (unsigned long)layout.dds_total,
+            (unsigned long)layout.total);
+        free(staging);
+        free(image);
+        FS.r_close(stream);
+        return false;
+    }
+
+    stream->seek(static_cast<int>(header.data_offset));
+    stream->r(staging, layout.dds_total);
+    const bool repacked = ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging),
+        static_cast<std::uint8_t*>(image), &layout_error);
+    if (!repacked)
+    {
+        emit("[ps3] sky: the cube does not repack (%s): %s\n", layout_error, path.c_str());
+        free(staging);
+        free(image);
+        FS.r_close(stream);
+        return false;
+    }
+
+    void* memory = gpu_alloc(layout.total, "sky cube");
+    if (memory == nullptr)
+    {
+        free(staging);
+        free(image);
+        FS.r_close(stream);
+        return false;
+    }
+    std::memcpy(memory, image, layout.total);
+    free(staging);
+    free(image);
+    FS.r_close(stream);
+
+    Texture sky;
+    if (rsxAddressToOffset(memory, &sky.offset) != 0)
+    {
+        emit("[ps3] sky: rsxAddressToOffset failed for the cube\n");
+        return false;
+    }
+    sky.pitch = layout.pitch;
+    sky.format = GCM_TEXTURE_FORMAT_DXT1;
+    sky.width = (u16)header.width;
+    sky.height = (u16)header.height;
+    sky.mip_count = (u16)layout.level_count;
+    sky.max_lod = (u16)(layout.level_count - 1);
+    sky.cubemap = true;
+    sky.alias = alias;
+    sky.path = path;
+    g_sky_texture = sky;
+
+    /* The full-screen triangle: clip-space corners, z/w already 1. Only the
+     * .xy reach the shader; keep the stride at 16 bytes (F32x4). */
+    static const float kSkyVertices[3][4] =
+    {
+        {-1.0f, -1.0f, 1.0f, 1.0f},
+        {3.0f, -1.0f, 1.0f, 1.0f},
+        {-1.0f, 3.0f, 1.0f, 1.0f},
+    };
+    void* vertices = gpu_alloc(sizeof(kSkyVertices), "sky vertices");
+    if (vertices == nullptr)
+        return false;
+    std::memcpy(vertices, kSkyVertices, sizeof(kSkyVertices));
+    if (rsxAddressToOffset(vertices, &g_sky_vertex_offset) != 0)
+    {
+        emit("[ps3] sky: rsxAddressToOffset failed for the sky triangle\n");
+        return false;
+    }
+
+    g_sky_ready = true;
+    rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
+    emit("[ps3] sky: %s %ux%u %s cube, %u faces x %lu bytes = %lu bytes (%lu KiB), pitch %lu, "
+         "RSX offset %u, face align %u, DDS order +X -X +Y -Y +Z -Z, sky_color (%.3f %.3f %.3f) x2 "
+         "(config %.3f %.3f %.3f, old-style x%.1f)\n",
+        path.c_str(), (unsigned)header.width, (unsigned)header.height, ps3tex::format_name(header.format),
+        (unsigned)header.face_count, (unsigned long)layout.face_size, (unsigned long)layout.total,
+        (unsigned long)(layout.total / 1024), (unsigned long)layout.pitch, (unsigned)sky.offset,
+        (unsigned)GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET, kSkyColour[0], kSkyColour[1], kSkyColour[2],
+        kSkyConfigColour[0], kSkyConfigColour[1], kSkyConfigColour[2], kSkyOldStyleScale);
+    return true;
+}
+
+/* Describes and binds one texture to a fragment program sampler unit. Split
+ * from bind_texture() so the sky cube, which is not in g_textures, uses exactly
+ * the same descriptor path (including the cubemap flag). */
+void bind_texture_data(const Texture& texture, u8 unit, u8 wrap)
+{
     gcmTexture description;
     std::memset(&description, 0, sizeof(description));
     description.format = (u8)(texture.format | GCM_TEXTURE_FORMAT_LIN);
@@ -2034,7 +2308,7 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
      * or the hardware samples levels that are not there. */
     description.mipmap = (u8)texture.mip_count;
     description.dimension = GCM_TEXTURE_DIMS_2D;
-    description.cubemap = GCM_FALSE;
+    description.cubemap = texture.cubemap ? GCM_TRUE : GCM_FALSE;
     description.remap = ((GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
                          (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
                          (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
@@ -2061,6 +2335,14 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
     /* Diffuse UVs span +-32 tiles, so those need REPEAT; a lightmap UV stays
      * inside one page and must not wrap into the neighbouring one. */
     rsxTextureWrapMode(g_context, unit, wrap, wrap, wrap, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+}
+
+/* Binds an index into the level's g_textures table. */
+void bind_texture(u32 index, u8 unit, u8 wrap)
+{
+    if (index >= g_textures.size())
+        return;
+    bind_texture_data(g_textures[index], unit, wrap);
 }
 
 bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3],
@@ -2667,6 +2949,13 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         return false;
     report_memory("after textures");
 
+    /* PS3-DEMO: 22 - the sky is an addition, not a dependency: if the cube is
+     * missing the level still draws and the old clear colour remains. */
+    trace("sky: uploading the R1 sky cube");
+    if (!upload_sky())
+        emit("[ps3] sky: not drawn, the level keeps the dark clear colour\n");
+    report_memory("after sky");
+
     /* --- build the draw lists ------------------------------------------- */
 
     groups.resize(kDrawableGroupCount);
@@ -2995,8 +3284,48 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     return total_draws != 0;
 }
 
+/* PS3-DEMO: 22 - the sky pass, before the level. Depth test/write off and no
+ * fog: it covers every pixel the level does not, and the level then draws over
+ * it. `right` and `up` already carry tan(fov/2) and the aspect ratio. */
+void draw_sky(const float forward[3], const float right[3], const float up[3])
+{
+    if (!g_sky_ready)
+        return;
+
+    rsxSetDepthTestEnable(g_context, GCM_FALSE);
+    rsxSetDepthWriteEnable(g_context, 0);
+    rsxSetBlendEnable(g_context, GCM_FALSE);
+    rsxSetCullFaceEnable(g_context, GCM_FALSE);
+
+    rsxLoadVertexProgram(g_context, g_sky_vpo, g_sky_vp_ucode);
+    rsxSetVertexProgramParameter(g_context, g_sky_vpo, g_sky_forward_const, forward);
+    rsxSetVertexProgramParameter(g_context, g_sky_vpo, g_sky_right_const, right);
+    rsxSetVertexProgramParameter(g_context, g_sky_vpo, g_sky_up_const, up);
+
+    rsxSetFragmentProgramParameter(g_context, g_sky_fpo, g_sky_colour_const, kSkyColour, g_sky_fp_offset,
+        GCM_LOCATION_RSX);
+    rsxLoadFragmentProgramLocation(g_context, g_sky_fpo, g_sky_fp_offset, GCM_LOCATION_RSX);
+
+    bind_texture_data(g_sky_texture, g_sky_texture_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
+    rsxBindVertexArrayAttrib(g_context, (u8)g_sky_position_attrib, 0, g_sky_vertex_offset, 16, 4,
+        GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+    rsxDrawVertexArray(g_context, GCM_TYPE_TRIANGLES, 0, 3);
+
+    ++g_frame_binds;
+    ++g_frame_draws;
+    ++g_frame_triangles;
+
+    /* Put the level pass's state back. */
+    rsxSetDepthTestEnable(g_context, GCM_TRUE);
+    rsxSetDepthWriteEnable(g_context, 1);
+    rsxSetCullFaceEnable(g_context, g_cull_mode != 0 ? GCM_TRUE : GCM_FALSE);
+    rsxSetCullFace(g_context, g_cull_mode == 2 ? GCM_CULL_FRONT : GCM_CULL_BACK);
+}
+
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
-    const float fog_plane[4], const std::vector<ps3geom::SwiWindow>& windows, const std::vector<TreeDraw>& trees)
+    const float fog_plane[4], const std::vector<ps3geom::SwiWindow>& windows,
+    const std::vector<TreeDraw>& trees, const float sky_forward[3], const float sky_right[3],
+    const float sky_up[3])
 {
     /* The RSX viewport transform starts at 2048x2048 with an offset of
      * (2048, 2048) - a 4096x4096 target - so without this call a 1280x720
@@ -3044,6 +3373,18 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     g_frame_lod_coarsest = 0;
     g_frame_discarded = 0;
     g_frame_cut = 0;
+
+    /* PS3-DEMO: 22 - the sky is one draw before the level. It loads its own
+     * vertex program, so the level's program and its per-frame constants are
+     * restored right after it. */
+    if (g_sky_ready)
+    {
+        draw_sky(sky_forward, sky_right, sky_up);
+        rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
+    }
+
     /* PS3-DEMO: 12 - g_fSCREEN for the engine's "too small to draw" rule, once per
      * frame (ps3geom::visual_too_small, r__ssa_discard 3.5). */
     const float ssa_screen = ps3geom::ssa_screen_size((float)g_display_width, (float)g_display_height, 60.0f, 0.75f);
@@ -3620,10 +3961,9 @@ int main()
     const float fog_distance = kFogDistanceScale * extent;
     const float fog_near = (1.0f - kFogDensity) * 0.85f * fog_distance;
     const float fog_far = 0.99f * fog_distance;
-    emit("[ps3] fog: weather_09 colour (%.3f %.3f %.3f) x1.1, %.0f%% with clear (%.3f %.3f %.3f) -> "
-         "demo (%.3f %.3f %.3f); density %.1f, demo distance %.0f m (2 x extent) -> near %.1f m, far %.1f m\n",
-        kFogWeather[0], kFogWeather[1], kFogWeather[2], kFogMix * 100.0f,
-        kFogClear[0], kFogClear[1], kFogClear[2], kFogColour[0], kFogColour[1], kFogColour[2],
+    emit("[ps3] fog: weather_09 colour (%.3f %.3f %.3f) x1.1 -> (%.3f %.3f %.3f); density %.1f, "
+         "demo distance %.0f m (2 x extent) -> near %.1f m, far %.1f m\n",
+        kFogWeather[0], kFogWeather[1], kFogWeather[2], kFogColour[0], kFogColour[1], kFogColour[2],
         kFogDensity, fog_distance, fog_near, fog_far);
 
     const Mat4 projection = mat4_perspective(60.0f * 3.14159265f / 180.0f,
@@ -3671,6 +4011,21 @@ int main()
         float fog_plane[4];
         fog_plane_from_camera(eye, center, fog_near, fog_far, fog_plane);
 
+        /* PS3-DEMO: 22 - the world rays for the sky triangle. sky_right/up are
+         * pre-scaled by tan(fov/2) and the aspect ratio, so the vertex program is
+         * one multiply-add. The FOV is the 60 degrees mat4_perspective() uses. */
+        float sky_forward[3];
+        float sky_right[3];
+        float sky_up[3];
+        camera_basis(eye, center, sky_forward, sky_right, sky_up);
+        const float sky_tan_half = std::tan(60.0f * kDegToRad * 0.5f);
+        const float sky_aspect = (float)g_display_width / (float)g_display_height;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            sky_right[axis] *= sky_tan_half * sky_aspect;
+            sky_up[axis] *= sky_tan_half;
+        }
+
         if (total_frames == 0)
             trace("frame 0: clear and draw");
         clear_frame(kClearColour);
@@ -3713,7 +4068,8 @@ int main()
             }
 
             const u64 phase_begin = now_us();
-            draw_frame(groups, view_projection, eye, fog_plane, windows, trees);
+            draw_frame(groups, view_projection, eye, fog_plane, windows, trees, sky_forward, sky_right,
+                sky_up);
             const u64 phase_end = now_us();
             cull_phase_us += phase_end - phase_begin;
             draw_us += phase_end - phase_begin;
@@ -3735,7 +4091,8 @@ int main()
                 emit("[ps3] cull probe finished, culling off again\n");
             }
             const u64 draw_begin = now_us();
-            draw_frame(groups, view_projection, eye, fog_plane, windows, trees);
+            draw_frame(groups, view_projection, eye, fog_plane, windows, trees, sky_forward, sky_right,
+                sky_up);
             draw_us += now_us() - draw_begin;
             ++draw_frames;
         }

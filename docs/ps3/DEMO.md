@@ -612,3 +612,38 @@ Replaced by: `FTreeVisual_setup::calculate()` and the current
 `CEnvDescriptor`/`Environment()` tree keys once `xrRender` and the game clock are
 ported; the displacement then comes back when the camera is close enough to see
 it (or the engine's own LOD/GPU budget allows it).
+
+## 22. One R1 sky cube, pinned to `default_weather_09`
+
+`weather_default_09` names `sky\sky_19_cube` (512x512 DXT1, six faces, no mips,
+768 KiB). The demo uploads it as an RSX linear cubemap and draws it first, as
+one full-screen triangle whose vertex program reconstructs the world ray from
+the camera basis and the projection's 60-degree vertical FOV. The fragment
+program is the R1 `sky2` rule for one cube:
+
+    sky = sky_color * texCUBE(s_sky0, worldDirection) * 2
+
+The file's `sky_color` is `1,1,1`, but `weather_default.ltx` is ShoC-style and
+`CEnvDescriptor::load()` halves it (`Environment_misc.cpp:297-299`), so the
+engine shader sees `0.5,0.5,0.5`; the `*2` then cancels and the sky is exactly
+one cube texture. The direction is taken from the cube lookup the engine's sky
+box would do. Depth test/write are off and the sky is
+not fogged; the level then draws over it. Because a sky now exists, the step-42
+fog workaround (weather colour mixed 50/50 with the dark clear colour and
+reduced to grey) is gone: the level and trees use the weather's real
+`fog_color * 1.1` again.
+
+Cost: 768 KiB of RSX memory, one draw and one triangle more than step 49, and
+one cube sample per pixel not covered by the level. The cube is an identity
+upload of the DDS faces (`+X,-X,+Y,-Y,+Z,-Z`); `gcm_sys.h` does not document
+the RSX face order, so the first hardware frame is also the orientation check.
+If it is mirrored, the fix belongs in the sky upload and is a separate
+one-variable run.
+
+Faked: one cube and one fixed preset (no second sky texture, no cloud layer,
+no sun/flare, no sky rotation, no HDR/tonemap). The level still uses the demo's
+`2 x extent` fog distance rather than the preset's 350 m (DEMO.md 19).
+
+Replaced by: `dxEnvironmentRender::RenderSky()` / `CBlender_skybox`, the
+per-time `CEnvDescriptor` pair with its blend weight, the clouds pass and the
+engine's own fog/tonemap once `xrRender` is ported.

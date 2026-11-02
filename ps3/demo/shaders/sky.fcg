@@ -1,0 +1,33 @@
+// Fragment program for the demo's sky pass: the R1 sky2 rule for one cube.
+//
+// SDK r1/sky2.ps:
+//   half3 s0 = texCUBE(s_sky0, I.tc0);
+//   half3 s1 = texCUBE(s_sky1, I.tc1);
+//   half3 sky = I.factor * lerp(s0, s1, I.factor.w) * 2;
+//
+// and dxEnvironmentRender.cpp sets factor.rgb = sky_color, factor.w = the
+// environment blend weight. The demo starts with one cube, so factor.w = 1 and
+// the lerp is s0. That leaves
+//
+//   sky = sky_color * texCUBE(cube, worldDirection) * 2
+//
+// The *2 is the R1 sky's own scale, not an exposure control. For a ShoC-style
+// weather section the engine halves the file's sky_color on load
+// (Environment_misc.cpp:297-299), so default_weather_09's 1,1,1 arrives here as
+// 0.5,0.5,0.5 and the *2 cancels: the sky is exactly the cube texture. The
+// direction comes from the full-screen triangle (sky.vcg), which reconstructs
+// the same world ray the engine's sky box would.
+
+void main
+(
+	float3 direction : TEXCOORD0,
+
+	uniform samplerCUBE skyMap,
+	uniform float3 sky_color,
+
+	out float4 oColor
+)
+{
+	float3 sky = texCUBE(skyMap, direction) * sky_color * 2.0f;
+	oColor = float4(sky, 1.0f);
+}
