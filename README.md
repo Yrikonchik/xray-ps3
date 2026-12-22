@@ -15,16 +15,16 @@ An experimental, incremental port of [OpenXRay](https://github.com/OpenXRay/xray
 research/demo effort, **not a playable game** and **not affiliated with GSC Game
 World**.
 
-The current demo parses a real `l01_escape` level from a user-owned copy of
-*S.T.A.L.K.E.R.: Shadow of Chernobyl*, uploads its geometry and textures to the
-RSX, and draws it with baked lightmaps, instanced trees, alpha blending, weather
-fog, and the R1 sky cubemap. It runs on a retail PS3 with HEN/CFW and is
-measured step by step; the full running log is in
+On the `ps3-demo` branch, the current demo parses a real `l01_escape` level
+from a user-owned copy of *S.T.A.L.K.E.R.: Shadow of Chernobyl*, uploads its
+geometry and textures to the RSX, and draws it with baked lightmaps, instanced
+trees, alpha blending, weather fog, and the R1 sky cubemap. It runs on a retail
+PS3 with HEN/CFW and is measured step by step; the full running log is in
 [`docs/ps3/STATUS.md`](docs/ps3/STATUS.md).
 
-The latest step-50a sky-brightness fix is built and packaged; its console
-re-run is still pending, so read the newest `STATUS.md` entry before treating
-that fix as hardware-verified.
+The latest step-50a sky-brightness fix (on `ps3-demo`) is built and packaged;
+its console re-run is still pending, so read the newest `STATUS.md` entry
+before treating that fix as hardware-verified.
 
 ## Status at a glance
 
