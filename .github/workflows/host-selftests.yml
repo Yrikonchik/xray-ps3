@@ -1,0 +1,28 @@
+name: Host self-tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-selftests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: DDS and cubemap layout self-test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \
+            tools/dds-selftest.cpp ps3/tex/dds.cpp ps3/tex/chain.cpp \
+            ps3/tex/rsx_texture.cpp -o /tmp/dds-selftest
+          /tmp/dds-selftest
+
+      - name: Level and geometry parser self-test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra \
+            tools/geom-selftest.cpp ps3/geom/level_format.cpp \
+            ps3/geom/endian_swap.cpp ps3/geom/level_textures.cpp \
+            ps3/geom/vertex_repack.cpp -o /tmp/geom-selftest
+          /tmp/geom-selftest

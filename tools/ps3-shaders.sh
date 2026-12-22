@@ -11,9 +11,9 @@
 #
 #   CG_LIB=/path/to/dir/with/libCg.so tools/ps3-shaders.sh
 #
-# On this machine the only copy lives in the Steam runtime:
+# One place to find libCg.so is a Steam Linux Runtime installation:
 #
-#   CG_LIB=~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/SteamLinuxRuntime/steam-runtime/amd64/usr/lib/x86_64-linux-gnu \
+#   CG_LIB=<path-to-SteamLinuxRuntime>/amd64/usr/lib/x86_64-linux-gnu \
 #       tools/ps3-shaders.sh
 #
 # Output (both committed):

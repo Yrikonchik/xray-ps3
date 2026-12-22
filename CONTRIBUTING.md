@@ -1,0 +1,75 @@
+# Contributing
+
+Contributions are welcome, but this is an experimental hardware port with a
+few hard rules.
+
+## Before you start
+
+- Read [README.md](README.md) for build and game-data setup, and
+  [docs/ps3/BRANCHES.md](docs/ps3/BRANCHES.md) for the branch model.
+- **Never commit game data, SDK files, firmware, encryption keys, saves,
+  screenshots/logs containing private data, or other copyrighted assets.**
+  Use a gitignored folder and your own legally owned copy of the game.
+- Keep changes small and build after every change. For PS3 behaviour, describe
+  the hardware test and the measured numbers in `docs/ps3/STATUS.md`.
+- Do not invent PSL1GHT/RSX/GCM APIs: check the headers under `$PS3DEV` and
+  cite them.
+- The PS3 is big-endian, has 32-bit pointers in the PSL1GHT ABI, and has tiny
+  memory pools (256 MB system + 256 MB video). Call out endianness and memory
+  budgets in changes that touch either.
+
+## Branches and submodules
+
+- `master` is the proper port branch: shared parsers, platform code, and
+  upstream patches that are correct for every platform.
+- `ps3-demo` is the time-boxed demonstration branch. Demo shortcuts belong
+  here, marked with `// PS3-DEMO:` and listed in `docs/ps3/DEMO.md`.
+- `ps3-demo` merges `master` into itself; `master` is not merged from
+  `ps3-demo`.
+- `openxray/` is a submodule pinned to the `ps3` branch of the OpenXRay fork.
+  Keep the submodule pointer identical on both branches. Changes inside it are
+  committed on the fork's `ps3` branch first, then the updated pointer is
+  committed in this repository.
+
+## Building and testing
+
+See [README.md](README.md) for configure/build commands and host self-tests.
+At minimum, run the host self-tests affected by your change:
+
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \
+  tools/dds-selftest.cpp ps3/tex/dds.cpp ps3/tex/chain.cpp ps3/tex/rsx_texture.cpp \
+  -o /tmp/dds-selftest && /tmp/dds-selftest
+g++ -std=c++17 -O2 -Wall -Wextra \
+  tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
+  ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
+  -o /tmp/geom-selftest && /tmp/geom-selftest
+```
+
+PS3 hardware behaviour cannot be tested on a PC. Say what was tested on the
+console and what was only built/host-checked.
+
+## AI-assisted changes
+
+AI assistance is allowed and this project uses it heavily (see the README
+disclosure). If you use AI to produce code or documentation:
+
+- review and understand the change before submitting;
+- test it as far as you can;
+- do not paste private data, credentials, or copyrighted game content into an
+  AI tool;
+- mention substantial AI assistance in the pull request description so the
+  review and provenance stay honest.
+
+## Licensing
+
+By contributing, you agree that your original contributions are licensed under
+the repository's MIT License (see [LICENSE](LICENSE)). Do not contribute code
+you cannot license this way; identify third-party code and its license in
+[CREDITS.md](CREDITS.md) and update `NOTICE`-style information as needed.
+
+## Style
+
+Match the surrounding code: C++17 for host tools, conservative C++ for the
+PS3 target, comments that state the measured reason for a decision, and no
+private local paths in committed files.

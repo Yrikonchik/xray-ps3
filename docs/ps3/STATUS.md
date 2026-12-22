@@ -16,7 +16,7 @@ Works:
 - PSL1GHT samples are installed at `/usr/local/ps3dev/build/PSL1GHT/samples`
   (`graphics`, `sys`, `input`, `spu`, ...) - reference for Makefiles.
 - Host tools: `make` 4.4.1, `gcc`/`g++`, `python3`, `git`, `pkg-config`.
-  Host is **Fedora 44 KDE (Plasma, Wayland)**; packages come from `dnf`.
+  Host is a Linux desktop (Fedora 44, KDE Plasma/Wayland tested); packages come from `dnf`.
 - `cmake` 4.3.0 and `ninja` 1.13.2 are now installed (`/usr/bin`) and can be
   used for configuration.
 - Smoke test: `ppu-g++ -std=c++17 -O2` compiles and statically links a
@@ -4975,3 +4975,60 @@ the cube mapping.
    face rotation) in `upload_sky`; leave the FOV, fog and camera alone.
 3. If the sky is correct, the sky step is done and the next visual items are the
    deferred MT11 LOD, transparent sort, `lightplanes` fog and refraction.
+
+## 2026-12-22 - Public repository preparation
+
+Preparing the project for a public GitHub repository. No PS3 code or package
+behaviour changed; the built `ps3_demo.gnpdrm.pkg` is still **740,016 B**
+(`USRDIR/EBOOT.BIN` **724,400 B**).
+
+### Added
+
+- `README.md`: project overview, large AI-use disclosure directly below the
+  title, current milestone status, repository layout, PS3 toolchain setup,
+  configure/build commands, shader rebuild notes, host self-tests, hardware
+  run instructions, game-data ownership statement and legal links.
+- `LICENSE`: MIT for the original PS3 port code/docs, with an explicit scope
+  note that the `openxray/` submodule keeps OpenXRay's own `License.txt`.
+- `CREDITS.md`: OpenXRay and contributors (MIT), GSC Game World / X-Ray Engine
+  (not affiliated; EULA/fan guidelines; no game assets), PSL1GHT/ps3dev, RPCS3
+  (behavioural reference), NVIDIA Cg/cgcomp, SDL2 (zlib notice for the
+  API-compatible stub), LZO (GPLv2+/commercial notice; independent LZO1X stream
+  implementation), and the AI tooling.
+- `CONTRIBUTING.md`: branch/submodule rules, build/test expectations, AI
+  assistance policy, licensing and no-game-data rules.
+- `.gitattributes`: LF normalization and `linguist-generated` on
+  `ps3/demo/shaders/demo_shaders.c`.
+- `.gitignore`: added logs and common editor/OS/Python byproducts.
+- `.github/workflows/host-selftests.yml`: runs the DDS/cubemap and geometry
+  host self-tests on pushes and pull requests (no PS3 toolchain required).
+
+### Changed
+
+- `AGENTS.md` rewritten as a public, environment-neutral agent/contributor
+  guide: removed the personal repository path, local-only git rules, model
+  context details and local machine specifics; kept the technical rules.
+- `.gitmodules`: the `openxray` URL is now relative (`../xray-16.git`), so a
+  clone of `<owner>/xray-ps3` expects the published OpenXRay fork at
+  `<owner>/xray-16` with the `ps3` branch at the pinned commit.
+- Current docs/tools: personal download/log paths replaced with `<logs>/`, the
+  game install path with `<S.T.A.L.K.E.R. installation>/`, and the Steam
+  runtime path with a generic placeholder. No secrets, API keys, passwords,
+  private keys, firmware, game archives or SDK files were found in the tracked
+  files.
+
+### Audit notes
+
+- No game data, SDK files, firmware, encryption keys or built binaries are
+  tracked. `build/`, `*.self`, `*.pkg`, `*.elf`, `*.o`, `gamedata/` and the
+  `.vpo`/`.fpo` shader intermediates are ignored.
+- The repository history (and the `openxray` fork's `ps3` branch history)
+  still contains earlier local path strings and the author's personal git
+  identity from previous commits. Sanitizing the working tree does not remove
+  them from git objects. If a clean public history is wanted, set a public
+  author name/email and rewrite both histories with a mailmap/replace filter
+  before the first push; this was intentionally not done without an explicit
+  decision.
+- The `openxray` submodule's `ps3` branch (12 commits ahead of upstream `dev`)
+  must be pushed to the fork before publishing the main repository; otherwise
+  `git submodule update` cannot find the pinned commit.
