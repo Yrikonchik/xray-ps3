@@ -5139,3 +5139,90 @@ hunts. It is compiled out of the default build.
   pixels (~2.77 MB file).
 - No hardware run of the screenshot build yet; the next visual step can enable
   the option and pull the PNG next to the log.
+
+## 2026-12-23 - Handoff after step 51 (next session)
+
+State for a fresh session. Work on `ps3-demo`; keep `master` and the
+`openxray` submodule pointer in sync as before.
+
+### Current state
+
+- Public repo: https://github.com/Yrikonchik/xray-ps3 (default branch
+  `ps3-demo`; `master` is the proper-port branch).
+- Fork: https://github.com/Yrikonchik/xray-16, `ps3` branch at **`52056ded3`**
+  (upstream `dev` `2a8e51405` merged in; 14 upstream commits).
+- Main branches at the last published state: `ps3-demo` `2a7b8a9`, `master`
+  `c4397c1` (this handoff commit is on top of `ps3-demo` only). Working tree
+  clean.
+- All commits use `Yrikonchik <81816814+Yrikonchik@users.noreply.github.com>`
+  (history rewritten; do not reintroduce the old email/paths).
+- Default `ps3_demo` package (screenshot option OFF):
+  `ps3_demo.gnpdrm.pkg` **740,144 B**, `USRDIR/EBOOT.BIN` **724,528 B**.
+  Screenshot-enabled build packages at 747,248 B but has not been run on
+  hardware yet.
+- Last hardware run (step 50b, fixed sky): corner `0xff6d83aa` vs host-predicted
+  `0xff6d82aa`; textures `304 / 102557 KiB / 0 unreadable / 0 too big`; sky
+  factor `0.500 x2` (old-style halving); 2,400 frames / 60 s. The sky and real
+  weather fog are verified.
+
+### Done (steps 50-51)
+
+- Step 50: R1 `sky_19_cube` uploaded as a six-face DXT1 cubemap (768 KiB RSX),
+  full-screen world-ray triangle, `sky2` rule with old-style `sky_color`
+  halving, real weather fog; hardware-verified in 50b.
+- Public repository prep: README (AI-use disclosure under title, setup/build,
+  legal), MIT LICENSE (PS3 code; openxray submodule keeps its own license),
+  CREDITS, CONTRIBUTING, AGENTS, workflow, sanitized history/identity.
+- Upstream OpenXRay `dev` merged into the submodule; all six PS3 targets build
+  and host self-tests pass. Main submodule pointer updated on both branches.
+- Step 51: optional debug screenshots for `ps3_demo`; default OFF. Enable with
+  `-DXRAY_PS3_SCREENSHOTS=ON -DXRAY_PS3_SCREENSHOT_TRIGGER="frame:30"` (also
+  `time:S`, `degree:D`, comma-separated); writes PNGs beside the chosen log
+  (`/dev_hdd0/tmp/ps3_demo_<tag>.png`). Host selftest and PIL check pass.
+- Toolchain pinned in README/AGENTS: ps3dev `nightly-2026-06-16`, ppu-g++
+  7.2.0, PSL1GHT `f649a08`, ps3libraries `b2efde5`. Upgrade deliberately
+  deferred: newer PSL1GHT (`57d5fc4`) replaces `cgcomp`/Cg with `rsx-cgc` and
+  changes `rsx_program.h`/librsx; that needs shader-format/compiler work first.
+
+### Next, in order
+
+1. For the next visual change/glitch, enable the screenshot option with the
+   exact trigger (`frame`/`time`/`degree`) and run on the console; copy the PNG
+   beside `ps3_demo.log`. Leave the option OFF for normal builds/tests.
+2. Remaining known visual deviations: per-visual MT11 LOD (deferred at this
+   orbit), transparent sort by distance only, `lightplanes` fogged although the
+   SDK says `fog(false)`, no refraction; sky clouds/second cube/sun and the
+   engine's tonemap are intentionally out of the demo.
+3. Toolchain upgrade, if wanted, is a separate step: install newer ps3dev /
+   PSL1GHT, port `tools/ps3-shaders.sh` from `cgcomp` to `rsx-cgc`, regenerate
+   and revalidate shader blobs, then re-run the PS3 build and hardware checks.
+
+### Useful commands
+
+```sh
+# Configure/build (screenshot OFF by default)
+export PS3DEV=/usr/local/ps3dev PSL1GHT=/usr/local/ps3dev
+cmake -S openxray -B build/ps3-openxray5 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ps3-toolchain.cmake" \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+cmake --build build/ps3-openxray5 --target ps3_demo -j 8
+pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
+
+# Optional visual debug run
+cmake -B build/ps3-openxray5 -DXRAY_PS3_SCREENSHOTS=ON \
+  -DXRAY_PS3_SCREENSHOT_TRIGGER="frame:30"
+cmake --build build/ps3-openxray5 --target ps3_demo -j 8
+# (remember to reconfigure -DXRAY_PS3_SCREENSHOTS=OFF for normal builds)
+```
+
+### Settled, do not re-open
+
+- Leaf colour is not an alpha bug (steps 30/34/36); poplar mip clamp works
+  (step 34); backface culling stays off (step 38; buys nothing).
+- MT11 multi-window LOD is 100 % coarsest at this orbit; deferred.
+- Tree wind displacement is deferred after the step-48 A/B; do not re-enable it
+  without a camera that makes it >= 1 px.
+- The 30-36 fps flip windows are pre-existing; do not chase them as part of a
+  visual step without an A/B.
+- Host tests: `dds-selftest` 111/0, `geom-selftest` all pass,
+  `screenshot-selftest` all pass.
