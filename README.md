@@ -83,8 +83,8 @@ reader changes, and the LZO memory/stream fixes. The submodule URL is relative
 (`../xray-16.git`), so the intended GitHub layout is:
 
 ```text
-https://github.com/<owner>/xray-ps3   <- this repository
-https://github.com/<owner>/xray-16    <- fork of OpenXRay with branch `ps3`
+https://github.com/Yrikonchik/xray-ps3   <- this repository
+https://github.com/Yrikonchik/xray-16    <- fork of OpenXRay with branch `ps3`
 ```
 
 If you fork/rename either repository, update `.gitmodules` to point at your
@@ -123,7 +123,7 @@ included in this repository.
 ### 2. Clone
 
 ```sh
-git clone --recurse-submodules https://github.com/<owner>/xray-ps3.git
+git clone --recurse-submodules https://github.com/Yrikonchik/xray-ps3.git
 cd xray-ps3
 ```
 
