@@ -5091,3 +5091,50 @@ are cgcomp output). `$PS3DEV` was left untouched; no toolchain update is merged.
 - Next: if a newer ps3dev toolchain is wanted, update it in a separate
   environment and adapt the shader rebuild/blobs to `rsx-cgc`; otherwise
   continue with the next demo visual step.
+
+## 2026-12-22 - Step 51: optional automated debug screenshots
+
+Added an opt-in debug feature to `ps3_demo` for visual A/B runs and glitch
+hunts. It is compiled out of the default build.
+
+### Build option and triggers
+
+- `-DXRAY_PS3_SCREENSHOTS=ON` adds `ps3/demo/screenshot.cpp` and main.cpp's
+  guarded screenshot path; default is `OFF`, so the normal package has no
+  screenshot code or strings.
+- `-DXRAY_PS3_SCREENSHOT_TRIGGER` is a comma-separated list of:
+  - `frame:N` - trigger on frame N (counted from 0),
+  - `time:S` - trigger at/after S seconds from the demo loop start,
+  - `degree:D` - trigger at/after orbit angle D degrees (0 = start, 360 = one
+    full orbit, about 25.13 s at 0.25 rad/s).
+- Each trigger fires once, just before the frame is flipped. Several triggers
+  may fire on the same frame (one `wait_rsx_idle()` then one PNG each).
+- Output is written next to the chosen log path: e.g. the hardcoded
+  `/dev_hdd0/tmp/ps3_demo.log` produces `/dev_hdd0/tmp/ps3_demo_frame_30.png`;
+  USB/current-directory log fallbacks keep the PNG beside them.
+- The log prints `[ps3] screenshot: enabled, N trigger(s): ...` at startup and
+  `[ps3] screenshot: <path> WxH bytes (frame ..., ... s, ... deg)` after a save.
+
+### Implementation
+
+- `ps3/demo/screenshot.{h,cpp}` is PSL1GHT-free: trigger parsing, PNG writer
+  using stored (uncompressed) deflate blocks, CRC32 and Adler-32; no zlib.
+  The PNG is 24-bit RGB and maps framebuffer words as `0xAARRGGBB` (the same
+  layout the framebuffer readback already uses), with memory row 0 at the top.
+- `ps3/ps3-platform.cmake` adds the option and only adds `screenshot.cpp` /
+  compile definitions when enabled.
+- `tools/screenshot-selftest.cpp` checks parser cases, trigger firing, PNG
+  chunks/CRCs, stored deflate and pixel bytes. It is also in the host-selftest
+  GitHub Actions workflow.
+
+### Build checks
+
+- Default (`OFF`): `ps3_demo.gnpdrm.pkg` **740,144 B**, EBOOT **724,528 B** -
+  unchanged; no screenshot strings in the ELF.
+- Enabled with `frame:30,time:5.5,degree:180`: built and packaged
+  `ps3_demo.gnpdrm.pkg` **747,248 B** (+7,104 B of debug code/strings).
+- Host `screenshot-selftest`: all checks passed. A 1280x720 test image written
+  by the same encoder was opened with PIL as RGB 1280x720 with the expected
+  pixels (~2.77 MB file).
+- No hardware run of the screenshot build yet; the next visual step can enable
+  the option and pull the PNG next to the log.

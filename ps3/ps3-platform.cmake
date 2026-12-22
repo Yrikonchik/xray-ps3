@@ -17,6 +17,12 @@
 set(PS3_PLATFORM_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(PS3_COMPAT_INCLUDE "${PS3_PLATFORM_DIR}/platform/include")
 
+# Optional debug screenshots for ps3_demo (default OFF). See README.md.
+# Triggers are a comma-separated list of frame:N, time:seconds, degree:degrees.
+option(XRAY_PS3_SCREENSHOTS "Enable optional in-demo PNG screenshots on the PS3" OFF)
+set(XRAY_PS3_SCREENSHOT_TRIGGER "frame:30" CACHE STRING
+    "Comma-separated ps3_demo screenshot triggers: frame:N, time:seconds, degree:degrees")
+
 # The ppu newlib only declares the POSIX timer API (clock_gettime,
 # CLOCK_MONOTONIC, ...) when the application asks for it - unlike Cygwin/RTEMS
 # nothing is defined by default - so xrCore's Threading/Event.cpp has no
@@ -356,10 +362,14 @@ function(ps3_add_demo)
         return()
     endif()
 
-    add_executable(ps3_demo
+    set(_ps3_demo_sources
         "${PS3_PLATFORM_DIR}/demo/main.cpp"
         "${PS3_PLATFORM_DIR}/demo/shaders/demo_shaders.c"
     )
+    if (XRAY_PS3_SCREENSHOTS)
+        list(APPEND _ps3_demo_sources "${PS3_PLATFORM_DIR}/demo/screenshot.cpp")
+    endif()
+    add_executable(ps3_demo ${_ps3_demo_sources})
 
     target_include_directories(ps3_demo PRIVATE
         "${XRAY_SOURCE_DIR}/src"
@@ -385,6 +395,12 @@ function(ps3_add_demo)
     )
 
     target_compile_options(ps3_demo PRIVATE -Wall)
+
+    if (XRAY_PS3_SCREENSHOTS)
+        target_compile_definitions(ps3_demo PRIVATE
+            XRAY_PS3_SCREENSHOTS=1
+            "XRAY_PS3_SCREENSHOT_TRIGGER=\"${XRAY_PS3_SCREENSHOT_TRIGGER}\"")
+    endif()
 
     ps3_package_executable(ps3_demo "xrDemo" "DEMO00001")
 endfunction()

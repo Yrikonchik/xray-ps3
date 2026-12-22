@@ -97,6 +97,9 @@
 #include "dds.h"
 #include "chain.h"
 #include "rsx_texture.h"
+#ifdef XRAY_PS3_SCREENSHOTS
+#include "screenshot.h"
+#endif
 
 /* raw2h output: RSX microcode, compiled from ps3/demo/shaders/demo.{vcg,fcg}.
  * The generated headers have no extern "C", so the arrays are declared here. */
@@ -450,6 +453,9 @@ u32 g_label_value = 1;
 
 bool g_running = true;
 std::FILE* g_log = nullptr;
+#ifdef XRAY_PS3_SCREENSHOTS
+std::string g_log_path;
+#endif
 
 /* --- logging ------------------------------------------------------------ */
 
@@ -488,6 +494,9 @@ void open_log()
         g_log = std::fopen(path, "w");
         if (g_log != nullptr)
         {
+#ifdef XRAY_PS3_SCREENSHOTS
+            g_log_path = path;
+#endif
             emit("[ps3] log file: %s\n", path);
             return;
         }
@@ -3868,6 +3877,93 @@ void report_framebuffer(u32 index)
     }
 }
 
+#ifdef XRAY_PS3_SCREENSHOTS
+#ifndef XRAY_PS3_SCREENSHOT_TRIGGER
+#define XRAY_PS3_SCREENSHOT_TRIGGER "frame:30"
+#endif
+
+/* PS3-DEBUG: optional demo screenshots (step 51). Built only with
+ * -DXRAY_PS3_SCREENSHOTS=ON. The trigger string is a comma-separated list of
+ * frame:N, time:seconds and degree:orbit-degrees entries, e.g.
+ * "frame:30,degree:180". Each trigger fires once, before the frame is flipped,
+ * and writes a PNG next to the chosen log file (the same /dev_hdd0/tmp,
+ * USB or current directory that open_log picked). */
+constexpr u32 kMaxScreenshotTriggers = ps3shot::kMaxTriggers;
+ps3shot::Trigger g_screenshot_triggers[kMaxScreenshotTriggers];
+u32 g_screenshot_trigger_count = 0;
+
+void init_screenshot_triggers()
+{
+    const char* error = nullptr;
+    g_screenshot_trigger_count = (u32)ps3shot::parse_triggers(XRAY_PS3_SCREENSHOT_TRIGGER,
+        g_screenshot_triggers, kMaxScreenshotTriggers, &error);
+    if (g_screenshot_trigger_count == 0)
+    {
+        emit("[ps3] screenshot: disabled, invalid trigger config \"%s\" (%s)\n",
+            XRAY_PS3_SCREENSHOT_TRIGGER, error != nullptr ? error : "empty");
+        return;
+    }
+    emit("[ps3] screenshot: enabled, %u trigger(s): %s\n", (unsigned)g_screenshot_trigger_count,
+        XRAY_PS3_SCREENSHOT_TRIGGER);
+}
+
+std::string screenshot_path(const char* tag)
+{
+    std::string path = g_log_path.empty() ? std::string("ps3_demo.log") : g_log_path;
+    const std::size_t slash = path.find_last_of("/\\");
+    const std::size_t dot = path.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+        path.resize(dot);
+    path += "_";
+    path += tag;
+    path += ".png";
+    return path;
+}
+
+void maybe_take_screenshots(u64 frame, double seconds, double angle_degrees)
+{
+    if (g_screenshot_trigger_count == 0)
+        return;
+
+    bool fire[kMaxScreenshotTriggers] = {};
+    bool any = false;
+    for (u32 i = 0; i < g_screenshot_trigger_count; ++i)
+    {
+        if (ps3shot::check_trigger(g_screenshot_triggers[i], frame, seconds, angle_degrees))
+        {
+            fire[i] = true;
+            any = true;
+        }
+    }
+    if (!any)
+        return;
+
+    wait_rsx_idle();
+    const std::uint32_t* const pixels = static_cast<const std::uint32_t*>(g_color_buffer[g_current_frame_buffer]);
+    const u32 stride = g_color_pitch / 4;
+    for (u32 i = 0; i < g_screenshot_trigger_count; ++i)
+    {
+        if (!fire[i])
+            continue;
+        const std::string path = screenshot_path(g_screenshot_triggers[i].tag);
+        const char* error = nullptr;
+        std::size_t bytes = 0;
+        if (ps3shot::write_png(path.c_str(), pixels, g_display_width, g_display_height, stride, &bytes,
+                &error))
+        {
+            emit("[ps3] screenshot: %s %ux%u %lu bytes (frame %lu, %.2f s, %.1f deg)\n", path.c_str(),
+                (unsigned)g_display_width, (unsigned)g_display_height, (unsigned long)bytes,
+                (unsigned long)frame, seconds, angle_degrees);
+        }
+        else
+        {
+            emit("[ps3] screenshot: failed to write %s (%s)\n", path.c_str(),
+                error != nullptr ? error : "unknown");
+        }
+    }
+}
+#endif
+
 /* PS3-DEMO: bring-up robustness. An early return used to leave the RSX context
  * and the engine threads up, and on the console that is indistinguishable from
  * a hang: no XMB, black screen. Every exit now says so in the log, waits for
@@ -3893,6 +3989,9 @@ int demo_exit(int code)
 int main()
 {
     open_log();
+#ifdef XRAY_PS3_SCREENSHOTS
+    init_screenshot_triggers();
+#endif
     emit("[ps3] demo starting\n");
 
     void* host_buffer = memalign(1024 * 1024, kHostBufferSize);
@@ -4140,6 +4239,11 @@ int main()
             marker_initialised = true;
             emit("[ps3] demo: marker frame, the level is already on screen\n");
         }
+
+#ifdef XRAY_PS3_SCREENSHOTS
+        maybe_take_screenshots(total_frames, (double)seconds,
+            (double)angle * 180.0 / 3.14159265358979323846);
+#endif
 
         if (total_frames == 0)
             trace("frame 0: flip");
