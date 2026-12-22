@@ -35,6 +35,10 @@ export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
 
 - Compilers: `ppu-gcc`, `ppu-g++`, `spu-gcc` (GCC 7.2.0 on the tested setup).
   Do not assume modern C++ standard-library features without checking.
+- Tested toolchain: ps3dev `nightly-2026-06-16`, PSL1GHT `f649a08`,
+  ps3libraries `b2efde5`. Upstream PSL1GHT is newer but replaces `cgcomp` with
+  `rsx-cgc`; see `README.md` for the deferred upgrade plan and do not modify
+  the external `$PS3DEV` installation.
 - Never create, edit, or delete files under `$PS3DEV`/`$PSL1GHT`.
 - PSL1GHT headers/libs live under `$PSL1GHT/ppu/include` and
   `$PSL1GHT/ppu/lib`. Locate headers with `find "$PS3DEV" -name ...` rather

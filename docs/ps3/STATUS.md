@@ -5075,8 +5075,9 @@ into the fork's `ps3` branch: merge commit **`52056ded3`**, no conflicts.
 
 ### Toolchain check (not changed)
 
-The installed toolchain is ps3dev release `nightly-2026-06-16`: PSL1GHT
-`f649a08`, ps3libraries `b2efde5`. Read-only upstream checks show PSL1GHT at
+The installed toolchain is ps3dev release `nightly-2026-06-16` with
+`ppu-g++` 7.2.0: PSL1GHT `f649a08`, ps3libraries `b2efde5`. Read-only
+upstream checks show PSL1GHT at
 `57d5fc4` (75 commits ahead) and ps3libraries at `f671e115`. The PSL1GHT
 changes include replacing `cgcomp`/NVIDIA Cg with `rsx-cgc` and changing
 `rsx_program.h`/librsx; adopting them would require shader-format/compiler work
