@@ -5014,14 +5014,16 @@ behaviour changed; the built `ps3_demo.gnpdrm.pkg` is still **740,016 B**
 - Current docs/tools: personal download/log paths replaced with `<logs>/`, the
   game install path with `<S.T.A.L.K.E.R. installation>/`, and the Steam
   runtime path with a generic placeholder. No secrets, API keys, passwords,
-  private keys, firmware, game archives or SDK files were found in the tracked
-  files.
+  private keys, firmware, game archives or X-Ray SDK 0.4 files were found in
+  the tracked files.
 
 ### Audit notes
 
-- No game data, SDK files, firmware, encryption keys or built binaries are
-  tracked. `build/`, `*.self`, `*.pkg`, `*.elf`, `*.o`, `gamedata/` and the
-  `.vpo`/`.fpo` shader intermediates are ignored.
+- No S.T.A.L.K.E.R. game data, X-Ray SDK 0.4 files, firmware, encryption keys
+  or built binaries are tracked. `build/`, `*.self`, `*.pkg`, `*.elf`, `*.o`,
+  `gamedata/` and the `.vpo`/`.fpo` shader intermediates are ignored. (The
+  `openxray/` submodule contains upstream OpenXRay source and its own bundled
+  third-party/SDK folders.)
 - The repository history (and the `openxray` fork's `ps3` branch history)
   still contains earlier local path strings and the author's personal git
   identity from previous commits. Sanitizing the working tree does not remove

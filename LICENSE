@@ -30,5 +30,6 @@ fork of OpenXRay and is distributed under OpenXRay's own License.txt (which
 releases OpenXRay's own modifications and new code under the MIT License and
 identifies the original X-Ray Engine as a derivative work of GSC Game World's
 engine). See `openxray/License.txt` and `CREDITS.md` for the full attribution
-and third-party notices. No game assets or SDK files are licensed or included
-by this repository.
+and third-party notices. No S.T.A.L.K.E.R. game assets or X-Ray SDK 0.4 files
+are licensed or included by this repository; the upstream contents of the
+`openxray/` submodule keep their own licenses.
