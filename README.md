@@ -285,7 +285,7 @@ installed locally; firmware and game data are not part of this repository.
 
 - **License:** Original code and documentation in this repository are released
   under the [MIT License](LICENSE). The `openxray/` submodule keeps its own
-  [OpenXRay license](openxray/License.txt) and upstream third-party notices;
+  [OpenXRay license](https://github.com/Yrikonchik/xray-16/blob/52056ded3303ef34c5ed4b7aa760a5c41d3ae822/License.txt) and upstream third-party notices;
   it is not relicensed by this repository.
 - **OpenXRay:** Copyright © 2014-2025 OpenXRay and contributors; MIT License.
   OpenXRay is a fan-created derivative of the original X-Ray Engine.
