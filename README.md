@@ -198,12 +198,47 @@ g++ -std=c++17 -O2 -Wall -Wextra \
   tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
   ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
   -o /tmp/geom-selftest && /tmp/geom-selftest
+
+# Optional screenshot trigger parser + PNG encoder
+g++ -std=c++17 -O2 -Wall -Wextra -I ps3/demo \
+  tools/screenshot-selftest.cpp ps3/demo/screenshot.cpp \
+  -o /tmp/screenshot-selftest && /tmp/screenshot-selftest
 ```
 
 `tools/lzo-selftest.c` checks the LZO1X compressor/decompressor against the
 host `liblzo2.so.2`; build instructions are in the file header.
 `tools/level-verify.cpp` verifies a level against `level` / `level.geom` dumps
 from a user-owned game installation; the dumps are not included.
+
+### 6. Optional debug screenshots (`ps3-demo`)
+
+`ps3_demo` can save its current framebuffer as an uncompressed RGB PNG next to
+its log file on the PS3. This is **off by default**; enable it only for a
+build whose visual result you want to inspect:
+
+```sh
+cmake -S openxray -B build/ps3-openxray5 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ps3-toolchain.cmake" \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+  -DXRAY_PS3_SCREENSHOTS=ON \
+  -DXRAY_PS3_SCREENSHOT_TRIGGER="frame:30"
+cmake --build build/ps3-openxray5 --target ps3_demo -j"$(nproc)"
+```
+
+`XRAY_PS3_SCREENSHOT_TRIGGER` is a comma-separated list; each trigger fires
+once, just before that frame is flipped, and writes one PNG:
+
+- `frame:N` — frame number counted from 0.
+- `time:S` — seconds since the demo loop started.
+- `degree:D` — camera orbit angle in degrees (`0` = start, `360` = one full
+  orbit, about 25.13 s at the demo's 0.25 rad/s).
+
+Examples: `frame:30`, `time:5.5`, `degree:180`, or
+`frame:30,degree:180,time:12.5`. The PNG is written beside the chosen log
+path, e.g. `/dev_hdd0/tmp/ps3_demo_frame_30.png` (or next to the USB/current
+directory log fallback). A 1280x720 PNG is about 2.8 MB; taking a screenshot
+stalls that frame briefly, so leave the option off for normal runs. The log
+prints `[ps3] screenshot: enabled, ...` and `[ps3] screenshot: <path> ...`.
 
 ## Running on a PS3
 

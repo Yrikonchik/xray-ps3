@@ -106,10 +106,15 @@ this repository, and never commit game data anywhere.
 7. **Verify before claiming.** Hardware behaviour is measured on the console;
    host checks go in `tools/` where possible. Do not claim a console result you
    did not run.
-8. If a task is too large for one pass, propose a split instead of a large
+8. **Debug screenshots are opt-in.** A default `ps3_demo` build has no
+   screenshot code. For visual changes or glitch hunts, configure with
+   `-DXRAY_PS3_SCREENSHOTS=ON -DXRAY_PS3_SCREENSHOT_TRIGGER="frame:30"` (or
+   `time:S`, `degree:D`; comma-separated) to save PNGs beside the PS3 log.
+   Leave it off otherwise; do not commit screenshots or game images.
+9. If a task is too large for one pass, propose a split instead of a large
    speculative patch.
-9. **Context hygiene.** Search first (grep/glob), then read only the needed
-   ranges; keep findings in `docs/ps3/STATUS.md` for the next session.
+10. **Context hygiene.** Search first (grep/glob), then read only the needed
+    ranges; keep findings in `docs/ps3/STATUS.md` for the next session.
 
 ## Branches and submodule
 

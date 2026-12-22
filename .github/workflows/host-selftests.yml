@@ -26,3 +26,14 @@ jobs:
             ps3/geom/endian_swap.cpp ps3/geom/level_textures.cpp \
             ps3/geom/vertex_repack.cpp -o /tmp/geom-selftest
           /tmp/geom-selftest
+
+      - name: Optional screenshot encoder self-test
+        run: |
+          if [ -f ps3/demo/screenshot.cpp ]; then
+            g++ -std=c++17 -O2 -Wall -Wextra -I ps3/demo \
+              tools/screenshot-selftest.cpp ps3/demo/screenshot.cpp \
+              -o /tmp/screenshot-selftest
+            /tmp/screenshot-selftest
+          else
+            echo "ps3/demo/screenshot.cpp not present on this branch; skipped"
+          fi
