@@ -4315,10 +4315,10 @@ State for a fresh session. **No history split and no new branch** - the earlier
 "split" note was a misunderstanding; the work is committed normally on
 `ps3-demo`.
 
-- Branch `ps3-demo`: code at **d22dca7** (`ps3-demo: tree lighting, neutral
+- Branch `ps3-demo`: code at **ce00a0d** (`ps3-demo: tree lighting, neutral
   fog, real alpha blending (steps 39-45)`), followed by this docs-only handoff
   commit; working tree clean.
-- `master` at ac442e9, submodule `openxray` at 5bc0f4b on both branches.
+- `master` at 2e9431e, submodule `openxray` at e3876a6b on both branches.
 - Package: `openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg` **735,856 B**,
   `USRDIR/EBOOT.BIN` **720,240 B**.
 - Build: `PS3DEV=/usr/local/ps3dev PSL1GHT=/usr/local/ps3dev cmake --build
@@ -4696,8 +4696,8 @@ the step-42 workaround.
 State for a fresh session. No new branch, no history split; keep working on
 `ps3-demo`.
 
-- Branch `ps3-demo`: **39fa5d2** (`ps3tex: cubemap header and layout support for
-  the R1 sky (step 49)`); `master` at ac442e9; submodule unchanged; working tree
+- Branch `ps3-demo`: **8ece476** (`ps3tex: cubemap header and layout support for
+  the R1 sky (step 49)`); `master` at 2e9431e; submodule unchanged; working tree
   clean.
 - `ps3_demo.gnpdrm.pkg` **736,432 B**, `USRDIR/EBOOT.BIN` **720,816 B**. The
   step-49 smoke run is clean and its frame is the step-48 one: `textures: 304
@@ -5025,12 +5025,14 @@ behaviour changed; the built `ps3_demo.gnpdrm.pkg` is still **740,016 B**
   `openxray/` submodule contains upstream OpenXRay source and its own bundled
   third-party/SDK folders.)
 - The histories were rewritten on 2026-12-22 to remove the earlier local path
-  strings and personal git identity: all 190 main-repo commits and the 12
-  local `openxray` `ps3` commits now use `Yrikonchik
+  strings and personal git identity: the 190 pre-existing main-repo commits and
+  the 12 local `openxray` `ps3` commits now use `Yrikonchik
   <81816814+Yrikonchik@users.noreply.github.com>`, and historical submodule
   pointers were remapped to the rewritten fork commits. The old refs and
   objects were pruned from both repositories; a full object scan found no
   remaining old email, old author name, or local path.
+  Old commit hashes quoted in the historical handoff notes above were remapped
+  to the rewritten commits.
 - The `openxray` submodule's `ps3` branch (12 commits ahead of upstream `dev`)
   must be pushed to the fork before publishing the main repository; otherwise
   `git submodule update` cannot find the pinned commit.
