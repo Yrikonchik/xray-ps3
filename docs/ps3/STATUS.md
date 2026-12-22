@@ -3866,6 +3866,9 @@ shorter history. No PS3 code changed here. Current local paths in the docs/tools
 were replaced with `<logs>/` and `<S.T.A.L.K.E.R. installation>/`. No
 S.T.A.L.K.E.R. game data, X-Ray SDK 0.4 files, firmware, keys or built binaries
 are tracked; the `openxray/` submodule contains upstream OpenXRay sources and
-its own bundled third-party/SDK folders. The older git history still contains
-the original local paths and author identity; rewriting history was left as an
-explicit decision before the first push.
+its own bundled third-party/SDK folders. The histories were rewritten on
+2026-12-22: all commits now use `Yrikonchik
+<81816814+Yrikonchik@users.noreply.github.com>`, historical submodule pointers
+were remapped to the rewritten fork commits, and the old refs/objects were
+pruned from both repositories. A full object scan found no remaining old email,
+old author name, or local path.
