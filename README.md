@@ -22,9 +22,10 @@ trees, alpha blending, weather fog, and the R1 sky cubemap. It runs on a retail
 PS3 with HEN/CFW and is measured step by step; the full running log is in
 [`docs/ps3/STATUS.md`](docs/ps3/STATUS.md).
 
-The latest step-50a sky-brightness fix (on `ps3-demo`) is built and packaged;
-its console re-run is still pending, so read the newest `STATUS.md` entry
-before treating that fix as hardware-verified.
+The step-50a sky-brightness fix has been verified on hardware: the fixed
+package's frame corner is `0xff6d83aa`, matching the host-predicted
+`0xff6d82aa`. The PS3 fork has also been synced with upstream OpenXRay `dev`
+through `2a8e51405` (see the newest `STATUS.md` entries for measured details).
 
 ## Status at a glance
 

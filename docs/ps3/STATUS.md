@@ -3872,3 +3872,20 @@ its own bundled third-party/SDK folders. The histories were rewritten on
 were remapped to the rewritten fork commits, and the old refs/objects were
 pruned from both repositories. A full object scan found no remaining old email,
 old author name, or local path.
+
+## 2026-12-22 - Upstream OpenXRay sync and sky fix verification
+
+Merged upstream OpenXRay `origin/dev` `c62d9d343..2a8e51405` (14 commits) into
+the fork's `ps3` branch; merge commit `52056ded3`. The main submodule pointer
+is updated to `52056ded3` on both `master` and `ps3-demo`. Only
+`src/xrCore/xrstring.h` (shared_str move assignment) is in a target built by
+the current PS3 milestone; the other commits touch unbuilt xrGame/xrSound/
+xrRender/xrPhysics/UI code. All PS3 targets build cleanly.
+
+On `ps3-demo`, the fixed sky package (step 50b) was verified on hardware:
+corner `0xff6d83aa` (host predicted `0xff6d82aa`), sky no longer clipped to
+white; package `ps3_demo.gnpdrm.pkg` 740,144 B / EBOOT 724,528 B.
+
+The installed ps3dev toolchain (`nightly-2026-06-16`, PSL1GHT `f649a08`) was
+not changed; upstream PSL1GHT is 75 commits ahead and replaces cgcomp with
+rsx-cgc, which would require a separate shader-format adaptation.
