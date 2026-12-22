@@ -99,6 +99,22 @@ host C/C++ compiler, Python 3, and Git should work.
 
 ### 1. PS3 toolchain
 
+The tested configuration is the **ps3dev release `nightly-2026-06-16`** with
+`ppu-g++` **7.2.0**, **PSL1GHT `f649a08`**, and **ps3libraries `b2efde5`**.
+That is the installation under `/usr/local/ps3dev` used for the builds and
+hardware measurements in `docs/ps3/STATUS.md`.
+
+Toolchain upgrade status (checked 2026-12-22): upstream PSL1GHT is 75 commits
+ahead at `57d5fc4`, and ps3libraries is at `f671e115`. Newer PSL1GHT replaces
+`cgcomp`/NVIDIA Cg with `rsx-cgc` and changes `rsx_program.h`/librsx. This
+project still uses `cgcomp` in `tools/ps3-shaders.sh`, and the committed shader
+blobs are cgcomp output. The upgrade is therefore **not merged yet**: the
+toolchain is an external installation that this repository never modifies, and
+switching it is a separate compatibility task — install the new ps3dev/PSL1GHT,
+port the shader rebuild to `rsx-cgc`, regenerate/revalidate the shader blobs,
+and re-run the PS3 build and hardware checks. Until then, use the tested
+versions above.
+
 Install **ps3dev/PSL1GHT** and make sure these exist:
 
 - `$PS3DEV/ppu/bin/ppu-gcc`, `ppu-g++`, `ppu-ar`, `ppu-ranlib`, `ppu-strip`
