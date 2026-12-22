@@ -5024,13 +5024,13 @@ behaviour changed; the built `ps3_demo.gnpdrm.pkg` is still **740,016 B**
   `gamedata/` and the `.vpo`/`.fpo` shader intermediates are ignored. (The
   `openxray/` submodule contains upstream OpenXRay source and its own bundled
   third-party/SDK folders.)
-- The repository history (and the `openxray` fork's `ps3` branch history)
-  still contains earlier local path strings and the author's personal git
-  identity from previous commits. Sanitizing the working tree does not remove
-  them from git objects. If a clean public history is wanted, set a public
-  author name/email and rewrite both histories with a mailmap/replace filter
-  before the first push; this was intentionally not done without an explicit
-  decision.
+- The histories were rewritten on 2026-12-22 to remove the earlier local path
+  strings and personal git identity: all 190 main-repo commits and the 12
+  local `openxray` `ps3` commits now use `Yrikonchik
+  <81816814+Yrikonchik@users.noreply.github.com>`, and historical submodule
+  pointers were remapped to the rewritten fork commits. The old refs and
+  objects were pruned from both repositories; a full object scan found no
+  remaining old email, old author name, or local path.
 - The `openxray` submodule's `ps3` branch (12 commits ahead of upstream `dev`)
   must be pushed to the fork before publishing the main repository; otherwise
   `git submodule update` cannot find the pinned commit.
