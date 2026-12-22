@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.sh text eol=lf
+
+# Generated from ps3/demo/shaders/*.vcg and *.fcg by tools/ps3-shaders.sh.
+ps3/demo/shaders/demo_shaders.c linguist-generated=true

@@ -16,7 +16,7 @@ Works:
 - PSL1GHT samples are installed at `/usr/local/ps3dev/build/PSL1GHT/samples`
   (`graphics`, `sys`, `input`, `spu`, ...) - reference for Makefiles.
 - Host tools: `make` 4.4.1, `gcc`/`g++`, `python3`, `git`, `pkg-config`.
-  Host is **Fedora 44 KDE (Plasma, Wayland)**; packages come from `dnf`.
+  Host is a Linux desktop (Fedora 44, KDE Plasma/Wayland tested); packages come from `dnf`.
 - `cmake` 4.3.0 and `ninja` 1.13.2 are now installed (`/usr/bin`) and can be
   used for configuration.
 - Smoke test: `ppu-g++ -std=c++17 -O2` compiles and statically links a
@@ -3849,3 +3849,20 @@ visual levers are the tree lighting (step 37 data, step 39 plan) and fog.
 
 Package unchanged by this run's analysis: `ps3_demo.gnpdrm.pkg` 729,328 B
 (the step-37 build; the culling probe build was 726,896 B).
+
+## 2026-12-22 - Public repository preparation
+
+Added the public-facing repository files: `README.md` (with the AI-use
+disclosure directly below the title, setup/build instructions and legal
+notes), `LICENSE` (MIT for the original PS3 code, with the OpenXRay submodule
+scope note), `CREDITS.md`, `CONTRIBUTING.md`, `.gitattributes`, a safer
+`.gitignore`, a host self-test GitHub Actions workflow, and a rewritten
+public-safe `AGENTS.md`. The `openxray` submodule URL is now relative
+(`../xray-16.git`) so the published fork must be named `xray-16` under the same
+owner.
+
+The same preparation is on `ps3-demo`; master's `STATUS.md` keeps its own
+shorter history. No PS3 code changed here. Current local paths in the docs/tools
+were replaced with `<logs>/` and `<S.T.A.L.K.E.R. installation>/`. The older
+git history still contains the original local paths and author identity;
+rewriting history was left as an explicit decision before the first push.

@@ -4,6 +4,14 @@ build/
 *.self
 *.pkg
 gamedata/
+*.log
 # cgcomp byproducts (ps3/demo/shaders)
 *.vpo
 *.fpo
+*.swp
+*~
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/
