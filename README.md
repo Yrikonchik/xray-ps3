@@ -242,8 +242,10 @@ installed locally; firmware and game data are not part of this repository.
   World**. If you use or redistribute anything from a S.T.A.L.K.E.R. game, follow
   GSC's [EULA](https://www.gsc-game.com/eula/) and
   [Fan Content Creation Guidelines](https://www.gsc-game.com/guidelines/).
-- **No game assets:** No levels, textures, models, sounds, archives, SDK
-  files, encryption keys, firmware, or savegames are stored in this repository.
+- **No game assets:** No S.T.A.L.K.E.R. levels, textures, models, sounds, game
+  archives, X-Ray SDK 0.4 files, encryption keys, firmware, or savegames are
+  included. (The `openxray/` submodule contains upstream OpenXRay sources and
+  its own bundled third-party/SDK folders under its own license.)
 - **Third-party notices:** SDL2, LZO, PSL1GHT/ps3dev, RPCS3, NVIDIA Cg/cgcomp,
   and the AI tooling used are credited in [CREDITS.md](CREDITS.md).
 

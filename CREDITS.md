@@ -24,8 +24,9 @@ official GSC Game World product.
   follow the official EULA and Fan Content Creation Guidelines:
   - <https://www.gsc-game.com/eula/>
   - <https://www.gsc-game.com/guidelines/>
-- No game assets, levels, textures, models, sounds, archives, SDK files,
-  encryption keys, firmware, or savegames are included in this repository.
+- No S.T.A.L.K.E.R. game assets, levels, textures, models, sounds, archives,
+  X-Ray SDK 0.4 files, encryption keys, firmware, or savegames are included in
+  this repository.
 
 ## PSL1GHT / ps3dev
 
