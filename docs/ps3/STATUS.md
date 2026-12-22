@@ -4871,9 +4871,9 @@ separate one-variable run. Do not change fog or the camera in the same pass.
 
 ## 2026-11-02 - Handoff after step 50 (sky code in, console run pending)
 
-- `ps3-demo` working tree has the step-50 sky code and docs; **not committed**
-  yet. Proposal:
-  `ps3-demo: upload and draw the R1 sky cube; real weather fog colour (step 50)`.
+- `ps3-demo` has the step-50 sky code and docs; committed, hardware-verified
+  in steps 50a/50b below, and the history was later rewritten for publication.
+  (The old proposal line is kept only as history.)
 - Package `ps3_demo.gnpdrm.pkg` **739,888 B**, `USRDIR/EBOOT.BIN` **724,272 B**.
   Host checks: `dds-selftest` 111/0; ray-vs-inverse-VP <= 8.4e-16.
 - Next: run the package on hardware. Read the new `sky:` line and the picture.
@@ -5033,6 +5033,61 @@ behaviour changed; the built `ps3_demo.gnpdrm.pkg` is still **740,016 B**
   remaining old email, old author name, or local path.
   Old commit hashes quoted in the historical handoff notes above were remapped
   to the rewritten commits.
-- The `openxray` submodule's `ps3` branch (12 commits ahead of upstream `dev`)
-  must be pushed to the fork before publishing the main repository; otherwise
-  `git submodule update` cannot find the pinned commit.
+- The `openxray` submodule's `ps3` branch (the PS3 commits plus upstream
+  merges) must be pushed to the fork before publishing the main repository;
+  otherwise `git submodule update` cannot find the pinned commit.
+
+## 2026-12-22 - Step 50b: fixed sky verified on hardware; upstream OpenXRay merged
+
+### Sky verification (fixed package)
+
+The 17:02 hardware log of the fixed step-50a package (`740,016 B` /
+`EBOOT.BIN` `724,400 B`) confirms the brightness correction:
+
+- `sky: ... sky_color (0.500 0.500 0.500) x2 (config 1.000 1.000 1.000,
+  old-style x0.5)`
+- `framebuffer 1: corner 0xff6d83aa` = (109,131,170); the host predicted
+  (109,130,170) from the same camera angle (1/255 in G). The previous x2 run
+  was `0xffdcffff` = (220,255,255); the sky is no longer clipped to white.
+- `textures: 304 uploaded ... 102557 KiB, 0 unreadable, 0 too big` unchanged.
+- 2,400 frames / 60 s (pre-fix 2,398). FPS reports: 52.5, 30.2, 30.0, 30.0,
+  49.0, 59.1, 30.3, 30.0, 30.0, 48.6, 59.3. The cost is unchanged from the
+  pre-fix run, as expected: the shader microcode is identical and only the
+  uniform value changed.
+- The identity DDS face order/orientation is confirmed by the host-to-console
+  match.
+
+### Upstream OpenXRay sync
+
+Fetched upstream `origin/dev` and merged `c62d9d343..2a8e51405` (14 commits)
+into the fork's `ps3` branch: merge commit **`52056ded3`**, no conflicts.
+
+- Only `src/xrCore/xrstring.h` (the `shared_str` move-assignment fix) is in a
+  target built by the current PS3 milestone. The other 13 commits touch
+  xrGame, xrSound, xrRender, xrPhysics and UI code that is not built yet.
+- All PS3 targets (`ps3_xrcore_link_test`, `ps3_rsx_clear_test`, `ps3_fs_test`,
+  `ps3_geom_test`, `ps3_tex_test`, `ps3_demo`) build cleanly.
+- `dds-selftest` 111/0 and `geom-selftest` all checks pass.
+- Package: `ps3_demo.gnpdrm.pkg` **740,144 B**, `USRDIR/EBOOT.BIN` **724,528 B**
+  (+128 B over the pre-merge build from the xrCore fix). No PS3 code changed.
+- Main repository submodule pointer updated to `52056ded3` on both `master`
+  and `ps3-demo`.
+
+### Toolchain check (not changed)
+
+The installed toolchain is ps3dev release `nightly-2026-06-16`: PSL1GHT
+`f649a08`, ps3libraries `b2efde5`. Read-only upstream checks show PSL1GHT at
+`57d5fc4` (75 commits ahead) and ps3libraries at `f671e115`. The PSL1GHT
+changes include replacing `cgcomp`/NVIDIA Cg with `rsx-cgc` and changing
+`rsx_program.h`/librsx; adopting them would require shader-format/compiler work
+(`tools/ps3-shaders.sh` currently uses `cgcomp`, and the committed shader blobs
+are cgcomp output). `$PS3DEV` was left untouched; no toolchain update is merged.
+
+### Current published state
+
+- https://github.com/Yrikonchik/xray-ps3 (public; default branch `ps3-demo`)
+- https://github.com/Yrikonchik/xray-16 (`ps3` branch at `52056ded3`)
+- All commits use `Yrikonchik <81816814+Yrikonchik@users.noreply.github.com>`.
+- Next: if a newer ps3dev toolchain is wanted, update it in a separate
+  environment and adapt the shader rebuild/blobs to `rsx-cgc`; otherwise
+  continue with the next demo visual step.
