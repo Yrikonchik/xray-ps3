@@ -4206,3 +4206,23 @@ diagnostic dump/logs:
 
 Rebuilt package **844,016 B**, `USRDIR/EBOOT.BIN` **828,400 B**; final hardware
 retest pending. (Submodule `ps3` branch now `17db6d914`.)
+
+## 2026-12-23 - Step 76c: prefill real mixed blocks before starting libaudio
+
+Retest (snapshot 21:54:34) still logged a healthy pump (92 renders, 288 blocks,
+0 empty renders, 0 ring underruns, 16 source blocks, 0 failures), yet the user
+heard the buzzy "trurururu" again. Root cause of the nondeterminism: starting
+the port on the first active render left the 8-block (42.7 ms) silence prefill
+running while the first `mix_filler` called `emitter->obtain_block()`, which
+waits for the emitter's initial Ogg prefill task (10 x 100 ms blocks). If that
+decode took longer than 42.7 ms, libaudio underran and desynchronised the block
+ring/events; timing varied between runs (cache/worker scheduling), matching the
+intermittent clean vs buzzy results.
+
+Fix (submodule `ps3` branch `9297c2b71`): when `pump_audio()` sees the first
+active target, it first fills all 8 ring blocks with real `mix_filler` output
+(while the port is still stopped) and only then calls `audioPortStart()`. The
+port therefore starts with 42.7 ms of real audio queued and no wait happens
+while it is draining; the initial silence prefill remains only as a fallback.
+Rebuilt package **844,208 B**, `USRDIR/EBOOT.BIN` **828,592 B**; hardware retest
+pending.
