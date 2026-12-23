@@ -278,33 +278,11 @@ void set_blend_mode(BlendMode mode)
     }
 }
 
-/* PS3-DEMO: 17 - the culling probe. Step 38 closed that question: the winding
- * is CCW-front, GCM_CULL_BACK + GCM_FRONTFACE_CCW removes one pixel, and the
- * draw time is identical in every phase - culling buys nothing. The probe is
- * therefore off (0). While it was on it froze the camera for 8 s, and its
- * 30/48/53 fps lines were the probe, not the demo. Set to a frame number only
- * for a new culling question. */
-constexpr u32 kCullProbeStart = 0;
-constexpr u32 kCullProbePhaseFrames = 120;
-constexpr u32 kCullProbePhases = 4;
-
-/* PS3-DEMO: bring-up aid, see docs/ps3/DEMO.md entry 7. The marker gets its own
- * fragment-constant buffer: the GPU may still be reading a group's buffer when
- * the marker sets its colour, so no two draws that set different constants share
- * one. The tree pass has its own program and buffer (PS3-DEMO: 18), so it is not
- * in this array. */
-constexpr u32 kMarkerConstant = kDrawableGroupCount;
-constexpr u32 kFragmentConstantCount = kDrawableGroupCount + 1;
-constexpr u32 kMarkerIndexCount = 3;
-constexpr u32 kMarkerVertexCount = 3;
-/* The frame whose readback is reported (0 = none). The first frames are
- * displayed but the readback costs ~100 ms, so it happens once. */
-constexpr u32 kReadbackFrame = 30;
-/* The frame the marker block is created on (0 = never). Deliberately after the
- * readback: the marker is an aid, and it must not be able to hide the level's
- * first drawn frames - it writes into RSX memory, which is the one thing in
- * this program that has killed the console. */
-constexpr u32 kMarkerFrame = 120;
+/* Fragment-program constant buffers: one per colour group (the colour is
+ * rewritten between MT0 and MT2, and the GPU may still be reading the first).
+ * The tree and sky passes have their own programs and buffers (PS3-DEMO: 18/22),
+ * so they are not in this array. */
+constexpr u32 kFragmentConstantCount = kDrawableGroupCount;
 
 /* PS3-DEMO: 5 - the orbit radius. 1.10 x the level extent put the camera ~2.9 km
  * out; the engine's own SSA discard then leaves a few thousand triangles on
@@ -473,7 +451,8 @@ u32 g_display_width = 0;
 u32 g_display_height = 0;
 u32 g_color_pitch = 0;
 u32 g_color_offset[kFrameBufferCount] = {};
-/* PPU mapping of the colour buffers, for the one-shot frame readback. */
+/* PPU mapping of the colour buffers; the optional debug screenshot writer reads
+ * the current frame through these. */
 void* g_color_buffer[kFrameBufferCount] = {};
 u32 g_depth_pitch = 0;
 u32 g_depth_offset = 0;
@@ -926,56 +905,6 @@ void camera_basis(const float eye[3], const float target[3], float forward[3], f
     up[2] = right[0] * forward[1] - right[1] * forward[0];
 }
 
-/* --- frustum culling ----------------------------------------------------- */
-
-/* PS3-DEMO: 4 - the six clip planes of a view-projection matrix, extracted the
- * usual way for a row-major matrix and a column vector: clip.x = m[0]x+m[1]y+
- * m[2]z+m[3], clip.w = m[12]x+m[13]y+m[14]z+m[15], so "inside left" is
- * clip.x + clip.w >= 0, and so on. D3D-style depth (0..1) means near is clip.z >= 0.
- * A plane is (a,b,c,d) with the inside of the frustum where a*x+b*y+c*z+d >= 0. */
-struct Frustum
-{
-    float plane[6][4];
-};
-
-Frustum frustum_from(const Mat4& m)
-{
-    /* Rows of the row-major matrix: row r is m[r*4 .. r*4+3]. */
-    const float* const row0 = m.m + 0;
-    const float* const row1 = m.m + 4;
-    const float* const row2 = m.m + 8;
-    const float* const row3 = m.m + 12;
-
-    Frustum f;
-    for (int c = 0; c < 4; ++c)
-    {
-        f.plane[0][c] = row3[c] + row0[c]; /* left:   clip.x + clip.w >= 0 */
-        f.plane[1][c] = row3[c] - row0[c]; /* right:  clip.w - clip.x >= 0 */
-        f.plane[2][c] = row3[c] + row1[c]; /* bottom: clip.y + clip.w >= 0 */
-        f.plane[3][c] = row3[c] - row1[c]; /* top:    clip.w - clip.y >= 0 */
-        f.plane[4][c] = row2[c];           /* near:   clip.z >= 0 (D3D depth) */
-        f.plane[5][c] = row3[c] - row2[c]; /* far:    clip.w - clip.z >= 0 */
-    }
-    return f;
-}
-
-/* True when the box is entirely outside at least one plane. */
-bool outside(const Frustum& f, const float bb_min[3], const float bb_max[3])
-{
-    for (int p = 0; p < 6; ++p)
-    {
-        const float* const plane = f.plane[p];
-        /* The corner furthest along the plane normal: if even that is behind the
-         * plane, every corner is. */
-        const float x = plane[0] >= 0.0f ? bb_max[0] : bb_min[0];
-        const float y = plane[1] >= 0.0f ? bb_max[1] : bb_min[1];
-        const float z = plane[2] >= 0.0f ? bb_max[2] : bb_min[2];
-        if (plane[0] * x + plane[1] * y + plane[2] * z + plane[3] < 0.0f)
-            return true;
-    }
-    return false;
-}
-
 /* --- MT2 LOD ------------------------------------------------------------- */
 
 /* PS3-DEMO: 11 - the engine's LOD curve is ps3geom::visual_lod() (shared with the
@@ -1047,25 +976,11 @@ struct GpuBuffer
     std::size_t size = 0;
 };
 
-/* PS3-DEMO: bring-up aid. The lowest and highest address rsxMemalign() has
- * returned, so init_marker() can say where its block sits relative to the
- * 56 MB of geometry rather than only printing the block itself. */
-std::uintptr_t g_rsx_low = 0;
-std::uintptr_t g_rsx_high = 0;
-
 void* gpu_alloc(std::size_t size, const char* what)
 {
     void* memory = rsxMemalign(1024, size);
     if (memory == nullptr)
-    {
         emit("[ps3] rsx: out of RSX memory for %s (%lu bytes)\n", what, (unsigned long)size);
-        return nullptr;
-    }
-    const std::uintptr_t address = (std::uintptr_t)memory;
-    if (g_rsx_low == 0 || address < g_rsx_low)
-        g_rsx_low = address;
-    if (address + size > g_rsx_high)
-        g_rsx_high = address + size;
     return memory;
 }
 
@@ -1126,16 +1041,6 @@ struct TreeDraw
     float sphere_center[3];
     float sphere_radius;
 };
-
-/* PS3-DEMO: 4 - one visual's bbox and triangle count, for the frustum measurement. */
-struct VisualBox
-{
-    float bb_min[3];
-    float bb_max[3];
-    unsigned triangles;
-};
-
-std::vector<VisualBox> g_visual_boxes;
 
 /* One draw: the container ranges of one visual. */
 struct Draw
@@ -1291,11 +1196,12 @@ rsxProgramConst* g_mvp_const = nullptr;
 rsxProgramConst* g_fog_plane_const = nullptr;
 rsxProgramAttrib* g_texcoord_attrib = nullptr;
 rsxProgramAttrib* g_lightmap_attrib = nullptr;
+/* Vertex-program attribute slot of the position input, taken from the compiled
+ * program (rsxVertexProgramGetAttrib) instead of assuming ATTR0. */
+u32 g_position_attrib = GCM_VERTEX_ATTRIB_POS;
 
 u32 g_fp_ucode_size = 0;
 void* g_fp_ucode = nullptr;
-rsxProgramConst* g_flat_colour_const = nullptr;
-rsxProgramConst* g_tint_const = nullptr;
 rsxProgramConst* g_alpha_test_const = nullptr;
 rsxProgramConst* g_fog_colour_const = nullptr;
 
@@ -1367,52 +1273,10 @@ u32 g_frame_lod_coarsest = 0;
 u32 g_frame_discarded = 0;
 u32 g_frame_cut = 0;
 
-/* PS3-DEMO: submit only every Nth draw (1 = all). The probe uses it to separate a
- * per-draw cost from a fill cost: if dropping to 1/10 of the draws reaches 60 fps,
- * the frame is bound by the number of draws, not by what they cover. */
-u32 g_draw_stride = 1;
-
-/* PS3-DEMO: 0 = culling off, 1 = cull back faces, 2 = cull front faces. The probe
- * in main() sets this; draw_frame() applies it.
- *
- * Step 16's probe showed the level vanishing (coverage 6.6 % -> 0.4 %) with
- * GCM_CULL_BACK under *both* front-face settings, so rsxSetFrontFace has no
- * effect here and the level's visible faces are classified as back faces. Culling
- * the front faces is therefore the configuration that keeps them, and that is what
- * phase 2/3 now measure. */
-u32 g_cull_mode = 0;
-/* PS3-DEMO: 17 - the culling probe's second variable. The old probe only ever
- * set CCW and changed the draw stride between phases, which confounded it (the
- * step-22 lesson); this one freezes the camera and the stride and varies the
- * winding instead. */
-u32 g_front_face = GCM_FRONTFACE_CCW;
-
-
 /* Fragment-program constant buffers: one per colour group (the colour is
- * rewritten between MT0 and MT2, and the GPU may still be reading the first)
- * plus one for the marker. */
+ * rewritten between MT0 and MT2, and the GPU may still be reading the first). */
 u32* g_fp_buffer[kFragmentConstantCount] = {};
 u32 g_fp_offset[kFragmentConstantCount] = {};
-
-/* Vertex-program attribute slot of the position input, taken from the compiled
- * program (rsxVertexProgramGetAttrib) instead of assuming ATTR0. */
-u32 g_position_attrib = GCM_VERTEX_ATTRIB_POS;
-
-/* PS3-DEMO: the clip-space marker triangle (entry 7 of docs/ps3/DEMO.md). Its
- * UVs are meaningless: the fragment program is told to output a flat colour. */
-struct MarkerVertex
-{
-    float position[3];
-    float uv[2];
-    float uv_lmap[2];
-};
-static_assert(sizeof(MarkerVertex) == kVertexStride, "the marker vertex must match kVertexStride");
-
-u32 g_marker_vertex_offset = 0;
-u32 g_marker_index_offset = 0;
-/* The marker is a bring-up aid: if its allocation fails the level is still
- * drawn, so the flag guards the marker's draw rather than the whole demo. */
-bool g_marker_ready = false;
 
 bool init_shaders()
 {
@@ -1437,8 +1301,6 @@ bool init_shaders()
     g_position_attrib = position_attrib->index;
 
     rsxFragmentProgramGetUCode(g_fpo, &g_fp_ucode, &g_fp_ucode_size);
-    g_flat_colour_const = rsxFragmentProgramGetConst(g_fpo, "flatColour");
-    g_tint_const = rsxFragmentProgramGetConst(g_fpo, "tint");
     g_alpha_test_const = rsxFragmentProgramGetConst(g_fpo, "alphaTest");
     g_fog_colour_const = rsxFragmentProgramGetConst(g_fpo, "fog_color");
 
@@ -1467,13 +1329,11 @@ bool init_shaders()
         (unsigned)g_position_attrib, (unsigned)g_texcoord_attrib->index, (unsigned)g_lightmap_attrib->index,
         (unsigned)g_texture_unit, (unsigned)g_lightmap_unit, (unsigned)g_hemi_unit);
 
-    if (g_mvp_const == nullptr || g_fog_plane_const == nullptr || g_flat_colour_const == nullptr ||
-        g_tint_const == nullptr || g_alpha_test_const == nullptr || g_fog_colour_const == nullptr)
+    if (g_mvp_const == nullptr || g_fog_plane_const == nullptr || g_alpha_test_const == nullptr ||
+        g_fog_colour_const == nullptr)
     {
-        emit("[ps3] shaders: a uniform is missing (mvp %d fog_plane %d flatColour %d tint %d alphaTest %d "
-             "fog_color %d)\n",
+        emit("[ps3] shaders: a uniform is missing (mvp %d fog_plane %d alphaTest %d fog_color %d)\n",
             g_mvp_const != nullptr ? 1 : 0, g_fog_plane_const != nullptr ? 1 : 0,
-            g_flat_colour_const != nullptr ? 1 : 0, g_tint_const != nullptr ? 1 : 0,
             g_alpha_test_const != nullptr ? 1 : 0, g_fog_colour_const != nullptr ? 1 : 0);
         return false;
     }
@@ -1499,8 +1359,8 @@ bool init_shaders()
             return false;
         }
     }
-    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u %u)\n", (unsigned)g_fp_offset[0],
-        (unsigned)g_fp_offset[1], (unsigned)g_fp_offset[kMarkerConstant]);
+    emit("[ps3] shaders: fragment constant buffers ready (offsets %u %u)\n", (unsigned)g_fp_offset[0],
+        (unsigned)g_fp_offset[1]);
 
     /* PS3-DEMO: 18 - the tree pair. Resolve it exactly like the level pair, so a
      * renamed or optimized-away input fails here instead of drawing garbage. */
@@ -1625,86 +1485,6 @@ bool init_shaders()
     emit("[ps3] shaders: fog uniforms ready (level plane %d colour %d, tree plane %d colour %d)\n",
         g_fog_plane_const != nullptr ? 1 : 0, g_fog_colour_const != nullptr ? 1 : 0,
         g_tree_fog_plane_const != nullptr ? 1 : 0, g_tree_fog_colour_const != nullptr ? 1 : 0);
-    return true;
-}
-
-/* PS3-DEMO: a clip-space triangle that does not depend on the level, the
- * camera or any vertex payload. It only needs the vertex program, the viewport
- * and the draw path to work, so "marker visible, level not" and "nothing at
- * all" are different answers. Drawn with mvp = identity, so its positions are
- * already clip coordinates. */
-constexpr u32 kMarkerBlockBytes = 4096;
-constexpr u32 kMarkerIndexOffset = 128; /* 64-byte aligned, after 3 vertices */
-static_assert(kMarkerVertexCount * kVertexStride <= kMarkerIndexOffset,
-    "the marker's index area must start after its vertices");
-
-bool init_marker()
-{
-    /* PS3-DEMO: bring-up path. The three vertices and three indices are built
-     * in main RAM and copied into RSX memory with std::memcpy, because that is
-     * the only write class proven on hardware: the geometry upload copies 56 MB
-     * the same way. Step 11 showed that building them in place with a store
-     * loop (std::memset + float stores) kills the program, and the address it
-     * died on was a legitimate, 64-byte aligned block, so nothing hand-written
-     * goes into the RSX window until that is understood. */
-    trace("marker: allocating one RSX block");
-    std::uint8_t* block = static_cast<std::uint8_t*>(rsxMemalign(64, kMarkerBlockBytes));
-    if (block == nullptr)
-    {
-        emit("[ps3] marker: out of RSX memory\n");
-        return false;
-    }
-    emit("[ps3] >> marker: block at %lx, RSX heap %lx..%lx\n", (unsigned long)(std::uintptr_t)block,
-        (unsigned long)g_rsx_low, (unsigned long)g_rsx_high);
-
-    MarkerVertex vertices[kMarkerVertexCount];
-    u16 indices[kMarkerIndexCount];
-
-    /* Upper middle of the screen, 0.25 in clip units either side. z = 0.5 is in
-     * front of the level (its z is within a percent of the far plane). */
-    static const float kTriangle[kMarkerVertexCount][3] =
-    {
-        {0.00f, 0.55f, 0.5f},
-        {-0.25f, 0.10f, 0.5f},
-        {0.25f, 0.10f, 0.5f},
-    };
-    for (u32 vertex = 0; vertex < kMarkerVertexCount; ++vertex)
-    {
-        std::memset(&vertices[vertex], 0, sizeof(MarkerVertex));
-        for (int axis = 0; axis < 3; ++axis)
-            vertices[vertex].position[axis] = kTriangle[vertex][axis];
-    }
-    for (u32 index = 0; index < kMarkerIndexCount; ++index)
-        indices[index] = (u16)index;
-
-    trace("marker: memcpy the vertices into the block");
-    std::memcpy(block, vertices, sizeof(vertices));
-    trace("marker: memcpy the indices into the block");
-    std::memcpy(block + kMarkerIndexOffset, indices, sizeof(indices));
-    trace("marker: memcpys returned");
-
-    emit("[ps3] >> marker: address to offset\n");
-    u32 block_offset = 0;
-    if (rsxAddressToOffset(block, &block_offset) != 0)
-    {
-        emit("[ps3] marker: rsxAddressToOffset failed\n");
-        return false;
-    }
-    g_marker_vertex_offset = block_offset;
-    g_marker_index_offset = block_offset + kMarkerIndexOffset;
-    g_marker_ready = true;
-    emit("[ps3] marker: ready, block offset %u, vertices %u, indices %u\n", (unsigned)block_offset,
-        (unsigned)g_marker_vertex_offset, (unsigned)g_marker_index_offset);
-
-    /* PS3-DEMO: bring-up aid. Reading the block back on the PPU proves the
-     * memcpy actually landed where the draw will fetch from, instead of the
-     * next run having to guess. Word 1 is y = 0.55f (0x3f0cccd big-endian) and
-     * entry 1 of the index area is the second index, 1. */
-    trace("marker: reading the block back");
-    emit("[ps3] marker: block holds %lx %lx, first index %u\n",
-        (unsigned long)((volatile const u32*)block)[0], (unsigned long)((volatile const u32*)block)[1],
-        (unsigned)((volatile const u16*)(block + kMarkerIndexOffset))[1]);
-    trace("marker: readback returned");
     return true;
 }
 
@@ -3007,26 +2787,6 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     groups.resize(kDrawableGroupCount);
     bool has_bbox = false;
 
-    g_visual_boxes.clear();
-    for (const ps3geom::Visual& visual : level.visuals)
-    {
-        if (!visual.has_container || !visual.has_header || visual.i_count == 0)
-            continue;
-        bool drawable = false;
-        for (std::uint8_t type : kDrawableTypes)
-            drawable = drawable || visual.type == type;
-        if (!drawable)
-            continue;
-        VisualBox box;
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            box.bb_min[axis] = visual.bb_min[axis];
-            box.bb_max[axis] = visual.bb_max[axis];
-        }
-        box.triangles = visual.i_count / 3;
-        g_visual_boxes.push_back(box);
-    }
-
     u32 progressive_draws = 0;
     unsigned long long progressive_windows = 0;
     for (u32 group = 0; group < kDrawableGroupCount; ++group)
@@ -3393,8 +3153,8 @@ void draw_sky(const float forward[3], const float right[3], const float up[3])
     /* Put the level pass's state back. */
     rsxSetDepthTestEnable(g_context, GCM_TRUE);
     rsxSetDepthWriteEnable(g_context, 1);
-    rsxSetCullFaceEnable(g_context, g_cull_mode != 0 ? GCM_TRUE : GCM_FALSE);
-    rsxSetCullFace(g_context, g_cull_mode == 2 ? GCM_CULL_FRONT : GCM_CULL_BACK);
+    rsxSetCullFaceEnable(g_context, GCM_FALSE);
+    rsxSetCullFace(g_context, GCM_CULL_BACK);
 }
 
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
@@ -3415,13 +3175,13 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     rsxSetViewportClip(g_context, 0, (u16)g_display_width, (u16)g_display_height);
     rsxSetScissor(g_context, 0, 0, (u16)g_display_width, (u16)g_display_height);
 
-    /* Same state as the PSL1GHT sample's setDrawEnv(). */
+    /* Same state as the PSL1GHT sample's setDrawEnv(). Culling stays off
+     * (DEMO.md entry 1: the RSX culls the wrong face either way). */
     rsxSetColorMask(g_context, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
     rsxSetShadeModel(g_context, GCM_SHADE_MODEL_SMOOTH);
-    /* PS3-DEMO: 1 - the winding is being measured (DEMO.md entry 1). */
-    rsxSetFrontFace(g_context, g_front_face);
-    rsxSetCullFaceEnable(g_context, g_cull_mode != 0 ? GCM_TRUE : GCM_FALSE);
-    rsxSetCullFace(g_context, g_cull_mode == 2 ? GCM_CULL_FRONT : GCM_CULL_BACK);
+    rsxSetFrontFace(g_context, GCM_FRONTFACE_CCW);
+    rsxSetCullFaceEnable(g_context, GCM_FALSE);
+    rsxSetCullFace(g_context, GCM_CULL_BACK);
     rsxSetZMinMaxControl(g_context, GCM_FALSE, GCM_TRUE, GCM_FALSE);
     rsxSetUserClipPlaneControl(g_context, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
         GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
@@ -3465,18 +3225,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     const float ssa_screen = ps3geom::ssa_screen_size((float)g_display_width, (float)g_display_height, 60.0f, 0.75f);
     for (u32 group = 0; group < groups.size(); ++group)
     {
-        /* PS3-DEMO: the tint is white and flatColour.a = 0 for both groups, so
-         * MT0 and MT2 render identically: this is the level's own diffuse
-         * texture with no lighting (DEMO.md 2). */
-        const float tint[3] = {1.0f, 1.0f, 1.0f};
-        const float flat_colour[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-
         const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, tint, g_fp_offset[group],
-            GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, flat_colour, g_fp_offset[group],
-            GCM_LOCATION_RSX);
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off, g_fp_offset[group],
             GCM_LOCATION_RSX);
         rsxSetFragmentProgramParameter(g_context, g_fpo, g_fog_colour_const, fog_colour, g_fp_offset[group],
@@ -3484,12 +3234,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[group], GCM_LOCATION_RSX);
         u32 alpha_state = 0;
 
-        for (std::size_t draw_index = 0; draw_index < groups[group].draws.size(); ++draw_index)
+        for (const Draw& draw : groups[group].draws)
         {
-            /* PS3-DEMO: the probe draws a subset (g_draw_stride). */
-            if (g_draw_stride > 1 && draw_index % g_draw_stride != 0)
-                continue;
-            const Draw& draw = groups[group].draws[draw_index];
             /* PS3-DEMO: 20 - blended materials go to the transparent pass after
              * the trees; the opaque pass keeps only opaque draws. */
             if (draw.blend != BlendMode::opaque)
@@ -3704,8 +3450,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         ++g_frame_draws;
         g_frame_triangles += tree.index_count / 3;
     }
-    /* The marker below uses the level vertex program and its mvp constant. Reload
-     * its fog_plane too: the tree program's constants overlapped index 4..15. */
+    /* The transparent pass below uses the level vertex program. Reload it and
+     * its fog_plane: the tree program's constants overlapped index 4..15. */
     if (!trees.empty())
     {
         rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
@@ -3804,8 +3550,6 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         bool current_fog = true;
         const float no_fog_plane[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
-        const float transparent_tint[3] = {1.0f, 1.0f, 1.0f};
-        const float transparent_flat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (const TransparentItem& item : transparent)
         {
             if (item.fog != current_fog)
@@ -3816,10 +3560,6 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             }
             if (item.group != loaded_group)
             {
-                rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, transparent_tint,
-                    g_fp_offset[item.group], GCM_LOCATION_RSX);
-                rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, transparent_flat,
-                    g_fp_offset[item.group], GCM_LOCATION_RSX);
                 rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, alpha_off,
                     g_fp_offset[item.group], GCM_LOCATION_RSX);
                 rsxSetFragmentProgramParameter(g_context, g_fpo, g_fog_colour_const, fog_colour,
@@ -3870,96 +3610,6 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
         set_blend_mode(BlendMode::opaque);
         rsxSetDepthWriteEnable(g_context, 1);
-    }
-
-    /* PS3-DEMO: bring-up marker (docs/ps3/DEMO.md, entry 7). Magenta and in
-     * front of everything, so a screenshot says whether the draw path works at
-     * all. */
-    if (g_marker_ready)
-    {
-        const Mat4 identity = mat4_identity();
-        const float marker_colour[4] = {1.0f, 0.0f, 1.0f, 1.0f}; /* a = 1: flat, not the texture */
-        const float marker_tint[3] = {1.0f, 1.0f, 1.0f};
-        rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, identity.m);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, marker_tint,
-            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_flat_colour_const, marker_colour,
-            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
-        const float marker_alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_alpha_test_const, marker_alpha_off,
-            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_fpo, g_fog_colour_const, fog_colour,
-            g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
-        rsxLoadFragmentProgramLocation(g_context, g_fpo, g_fp_offset[kMarkerConstant], GCM_LOCATION_RSX);
-        /* The sampler still has to point at a valid texture even though the
-         * fragment program ignores it. */
-        if (bound_texture == kNoTexture && !g_textures.empty())
-            bind_texture(0, g_texture_unit, GCM_TEXTURE_REPEAT);
-        if (g_neutral_lightmap != kNoTexture)
-        {
-            bind_texture(g_neutral_lightmap, g_lightmap_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
-            bind_texture(g_neutral_lightmap, g_hemi_unit, GCM_TEXTURE_CLAMP_TO_EDGE);
-        }
-        rsxBindVertexArrayAttrib(g_context, (u8)g_position_attrib, 0, g_marker_vertex_offset, kVertexStride, 3,
-            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        rsxBindVertexArrayAttrib(g_context, (u8)g_texcoord_attrib->index, 0, g_marker_vertex_offset + 12,
-            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        rsxBindVertexArrayAttrib(g_context, (u8)g_lightmap_attrib->index, 0, g_marker_vertex_offset + 20,
-            kVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-        rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, g_marker_index_offset, kMarkerIndexCount, GCM_INDEX_TYPE_16B,
-            GCM_LOCATION_RSX);
-    }
-
-}
-
-
-/* PS3-DEMO: one-shot readback of the frame that is still the render target.
- * "Nothing on screen" has too many causes to guess at from a photo; counting
- * the pixels that differ from the clear colour, and where they are, separates
- * "the GPU drew nothing" from "the GPU drew and the display path lost it". */
-void report_framebuffer(u32 index)
-{
-    wait_rsx_idle();
-
-    const u32* pixels = static_cast<const u32*>(g_color_buffer[index]);
-    const u32 clear = kClearColour & 0x00ffffffu;
-    const u32 width = g_display_width;
-    const u32 height = g_display_height;
-    const u32 stride = g_color_pitch / 4;
-
-    u32 count = 0;
-    u32 min_x = width;
-    u32 min_y = height;
-    u32 max_x = 0;
-    u32 max_y = 0;
-    u32 sample = 0;
-
-    for (u32 y = 0; y < height; ++y)
-    {
-        const u32* row = pixels + std::size_t(y) * stride;
-        for (u32 x = 0; x < width; ++x)
-        {
-            const u32 value = row[x];
-            if ((value & 0x00ffffffu) == clear)
-                continue;
-            if (count == 0)
-                sample = value;
-            ++count;
-            min_x = std::min(min_x, x);
-            min_y = std::min(min_y, y);
-            max_x = std::max(max_x, x);
-            max_y = std::max(max_y, y);
-        }
-    }
-
-    emit("[ps3] framebuffer %u: corner 0x%08x, %lu of %lu pixels differ from the clear colour (%.1f %%)\n",
-        (unsigned)index, (unsigned)pixels[0], (unsigned long)count, (unsigned long)(width * height),
-        (float)count * 100.0f / (float)(width * height));
-    if (count != 0)
-    {
-        emit("[ps3] framebuffer %u: drawn pixels x %lu..%lu, y %lu..%lu, first 0x%08x\n", (unsigned)index,
-            (unsigned long)min_x, (unsigned long)max_x, (unsigned long)min_y, (unsigned long)max_y,
-            (unsigned)sample);
     }
 }
 
@@ -4126,9 +3776,6 @@ int main()
         return demo_exit(1);
     }
 
-    /* The marker is created late on purpose: it is an aid, and a fault in it
-     * must not be able to hide the level, which is the thing being measured. */
-    bool marker_initialised = kMarkerFrame == 0;
     emit("[ps3] demo: level ready\n");
 
     const float center[3] = {(bbox_min[0] + bbox_max[0]) * 0.5f, (bbox_min[1] + bbox_max[1]) * 0.5f,
@@ -4159,15 +3806,9 @@ int main()
     u32 last_report = SDL_GetTicks();
     const u32 start = SDL_GetTicks();
 
-    /* PS3-DEMO: bring-up aids - the per-frame draw cost and the culling probe. */
     u64 draw_us = 0;
     u64 flip_us = 0;
     u32 draw_frames = 0;
-    u32 cull_phase = 0; /* 1 = off, 2 = back+CCW, 3 = back+CW, 4 = front+CCW */
-    u32 cull_phase_start = 0;
-    u64 cull_phase_us = 0;
-    float probe_angle = 0.0f;
-    bool probe_angle_set = false;
 
     while (g_running)
     {
@@ -4177,19 +3818,8 @@ int main()
         if (seconds >= (float)kDemoSeconds)
             break;
 
-        /* PS3-DEMO: 17 - during the culling probe the camera is frozen at the
-         * angle it had when the probe started, so every phase sees the same
-         * image and only the cull state changes. */
-        const u32 probe_end = kCullProbeStart != 0 ? kCullProbeStart + kCullProbePhases * kCullProbePhaseFrames : 0;
-        const bool probe_frames = kCullProbeStart != 0 && total_frames >= kCullProbeStart && total_frames < probe_end;
-        if (probe_frames && !probe_angle_set)
-        {
-            probe_angle = seconds * 0.25f;
-            probe_angle_set = true;
-        }
-
         /* PS3-DEMO: 5 - a fixed orbit, no input, no player. */
-        const float angle = probe_frames ? probe_angle : seconds * 0.25f;
+        const float angle = seconds * 0.25f;
         const float eye[3] = {center[0] + std::cos(angle) * orbit_radius, center[1] + orbit_radius * 0.45f,
             center[2] + std::sin(angle) * orbit_radius};
         const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
@@ -4215,116 +3845,11 @@ int main()
             trace("frame 0: clear and draw");
         clear_frame(kClearColour);
 
-        /* PS3-DEMO: 17 - the culling probe, one variable at a time. The camera is
-         * frozen and the draw stride stays 1; the only thing that changes between
-         * phases is the cull state:
-         *
-         *   1  cull off, front CCW     the baseline
-         *   2  cull back, front CCW    what the samples assume
-         *   3  cull back, front CW     the other winding
-         *   4  cull front, front CCW   the other face
-         *
-         * Coverage is read on the last frame of each phase, after the draw and
-         * before the flip (reading after clear_frame once measured 0 %).
-         */
-        if (probe_frames)
-        {
-            const u32 phase = (total_frames - kCullProbeStart) / kCullProbePhaseFrames + 1;
-            const u32 in_phase = (total_frames - kCullProbeStart) % kCullProbePhaseFrames;
-            if (total_frames == kCullProbeStart || in_phase == 0)
-            {
-                if (cull_phase != 0)
-                {
-                    const u32 taken = total_frames - cull_phase_start;
-                    const float fps = cull_phase_us != 0 ? (float)taken * 1000000.0f / (float)cull_phase_us : 0.0f;
-                    emit("[ps3] cull phase %u: %u frames in %lu ms, draw %.2f ms/frame (%.1f fps)\n",
-                        (unsigned)cull_phase, (unsigned)taken, (unsigned long)(cull_phase_us / 1000),
-                        taken != 0 ? (float)cull_phase_us / (float)taken / 1000.0f : 0.0f, fps);
-                }
-                cull_phase = phase;
-                cull_phase_start = total_frames;
-                cull_phase_us = 0;
-                g_draw_stride = 1;
-                g_cull_mode = (phase == 1) ? 0u : (phase == 4 ? 2u : 1u);
-                g_front_face = (phase == 3) ? GCM_FRONTFACE_CW : GCM_FRONTFACE_CCW;
-                emit("[ps3] cull phase %u: cull %s, front %s\n", (unsigned)phase,
-                    phase == 1 ? "off" : (phase == 4 ? "front" : "back"),
-                    phase == 3 ? "CW" : "CCW");
-            }
-
-            const u64 phase_begin = now_us();
-            draw_frame(groups, view_projection, eye, fog_plane, windows, trees, sky_forward, sky_right,
-                sky_up);
-            const u64 phase_end = now_us();
-            cull_phase_us += phase_end - phase_begin;
-            draw_us += phase_end - phase_begin;
-            ++draw_frames;
-
-            if (in_phase == kCullProbePhaseFrames - 1)
-            {
-                emit("[ps3] cull phase %u: coverage\n", (unsigned)phase);
-                report_framebuffer(g_current_frame_buffer);
-            }
-        }
-        else
-        {
-            if (kCullProbeStart != 0 && total_frames == probe_end)
-            {
-                g_cull_mode = 0;
-                g_front_face = GCM_FRONTFACE_CCW;
-                cull_phase = 0;
-                emit("[ps3] cull probe finished, culling off again\n");
-            }
-            const u64 draw_begin = now_us();
-            draw_frame(groups, view_projection, eye, fog_plane, windows, trees, sky_forward, sky_right,
-                sky_up);
-            draw_us += now_us() - draw_begin;
-            ++draw_frames;
-        }
-
-        /* PS3-DEMO: one readback, before the frame is flipped away. */
-        if (kReadbackFrame != 0 && total_frames == kReadbackFrame)
-        {
-            trace("frame 30: framebuffer readback");
-            report_framebuffer(g_current_frame_buffer);
-
-            /* PS3-DEMO: 4 - what would frustum culling keep? The draw path still
-             * submits every visual, so this is a measurement, not a change: the
-             * counts say whether per-visual culling is worth the restructure.
-             * After step 24 it answered "nothing to cull" for this camera. The
-             * box counts are full-detail geometry (they are built from the visuals),
-             * so they are compared with each other; the submitted triangles after
-             * the MT2 LOD pick are appended separately rather than mixed in. */
-            const Frustum frustum = frustum_from(view_projection);
-            u32 visible_visuals = 0;
-            unsigned long long visible_triangles = 0;
-            unsigned long long box_triangles = 0;
-            for (const VisualBox& box : g_visual_boxes)
-            {
-                box_triangles += box.triangles;
-                if (outside(frustum, box.bb_min, box.bb_max))
-                    continue;
-                ++visible_visuals;
-                visible_triangles += box.triangles;
-            }
-            /* The PPU's printf has no %zu (ps3/xrlink/main.cpp:105 says so; step 26
-             * hit it again): it prints "zu" literally and consumes no argument,
-             * shifting every later conversion. size_t goes through
-             * (unsigned long) + %lu. */
-            emit("[ps3] frustum: %u of %lu visible visuals, %lu of %lu full-detail triangles would survive "
-                 "culling; the frame submits %lu\n",
-                (unsigned)visible_visuals, (unsigned long)g_visual_boxes.size(), (unsigned long)visible_triangles,
-                (unsigned long)box_triangles, (unsigned long)g_frame_triangles);
-        }
-
-        if (!marker_initialised && total_frames == kMarkerFrame)
-        {
-            trace("marker: init_marker(), after the level has been drawn and measured");
-            if (!init_marker())
-                emit("[ps3] demo: drawing without the marker\n");
-            marker_initialised = true;
-            emit("[ps3] demo: marker frame, the level is already on screen\n");
-        }
+        const u64 draw_begin = now_us();
+        draw_frame(groups, view_projection, eye, fog_plane, windows, trees, sky_forward, sky_right,
+            sky_up);
+        draw_us += now_us() - draw_begin;
+        ++draw_frames;
 
 #ifdef XRAY_PS3_SCREENSHOTS
         maybe_take_screenshots(total_frames, (double)seconds,

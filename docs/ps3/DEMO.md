@@ -184,61 +184,33 @@ Replaced by: a build-time shader step once the port has a shader pipeline of
 its own (the Cg toolkit question has to be answered for the real renderer
 anyway).
 
-## 7. A magenta bring-up triangle in clip space
+## 7. A magenta bring-up triangle - closed and deleted
 
-`ps3/demo/main.cpp`, `init_marker()` and the end of `draw_frame()`: three
-vertices are drawn last, with `mvp` set to the identity, so their positions are
-already clip coordinates (upper middle of the screen, z = 0.5, in front of the
-level). The fragment program is told to saturate its height ramp, so the marker
-is pure magenta.
+`ps3/demo/main.cpp` used to draw three clip-space vertices last with `mvp` set
+to the identity, so the positions were already clip coordinates (upper middle
+of the screen, z = 0.5, in front of the level). The fragment program was told
+to output a flat colour, so the marker was pure magenta. It let one screenshot
+separate "nothing on screen" (no draw path / no level geometry / no camera) on
+the expensive console iteration loop.
 
-It exists because "nothing on screen" has three very different causes (no draw
-path, no level geometry, no camera) and the console is expensive to iterate on.
-The marker needs only the vertex program, the viewport and the draw path, so
-one screenshot separates them: marker and level = fixed, marker only = the
-level data or the camera, nothing at all = the pipeline itself.
-
-Its vertices and indices live in one 4 KiB RSX block (vertices at 0, indices at
-byte 128) and `g_marker_ready` guards the draw: if the allocation fails the
-level is still drawn, the marker is simply absent.
-
-The block is created at frame 120, not at startup: the marker is an aid, and it
-writes into RSX memory, which is the one operation in this program that has
-killed the console. By frame 120 the level has been on screen for two seconds
-and the frame-30 readback has already been logged, so a fault in the marker can
-no longer hide the thing being measured. The three vertices and three indices
-are built in main-RAM stack buffers and copied into the block with `std::memcpy`
-- the only write class proven on hardware (the 56 MB geometry upload uses it) -
-and then read back through the PPU mapping and logged (`block holds <word0>
-<word1>, first index N`), so the run itself says whether the bytes landed.
-
-Cost: one extra draw call and 12 constant bytes per frame; it covers a small
-part of the screen. Removed once the level is confirmed on hardware.
+**Closed and deleted on 2026-12-23 (STATUS step 58).** The demo exits cleanly
+and has real screenshots; the marker, its 4 KiB RSX block, its extra fragment
+constant buffer and the `flatColour`/`tint` shader uniforms were removed. The
+fragment program is now just `diffuse * sun * hemi` plus the weather fog.
 
 Replaced by: nothing - it is deleted, not ported.
 
-## 8. One-shot framebuffer readback
+## 8. One-shot framebuffer readback - closed and deleted
 
-`ps3/demo/main.cpp`, `report_framebuffer()`: on frame 30 the program waits for
-the RSX to finish the frame, reads the colour buffer back through its PPU
-mapping, and logs how many pixels differ from the clear colour plus their
-bounding box and a sample value.
+`ps3/demo/main.cpp` used to have `report_framebuffer()`: on frame 30 it waited
+for the RSX, read the colour buffer back through its PPU mapping, and logged
+pixel coverage/corner/bounding box. It turned "the screen was dark" into a
+number, at the cost of one ~100 ms hitch and one log line.
 
-This is what turns "the screen was dark" into a number. It reads 3.7 MB of
-uncached RSX memory, which costs ~100 ms and stalls one frame.
-
-Cost: one hitch and one log line; nothing per-frame.
-
-Replaced by: nothing - deleted with the rest of the bring-up aids, or kept as
-an assertion helper if the port ends up wanting a frame check.
-
-**Status:** verified on hardware (2026-10-23). The level renders at a locked
-59.9 fps with the marker visible, and the program exits to the XMB by itself.
-The marker's block was allocated at `ca96f7c0` - the address that killed the
-console in step 11 - and read back byte-exact, which is why
-`docs/ps3/STATUS.md` records the step-11 fault as *unexplained*, not inherited:
-two things changed between the failing and the working run (creation frame and
-the write method), so neither is proven to be the cause.
+**Closed and deleted on 2026-12-23 (STATUS step 58)** together with its
+frame-30 log block and the dead frustum-culling count that was only reported at
+that frame. The per-frame frame-render/fps log lines remain, and the optional
+debug screenshots (section 6) still read the current framebuffer when enabled.
 
 ## 9. The texture layout check quads - closed and deleted
 
@@ -397,18 +369,15 @@ Regenerating alpha-preserving mips is the real fix and is not done.
 Replaced by: the engine's texture pipeline, which builds mips with the alpha
 mode the material asks for.
 
-## 17. The culling probe: closed by step 38, disabled
+## 17. The culling probe - closed and deleted
 
-`ps3/demo/main.cpp`: the four-phase probe (frozen camera, frozen stride, only
-the cull state changing) is still in the source behind `kCullProbeStart`, but
-**it is off (0) by default**. Step 38 answered the question: the winding is
-CCW-front, `GCM_CULL_BACK` + `GCM_FRONTFACE_CCW` removes one pixel, and the
-draw time is identical in every phase, so culling buys nothing here. While the
-probe ran it froze the camera for 8 s and its 30/48/53 fps lines were the probe,
-not the demo. Set `kCullProbeStart` to a frame number only for a new culling
-question.
-
-Cost when enabled: 8 s of frozen shot, and phases that cull may go black.
+`ps3/demo/main.cpp` used to have a four-phase probe (frozen camera, frozen
+stride, only the cull state changing) behind `kCullProbeStart`; it was already
+off (0) since step 38 answered the question: the winding is CCW-front,
+`GCM_CULL_BACK` + `GCM_FRONTFACE_CCW` removes one pixel, and the draw time is
+identical in every phase, so culling buys nothing here. The probe code, its
+stride/cull/front-face globals and its dead readback call were deleted on
+2026-12-23 (STATUS step 58); culling stays off and the front face stays CCW.
 
 Replaced by: nothing - it is a measurement, and the measurement is done.
 
@@ -504,9 +473,9 @@ and nothing is fully fogged. The distance is a demo scale of the engine's
 density/range; the colour is the demo blend above. The clear colour itself is
 still unchanged, so fog remains the only variable in this step.
 
-The marker's flat clip-space triangle keeps its magenta: `flatColour.a = 1` is
-lerped into the fog result branchlessly, because a plain `if` did not reliably
-skip it on the RSX.
+The bring-up marker's fog skip (the old `flatColour.a` branchless lerp) went
+with the marker in STATUS step 58; the fragment shader now has one plain fog
+lerp.
 
 Cost: the fog is linear in view depth (the engine derives its plane from
 `mFullTransform`; the demo uses the same factor directly, which differs only by

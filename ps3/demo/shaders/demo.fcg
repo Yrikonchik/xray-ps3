@@ -18,10 +18,6 @@
 // game's shaders do. A slot the material does not fill is bound to a 128-grey
 // page whose alpha is 128, which makes its factor a no-op.
 //
-// flatColour.a = 1 makes the output a flat colour instead of the textures. That
-// is what the bring-up marker uses: its UVs are meaningless and it must not
-// depend on a sensible texture being bound.
-//
 // The output alpha is the diffuse texture's alpha, exactly like R1's lmap.ps
 // (`half4(final, t_base.a)`). Opaque draws ignore it (blend off); the
 // transparent pass uses it as the source alpha (SRC_ALPHA / INV_SRC_ALPHA, or
@@ -42,9 +38,7 @@ void main
 	uniform sampler2D diffuseMap,
 	uniform sampler2D sunMap,
 	uniform sampler2D hemiMap,
-	uniform float4 flatColour,
 	uniform float4 alphaTest,
-	uniform float3 tint,
 	uniform float4 fog_color,
 
 	out float4 oColor
@@ -57,12 +51,8 @@ void main
 	float3 texel = base.rgb;
 	float sun = tex2D(sunMap, lightmapCoord).a * 2.0f;
 	float hemi = tex2D(hemiMap, lightmapCoord).a * 2.0f;
-	float3 colour = lerp(texel * tint * (sun * hemi), flatColour.rgb, flatColour.a);
-	/* PS3-DEMO: 19 - the bring-up marker is flat clip-space geometry, so its
-	 * per-vertex fog factor means nothing. flatColour.a = 1 keeps it unfogged;
-	 * a lerp rather than a branch, so the compiler cannot fold the skip away. */
+	float3 colour = texel * (sun * hemi);
 	float3 fogged = lerp(fog_color.rgb, colour, saturate(vertexFog));
-	colour = lerp(fogged, colour, flatColour.a);
 
-	oColor = float4(colour, base.a);
+	oColor = float4(fogged, base.a);
 }
