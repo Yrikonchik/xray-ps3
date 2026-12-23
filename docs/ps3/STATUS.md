@@ -5700,3 +5700,75 @@ tools/ps3-upload-pkg.py openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg
 - Host tests: `dds-selftest` 111/0, `geom-selftest` all pass,
   `screenshot-selftest` all pass, `ps3-fetch.py --self-test` pass,
   `ps3-upload-pkg.py --self-test` pass.
+
+## 2026-12-23 - Milestone 6, step 60: close-zoom draw budget measured on the host
+
+The step-59 pad camera can zoom to `0.08 x extent`, inside the level, and the
+measured cost there was ~4.7 k draws / 2.19 M triangles (13-20 fps). The old
+frustum measurement (steps 23-24) was at the `1.10 x` orbit, where the whole
+level fit in the view, so it could not say whether a view-frustum test would
+pay now. This step adds the shared culling math and the host budget model
+first, with no draw-path change.
+
+### What changed
+
+- `ps3/geom/level_format.{h,cpp}`: shared `Frustum`,
+  `frustum_from_view_projection()` (Gribb/Hartmann extraction, normalised
+  planes, OpenGL-style clip depth as used by `mat4_perspective`) and
+  `frustum_sphere_outside()`. No PSL1GHT dependency; host-testable.
+- `tools/geom-selftest.cpp`: `test_frustum()` checks inside/behind/far/side
+  points, a sphere crossing a plane, and the near plane specifically
+  (`row3 + row2`, not `row2` alone). All checks pass.
+- `tools/level-verify.cpp`: `build_demo_groups()` / `demo_budget()` mirror the
+  demo draw path (MT0 SSA + coalesced runs, transparent MT0 items, MT2 per
+  visual + LOD, per-instance trees with the 2,000 m cap, transparent item
+  accounting) and print the close-zoom budget with and without the shared
+  sphere frustum test. The model matches the step-59 hardware log at the
+  rounded log state (`0.08 x`, height 0.38, azimuth -18.5) to within ~1 %:
+  model 4,670 draws / 2,185,312 tris vs log 4,695 / 2,191,480.
+
+### Measured budget (1280x720, FOV 60, sphere frustum)
+
+| camera | frustum | draws | triangles | kept trees | SSA cut | frustum cut |
+|---|---|---:|---:|---:|---:|---:|
+| orbit 0.45, az 0, h 0.45 | off | 1,068 | 655,646 | 488 | 5,276 | 0 |
+| orbit 0.45, az 0, h 0.45 | sphere | 1,053 | 638,998 | 488 | 5,276 | 205 |
+| orbit 1.10, az 0, h 0.45 | off | 49 | 7,984 | 0 | 7,703 | 0 |
+| orbit 1.10, az 0, h 0.45 | sphere | 49 | 7,984 | 0 | 7,703 | 0 |
+| zoom 0.08, az -18.5, h 0.38 | off | 4,670 | 2,185,312 | 3,850 | 1,130 | 0 |
+| zoom 0.08, az -18.5, h 0.38 | sphere | 2,469 | 1,157,027 | 1,896 | 1,130 | 3,410 |
+| zoom 0.08, az 0, h 0.08 | sphere | 2,655 | 1,200,576 | 2,053 | 1,141 | 3,240 |
+| zoom 0.08, az 90, h 0.08 | sphere | 2,730 | 1,339,503 | 2,066 | 1,081 | 2,948 |
+| zoom 0.08, az 180, h 0.08 | sphere | 1,991 | 809,358 | 1,499 | 669 | 4,575 |
+| zoom 0.08, az 270, h 0.08 | sphere | 2,654 | 1,179,001 | 2,134 | 797 | 3,509 |
+
+- Frustum culling removes ~47 % of close-zoom draws and triangles (about
+  36-58 % of triangles across the four azimuths); it is a no-op at 1.10 x and
+  only a ~1-2 % trim at the default 0.45 orbit, as expected.
+- Trees are the remaining cost: 1,499-2,134 instances and 0.79-0.97 M
+  triangles survive at close zoom. MT0 opaque runs can increase slightly when
+  a culled range breaks a run (313 -> 337 at the log state).
+- A bbox test was also measured in the scratch probe and saved at most a few
+  visuals over the sphere test, so the cheaper sphere is enough.
+- `level-verify`: 31 checks, 0 failures; `geom-selftest`, `dds-selftest`,
+  `screenshot-selftest`, both Python helper self-tests all pass.
+
+## 2026-12-23 - Milestone 6, step 61: per-draw sphere frustum culling in the demo
+
+`ps3/demo/main.cpp`, `draw_frame()`: uses the shared
+`ps3geom::frustum_from_view_projection()` once per frame and
+`ps3geom::frustum_sphere_outside()` for every surviving MT2 visual, MT0 range,
+tree instance and transparent item. The log line now reports
+`<N> off frustum` between the SSA `too small` count and the tree-cap count.
+`docs/ps3/DEMO.md` entry 23 records the shortcut, the host budget and its
+replacement.
+
+- Build: debug local cache (`XRAY_PS3_SCREENSHOTS=ON` trigger
+  `frame:30,degree:90,degree:180`, `XRAY_PS3_PKG_UPLOAD=ON`).
+  `ps3_demo.gnpdrm.pkg` **749,168 B** (+1,216 B), `USRDIR/EBOOT.BIN`
+  **733,552 B** (+1,216 B); auto-uploaded to
+  `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`.
+- Expected on the next console run: unchanged default orbit (~1,050 draws),
+  and at close zoom about half the draws/triangles with a non-zero
+  `off frustum` count; no visual change for geometry that was on screen.
+- **Hardware run pending** (package uploaded; not yet run on the console).

@@ -463,6 +463,407 @@ float engine_lod(float radius, float distance)
 {
     return visual_lod(radius, distance, 1280.0f, 720.0f, 60.0f, 0.75f);
 }
+
+/* --- close-zoom / frustum budget ---------------------------------------
+ * The demo camera can now zoom into the level (kOrbitMinFactor 0.08 x extent,
+ * STATUS step 59), where the old "frustum culling buys nothing" conclusion
+ * (steps 23-24) no longer applies: the camera sits inside the level, so most
+ * of the submitted geometry is beside or behind it. This model mirrors the
+ * demo's draw path (merged MT0 ranges with SSA + coalesced runs, per-visual
+ * MT2 with LOD, per-instance trees with the 2,000 m cap, and the transparent
+ * item accounting) so the draw/triangle budget can be measured on the host
+ * before culling is changed on the console. */
+
+enum class DemoBlend
+{
+    opaque = 0,
+    alpha,
+    add,
+    multiply
+};
+
+bool demo_alpha_test(const std::string& name)
+{
+    if (name.compare(0, 6, "flora\\") == 0)
+        return true;
+    return name.find("aref") != std::string::npos;
+}
+
+DemoBlend demo_material_blend(const std::string& name)
+{
+    if (name.compare(0, 21, "def_shaders\\def_trans") == 0)
+        return DemoBlend::alpha;
+    if (name.compare(0, 26, "def_shaders\\def_refl_trans") == 0)
+        return DemoBlend::alpha;
+    if (name.compare(0, 21, "effects\\wallmarkblend") == 0)
+        return DemoBlend::alpha;
+    if (name.compare(0, 19, "effects\\lightplanes") == 0)
+        return DemoBlend::add;
+    if (name.compare(0, 20, "effects\\wallmarkmult") == 0)
+        return DemoBlend::multiply;
+    return DemoBlend::opaque;
+}
+
+struct DemoMat4
+{
+    float m[16] = {};
+};
+
+DemoMat4 demo_mat4_multiply(const DemoMat4& a, const DemoMat4& b)
+{
+    DemoMat4 result;
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column)
+        {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+                sum += a.m[row * 4 + k] * b.m[k * 4 + column];
+            result.m[row * 4 + column] = sum;
+        }
+    return result;
+}
+
+DemoMat4 demo_mat4_perspective(float fov_y, float aspect, float near_plane, float far_plane)
+{
+    DemoMat4 result;
+    const float f = 1.0f / std::tan(fov_y * 0.5f);
+    result.m[0] = f / aspect;
+    result.m[5] = f;
+    result.m[10] = (far_plane + near_plane) / (near_plane - far_plane);
+    result.m[11] = (2.0f * far_plane * near_plane) / (near_plane - far_plane);
+    result.m[14] = -1.0f;
+    return result;
+}
+
+DemoMat4 demo_mat4_look_at(const float eye[3], const float target[3])
+{
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    float forward[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+    const float forward_length =
+        std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]);
+    if (forward_length < 1.0e-6f)
+        return DemoMat4{};
+    for (float& value : forward)
+        value /= forward_length;
+
+    float side[3] = {forward[1] * up[2] - forward[2] * up[1], forward[2] * up[0] - forward[0] * up[2],
+        forward[0] * up[1] - forward[1] * up[0]};
+    const float side_length = std::sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+    if (side_length < 1.0e-6f)
+        return DemoMat4{};
+    for (float& value : side)
+        value /= side_length;
+
+    const float up_corrected[3] = {side[1] * forward[2] - side[2] * forward[1],
+        side[2] * forward[0] - side[0] * forward[2], side[0] * forward[1] - side[1] * forward[0]};
+    const float dot_side = side[0] * eye[0] + side[1] * eye[1] + side[2] * eye[2];
+    const float dot_up =
+        up_corrected[0] * eye[0] + up_corrected[1] * eye[1] + up_corrected[2] * eye[2];
+    const float dot_forward = forward[0] * eye[0] + forward[1] * eye[1] + forward[2] * eye[2];
+
+    DemoMat4 result;
+    result.m[0] = side[0];
+    result.m[1] = side[1];
+    result.m[2] = side[2];
+    result.m[3] = -dot_side;
+    result.m[4] = up_corrected[0];
+    result.m[5] = up_corrected[1];
+    result.m[6] = up_corrected[2];
+    result.m[7] = -dot_up;
+    result.m[8] = -forward[0];
+    result.m[9] = -forward[1];
+    result.m[10] = -forward[2];
+    result.m[11] = dot_forward;
+    result.m[15] = 1.0f;
+    return result;
+}
+
+struct DemoRange
+{
+    std::uint32_t dst_index;
+    std::uint32_t i_count;
+    float center[3];
+    float radius;
+    std::uint32_t lod_first;
+    std::uint32_t lod_count;
+};
+
+struct DemoGroup
+{
+    std::uint8_t type = 0;
+    std::uint32_t vb_index = 0;
+    std::uint32_t shader_id = 0;
+    DemoBlend blend = DemoBlend::opaque;
+    bool alpha_test = false;
+    std::vector<DemoRange> ranges;
+};
+
+std::vector<DemoGroup> build_demo_groups(const Level& level, const Geometry& geom)
+{
+    std::map<std::uint64_t, std::size_t> by_key;
+    std::vector<DemoGroup> groups;
+    for (const Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || visual.i_count == 0)
+            continue;
+        if (visual.type != 0 && visual.type != 2)
+            continue;
+        if (visual.vb_index >= geom.vertex_buffers.size() ||
+            visual.ib_index >= geom.index_buffers.size())
+            continue;
+        const VertexBuffer& vb = geom.vertex_buffers[visual.vb_index];
+        const IndexBuffer& ib = geom.index_buffers[visual.ib_index];
+        if (std::uint64_t(visual.v_base) + visual.v_count > vb.vertex_count ||
+            std::uint64_t(visual.i_base) + visual.i_count > ib.index_count ||
+            std::uint64_t(visual.v_base) + visual.v_count > 65535)
+            continue;
+
+        const std::uint64_t key = (std::uint64_t(visual.type) << 48) |
+            (std::uint64_t(visual.vb_index) << 24) | std::uint64_t(visual.shader_id);
+        std::size_t group;
+        const auto known = by_key.find(key);
+        if (known == by_key.end())
+        {
+            group = groups.size();
+            by_key[key] = group;
+            DemoGroup fresh;
+            fresh.type = visual.type;
+            fresh.vb_index = visual.vb_index;
+            fresh.shader_id = visual.shader_id;
+            if (visual.shader_id < level.shaders.size())
+            {
+                const std::string& name = level.shaders[visual.shader_id];
+                fresh.blend = demo_material_blend(name);
+                fresh.alpha_test = fresh.blend == DemoBlend::opaque && demo_alpha_test(name);
+            }
+            groups.push_back(fresh);
+        }
+        else
+            group = known->second;
+
+        DemoRange range = {};
+        std::uint32_t sum = 0;
+        for (const DemoRange& existing : groups[group].ranges)
+            sum += existing.i_count;
+        range.dst_index = sum;
+        range.i_count = visual.i_count;
+        for (int axis = 0; axis < 3; ++axis)
+            range.center[axis] = visual.bs_center[axis];
+        range.radius = visual.bs_radius;
+        range.lod_first = visual.has_swi ? visual.swi_first_window : 0;
+        range.lod_count = visual.has_swi ? visual.swi_window_count : 0;
+        groups[group].ranges.push_back(range);
+    }
+    return groups;
+}
+
+struct DemoBudget
+{
+    unsigned long long draws = 0;
+    unsigned long long triangles = 0;
+    unsigned long long mt0_opaque_draws = 0;
+    unsigned long long mt0_opaque_triangles = 0;
+    unsigned long long mt0_transparent_draws = 0;
+    unsigned long long mt0_transparent_triangles = 0;
+    unsigned long long mt2_draws = 0;
+    unsigned long long mt2_triangles = 0;
+    unsigned long long mt2_coarsest = 0;
+    unsigned long long tree_draws = 0;
+    unsigned long long tree_triangles = 0;
+    unsigned long long tree_cut = 0;
+    unsigned long long transparent_draws = 0;
+    unsigned long long transparent_triangles = 0;
+    unsigned long long ssa_discarded = 0;
+    unsigned long long frustum_culled = 0;
+};
+
+DemoBudget demo_budget(const Level& level, const Geometry& geom, const std::vector<DemoGroup>& groups,
+    const float centre[3], float extent, float angle_degrees, float factor, float height, bool use_frustum)
+{
+    const float angle = angle_degrees * 3.14159265358979f / 180.0f;
+    const float orbit_radius = extent * factor;
+    const float eye[3] = {centre[0] + std::cos(angle) * orbit_radius,
+        centre[1] + orbit_radius * height, centre[2] + std::sin(angle) * orbit_radius};
+    const DemoMat4 projection = demo_mat4_perspective(60.0f * 3.14159265358979f / 180.0f,
+        1280.0f / 720.0f, 5.0f, extent * 3.0f);
+    const DemoMat4 view_projection = demo_mat4_multiply(projection, demo_mat4_look_at(eye, centre));
+    const Frustum frustum = frustum_from_view_projection(view_projection.m);
+    const float screen = ssa_screen_size(1280.0f, 720.0f, 60.0f, 0.75f);
+
+    DemoBudget budget;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const std::uint8_t type = pass == 0 ? 0 : 2;
+        for (const DemoGroup& group : groups)
+        {
+            if (group.type != type)
+                continue;
+            if (type == 2)
+            {
+                for (const DemoRange& range : group.ranges)
+                {
+                    const float dx = eye[0] - range.center[0];
+                    const float dy = eye[1] - range.center[1];
+                    const float dz = eye[2] - range.center[2];
+                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (visual_too_small(range.radius, distance, screen, 3.5f))
+                    {
+                        ++budget.ssa_discarded;
+                        continue;
+                    }
+                    if (use_frustum &&
+                        frustum_sphere_outside(frustum, range.center, range.radius))
+                    {
+                        ++budget.frustum_culled;
+                        continue;
+                    }
+                    unsigned long long triangles = range.i_count / 3;
+                    if (range.lod_count != 0)
+                    {
+                        const float lod = engine_lod(range.radius, distance);
+                        const std::uint32_t pick = swi_window_for_lod(range.lod_count, lod);
+                        const std::uint32_t at = range.lod_first + pick;
+                        if (at < level.swi_windows.size())
+                        {
+                            triangles = level.swi_windows[at].num_tris;
+                            if (pick + 1 == range.lod_count)
+                                ++budget.mt2_coarsest;
+                        }
+                    }
+                    ++budget.mt2_draws;
+                    budget.mt2_triangles += triangles;
+                    if (group.blend != DemoBlend::opaque)
+                    {
+                        ++budget.transparent_draws;
+                        budget.transparent_triangles += triangles;
+                    }
+                }
+            }
+            else if (group.blend == DemoBlend::opaque)
+            {
+                bool in_run = false;
+                std::uint32_t run_start = 0;
+                std::uint32_t run_end = 0;
+                const auto flush = [&]() {
+                    if (!in_run)
+                        return;
+                    ++budget.mt0_opaque_draws;
+                    budget.mt0_opaque_triangles += (run_end - run_start) / 3;
+                    in_run = false;
+                };
+                for (const DemoRange& range : group.ranges)
+                {
+                    const float dx = eye[0] - range.center[0];
+                    const float dy = eye[1] - range.center[1];
+                    const float dz = eye[2] - range.center[2];
+                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    bool discard = visual_too_small(range.radius, distance, screen, 3.5f);
+                    if (discard)
+                        ++budget.ssa_discarded;
+                    else if (use_frustum &&
+                        frustum_sphere_outside(frustum, range.center, range.radius))
+                    {
+                        ++budget.frustum_culled;
+                        discard = true;
+                    }
+                    if (discard)
+                    {
+                        flush();
+                        continue;
+                    }
+                    if (in_run && range.dst_index != run_end)
+                        flush();
+                    if (!in_run)
+                    {
+                        in_run = true;
+                        run_start = range.dst_index;
+                    }
+                    run_end = range.dst_index + range.i_count;
+                }
+                flush();
+            }
+            else
+            {
+                for (const DemoRange& range : group.ranges)
+                {
+                    const float dx = eye[0] - range.center[0];
+                    const float dy = eye[1] - range.center[1];
+                    const float dz = eye[2] - range.center[2];
+                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (visual_too_small(range.radius, distance, screen, 3.5f))
+                    {
+                        ++budget.ssa_discarded;
+                        continue;
+                    }
+                    if (use_frustum &&
+                        frustum_sphere_outside(frustum, range.center, range.radius))
+                    {
+                        ++budget.frustum_culled;
+                        continue;
+                    }
+                    ++budget.mt0_transparent_draws;
+                    budget.mt0_transparent_triangles += range.i_count / 3;
+                    ++budget.transparent_draws;
+                    budget.transparent_triangles += range.i_count / 3;
+                }
+            }
+        }
+    }
+
+    for (const Visual& visual : level.visuals)
+    {
+        if (visual.type != 7 && visual.type != 11)
+            continue;
+        if (!visual.has_container || !visual.has_treedef || visual.i_count == 0)
+            continue;
+        if (visual.vb_index >= geom.vertex_buffers.size() ||
+            visual.ib_index >= geom.index_buffers.size())
+            continue;
+        if (std::uint64_t(visual.v_base) + visual.v_count > 65535)
+            continue;
+        unsigned long long triangles = visual.i_count / 3;
+        if (visual.type == 11)
+        {
+            if (!visual.has_swi_id || visual.swi_id >= geom.swis.size())
+                continue;
+            const SwiItem& item = geom.swis[visual.swi_id];
+            if (item.window_count == 0 ||
+                item.first_window + item.window_count > geom.swi_windows.size())
+                continue;
+            const SwiWindow& window = geom.swi_windows[item.first_window + item.window_count - 1];
+            if (std::uint64_t(window.offset) + std::uint32_t(window.num_tris) * 3 > visual.i_count)
+                continue;
+            triangles = window.num_tris;
+        }
+        const float dx = eye[0] - visual.bs_center[0];
+        const float dy = eye[1] - visual.bs_center[1];
+        const float dz = eye[2] - visual.bs_center[2];
+        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (visual_too_small(visual.bs_radius, distance, screen, 3.5f))
+        {
+            ++budget.ssa_discarded;
+            continue;
+        }
+        if (distance > 2000.0f)
+        {
+            ++budget.tree_cut;
+            continue;
+        }
+        if (use_frustum && frustum_sphere_outside(frustum, visual.bs_center, visual.bs_radius))
+        {
+            ++budget.frustum_culled;
+            continue;
+        }
+        ++budget.tree_draws;
+        budget.tree_triangles += triangles;
+    }
+
+    budget.draws = 1 + budget.mt0_opaque_draws + budget.mt0_transparent_draws + budget.mt2_draws +
+        budget.tree_draws;
+    budget.triangles = 1 + budget.mt0_opaque_triangles + budget.mt0_transparent_triangles +
+        budget.mt2_triangles + budget.tree_triangles;
+    return budget;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -1734,6 +2135,62 @@ int main(int argc, char** argv)
         }
         std::printf("  note tri(pick) is what a per-instance window pick would submit; tri(coarse) is"
                     " today's fixed last window\n");
+    }
+
+    /* Close-zoom draw budget (STATUS steps 23-24 measured frustum culling at the
+     * 1.10 x orbit, where the whole level fits in the view; the step-59 pad
+     * camera can zoom to 0.08 x extent, inside the level). The model below
+     * mirrors the demo's draw path closely enough to match its hardware log:
+     * at 0.08 x extent, height 0.38, azimuth -18.5 the step-59 log reported
+     * 4,695 draws / 2,191,480 triangles, within ~1 % of this model's
+     * 4,670 / 2,185,312 (the log's camera state is rounded and sampled at
+     * report time). The frustum test is the shared sphere test
+     * (ps3geom::frustum_sphere_outside); a bbox test was measured to save at
+     * most a few visuals over the sphere test at close zoom. */
+    if (have_draw_bbox)
+    {
+        float centre[3];
+        float extent = 0.0f;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            centre[axis] = (draw_min[axis] + draw_max[axis]) * 0.5f;
+            extent = std::max(extent, draw_max[axis] - draw_min[axis]);
+        }
+        const std::vector<DemoGroup> groups = build_demo_groups(level, geom);
+        struct BudgetCamera
+        {
+            const char* label;
+            float angle_degrees;
+            float factor;
+            float height;
+        };
+        const BudgetCamera cameras[] = {
+            {"orbit 0.45 az 0 h 0.45", 0.0f, 0.45f, 0.45f},
+            {"orbit 1.10 az 0 h 0.45", 0.0f, 1.10f, 0.45f},
+            {"zoom 0.08 az -18.5 h 0.38", -18.5f, 0.08f, 0.38f},
+            {"zoom 0.08 az 0 h 0.08", 0.0f, 0.08f, 0.08f},
+            {"zoom 0.08 az 90 h 0.08", 90.0f, 0.08f, 0.08f},
+            {"zoom 0.08 az 180 h 0.08", 180.0f, 0.08f, 0.08f},
+            {"zoom 0.08 az 270 h 0.08", 270.0f, 0.08f, 0.08f},
+        };
+        std::printf("\nclose-zoom draw budget (demo path model, 1280x720 FOV 60, sphere frustum):\n");
+        std::printf("  %-27s %7s %7s %10s %7s %7s %6s %6s %6s %7s %7s\n", "camera", "frustum", "draws",
+            "tris", "MT0run", "MT0tr", "MT2", "trees", "ssa", "cut", "tr-draws");
+        for (const BudgetCamera& camera : cameras)
+        {
+            for (int use_frustum = 0; use_frustum < 2; ++use_frustum)
+            {
+                const DemoBudget budget = demo_budget(level, geom, groups, centre, extent,
+                    camera.angle_degrees, camera.factor, camera.height, use_frustum != 0);
+                std::printf("  %-27s %7s %7llu %10llu %7llu %7llu %6llu %6llu %6llu %7llu %7llu\n",
+                    camera.label, use_frustum != 0 ? "sphere" : "off", budget.draws, budget.triangles,
+                    budget.mt0_opaque_draws, budget.mt0_transparent_draws, budget.mt2_draws,
+                    budget.tree_draws, budget.ssa_discarded, budget.frustum_culled,
+                    budget.transparent_draws);
+            }
+        }
+        std::printf("  note draws include the sky; MT0run = opaque coalesced runs, MT0tr = transparent MT0\n");
+        std::printf("  note ssa = visuals/ranges discarded by r__ssa_discard 3.5, cut = frustum culls (not SSA)\n");
     }
 
     std::printf("level-verify: %d checks, %d failures\n", g_checks, g_failures);

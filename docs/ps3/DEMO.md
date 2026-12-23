@@ -171,10 +171,12 @@ interactive, which skips the 60 s auto-exit; Start still exits cleanly. With no
 controller connected, the old auto-orbit behaviour is unchanged.
 
 Cost: still an orbit camera around a fixed centre, not free flight, a player
-camera, collision or a level start point. At the closest zoom the whole level
-and trees are submitted (about 4.7 k draws / 2.19 M triangles, 13-20 fps
-measured) because there is still no sector/portal or per-visual MT0 culling;
-the default orbit is unaffected.
+camera, collision or a level start point. Before entry 23, at the closest zoom
+the whole level and trees were submitted (about 4.7 k draws / 2.19 M
+triangles, 13-20 fps measured) because there was no sector/portal traversal
+and no view-frustum test; the default orbit is unaffected. Entry 23 adds the
+per-draw view-frustum test (host budget: about half the close-zoom draws and
+triangles removed).
 
 Replaced by: the player camera through the ported input and `CLevel` code.
 
@@ -349,7 +351,8 @@ the frame really issues. Nothing new is uploaded; the ranges are the ones the
 merge already built.
 
 Replaced by: the engine's sector/portal traversal and `R_dsgraph` view culling,
-which also handles the hierrarhy levels the demo ignores.
+which also handles the hierrarhy levels the demo ignores. Entry 23 adds a
+per-draw bounding-sphere view-frustum test on top of this SSA test.
 
 ## 15. Alpha test by name *and* by measured cut-out
 
@@ -654,3 +657,30 @@ no sun/flare, no sky rotation, no HDR/tonemap). The level still uses the demo's
 Replaced by: `dxEnvironmentRender::RenderSky()` / `CBlender_skybox`, the
 per-time `CEnvDescriptor` pair with its blend weight, the clouds pass and the
 engine's own fog/tonemap once `xrRender` is ported.
+
+## 23. Per-draw bounding-sphere view-frustum culling
+
+`ps3/demo/main.cpp`, `draw_frame()`: the view-projection's six clip planes are
+extracted once per frame with the shared
+`ps3geom::frustum_from_view_projection()` and every MT0 merged range, MT2
+visual, tree instance and transparent item is tested with
+`ps3geom::frustum_sphere_outside()` after the engine's SSA rule. The pad camera
+added in step 59 can zoom to `0.08 x extent`, inside the level, where the
+step 23-24 measurement ("the whole level fits inside the frustum") no longer
+holds. The clip-plane and sphere math lives in `ps3/geom/level_format.{h,cpp}`,
+is unit-checked by `tools/geom-selftest.cpp` and is used by
+`tools/level-verify.cpp` for the host close-zoom budget model.
+
+Cost: one bounding-sphere-vs-six-planes test per surviving visual/range/
+instance (no new uploads or memory). A frustum-culled MT0 range breaks its
+opaque run just like an SSA-discarded one, so the coalesced MT0 draw count can
+rise slightly while total draws fall. The host model at close zoom
+(`0.08 x extent`, azimuth -18.5, height 0.38) predicts 4,670 -> 2,469 draws
+and 2.185 M -> 1.157 M triangles; at the default 0.45 orbit it is
+1,068 -> 1,053 draws and 656 k -> 639 k triangles, and at 1.10 x it culls
+nothing (matching the step-24 result). A bbox test was measured to save at
+most a handful of visuals over the sphere test at this zoom, so the sphere is
+used everywhere. Hardware measurement is pending.
+
+Replaced by: the engine's `CLevel` sector/portal traversal and `R_dsgraph`
+view culling (`CFrustum`) once `xrEngine`/`xrRender` are ported.

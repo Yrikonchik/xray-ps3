@@ -938,6 +938,46 @@ void test_vertex_repack()
             "a buffer without a normal is rejected by the flora repack");
     }
 }
+
+void test_frustum()
+{
+    std::printf("frustum\n");
+
+    // Row-major, column-vector perspective matching the demo's mat4_perspective:
+    // 90-degree vertical FOV, square aspect, near 1, far 100. Points in front of
+    // the camera have z < 0; NDC depth maps near to -1 and far to +1.
+    const float fov = 90.0f * 3.14159265f / 180.0f;
+    const float f = 1.0f / std::tan(fov * 0.5f);
+    const float near_plane = 1.0f;
+    const float far_plane = 100.0f;
+    float perspective[16] = {};
+    perspective[0] = f;
+    perspective[5] = f;
+    perspective[10] = (far_plane + near_plane) / (near_plane - far_plane);
+    perspective[11] = (2.0f * far_plane * near_plane) / (near_plane - far_plane);
+    perspective[14] = -1.0f;
+    perspective[15] = 0.0f;
+
+    const Frustum frustum = frustum_from_view_projection(perspective);
+    const float inside[] = {0.0f, 0.0f, -10.0f};
+    const float behind[] = {0.0f, 0.0f, 10.0f};
+    const float too_far[] = {0.0f, 0.0f, -150.0f};
+    const float side[] = {50.0f, 0.0f, -10.0f};
+    check(!frustum_sphere_outside(frustum, inside, 0.5f), "a point in front of the camera is inside the frustum");
+    check(frustum_sphere_outside(frustum, behind, 0.5f), "a point behind the camera is outside");
+    check(frustum_sphere_outside(frustum, too_far, 0.5f), "a point past the far plane is outside");
+    check(frustum_sphere_outside(frustum, side, 0.5f), "a point outside the side plane is outside");
+    check(!frustum_sphere_outside(frustum, side, 45.0f), "a sphere that reaches the side plane is kept");
+    check(!frustum_sphere_outside(frustum, too_far, 51.0f), "a sphere that reaches the far plane is kept");
+
+    // Near plane specifically: with OpenGL-style clip depth the near plane is
+    // row3 + row2 (z >= -w), not row2 alone, so z = -0.5 (inside the near plane
+    // at 1) must be rejected.
+    const float before_near[] = {0.0f, 0.0f, -0.5f};
+    check(frustum_sphere_outside(frustum, before_near, 0.1f), "a point in front of the near plane is outside");
+    check(!frustum_sphere_outside(frustum, before_near, 0.6f), "a sphere crossing the near plane is kept");
+}
+
 void test_lod()
 {
     std::printf("lod\n");
@@ -995,6 +1035,7 @@ int main()
     test_level();
     test_level_errors();
     test_lod();
+    test_frustum();
     test_endian_swap();
     test_level_textures();
     test_vertex_repack();

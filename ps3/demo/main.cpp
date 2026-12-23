@@ -1501,9 +1501,10 @@ u32 g_frame_binds = 0;
 u32 g_frame_draws = 0;
 unsigned long long g_frame_triangles = 0;
 u32 g_frame_lod_coarsest = 0;
-/* PS3-DEMO: 12 - what the frame's culling removed: the engine's SSA rule and the
- * demo's tree distance cap. */
+/* PS3-DEMO: 12/23 - what the frame's culling removed: the engine's SSA rule,
+ * the view-frustum test, and the demo's tree distance cap. */
 u32 g_frame_discarded = 0;
+u32 g_frame_frustum_culled = 0;
 u32 g_frame_cut = 0;
 
 /* Fragment-program constant buffers: one per colour group (the colour is
@@ -3440,6 +3441,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     g_frame_triangles = 0;
     g_frame_lod_coarsest = 0;
     g_frame_discarded = 0;
+    g_frame_frustum_culled = 0;
     g_frame_cut = 0;
 
     /* PS3-DEMO: 22 - the sky is one draw before the level. It loads its own
@@ -3456,6 +3458,15 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     /* PS3-DEMO: 12 - g_fSCREEN for the engine's "too small to draw" rule, once per
      * frame (ps3geom::visual_too_small, r__ssa_discard 3.5). */
     const float ssa_screen = ps3geom::ssa_screen_size((float)g_display_width, (float)g_display_height, 60.0f, 0.75f);
+    /* PS3-DEMO: 23 - the pad camera can zoom inside the level, so the same
+     * per-draw bounding spheres are also tested against the six view-frustum
+     * planes after the SSA rule. The shared plane/sphere math is ps3geom's
+     * (tools/level-verify.cpp measures the budget with the same function); the
+     * engine's sector/portal traversal and R_dsgraph view culling replace this. */
+    const ps3geom::Frustum frustum = ps3geom::frustum_from_view_projection(view_projection.m);
+    const auto outside_view = [&frustum](const float center[3], float radius) {
+        return ps3geom::frustum_sphere_outside(frustum, center, radius);
+    };
     for (u32 group = 0; group < groups.size(); ++group)
     {
         const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -3497,6 +3508,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                         draw.sphere_radius, std::sqrt(dx * dx + dy * dy + dz * dz), ssa_screen, 3.5f))
                 {
                     ++g_frame_discarded;
+                    continue;
+                }
+                /* PS3-DEMO: 23 - off-screen MT2 visual. */
+                if (outside_view(draw.sphere_center, draw.sphere_radius))
+                {
+                    ++g_frame_frustum_culled;
                     continue;
                 }
             }
@@ -3574,6 +3591,15 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                         flush_run();
                         continue;
                     }
+                    /* PS3-DEMO: 23 - an off-screen MT0 visual breaks the run like
+                     * an SSA-discarded one, because its indices sit between the
+                     * neighbours'. */
+                    if (outside_view(range.sphere_center, range.sphere_radius))
+                    {
+                        ++g_frame_frustum_culled;
+                        flush_run();
+                        continue;
+                    }
                     if (run_end != run_start && range.dst_index != run_end)
                         flush_run();
                     if (run_end == run_start)
@@ -3633,6 +3659,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         if (distance > kTreeMaxDistance)
         {
             ++g_frame_cut;
+            continue;
+        }
+        /* PS3-DEMO: 23 - off-screen tree instance. */
+        if (outside_view(tree.sphere_center, tree.sphere_radius))
+        {
+            ++g_frame_frustum_culled;
             continue;
         }
 
@@ -3715,6 +3747,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 if (ps3geom::visual_too_small(radius, std::sqrt(distance_sq), ssa_screen, 3.5f))
                 {
                     ++g_frame_discarded;
+                    return;
+                }
+                /* PS3-DEMO: 23 - the transparent pass uses the same frustum test. */
+                if (outside_view(center, radius))
+                {
+                    ++g_frame_frustum_culled;
                     return;
                 }
                 TransparentItem item = {};
@@ -4126,10 +4164,11 @@ int main()
         {
             const float elapsed = (float)(now - last_report) / 1000.0f;
             emit("[ps3] frame %lu: %.1f fps, %lu draws, %lu triangles, %lu MT2 at the coarsest LOD, "
-                 "%lu too small, %lu past the tree cap, %lu texture binds, draw loop %.2f ms of %.1f ms\n",
+                 "%lu too small, %lu off frustum, %lu past the tree cap, %lu texture binds, draw loop %.2f ms of %.1f ms\n",
                 (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_draws,
                 (unsigned long)g_frame_triangles, (unsigned long)g_frame_lod_coarsest,
-                (unsigned long)g_frame_discarded, (unsigned long)g_frame_cut,
+                (unsigned long)g_frame_discarded, (unsigned long)g_frame_frustum_culled,
+                (unsigned long)g_frame_cut,
                 (unsigned long)g_frame_binds,
                 draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
                 elapsed * 1000.0f / (float)frames);
