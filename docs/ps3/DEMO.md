@@ -739,8 +739,12 @@ fpo 640 -> 848 B) and extra detail-map binds when the material changes. Tree
 detail (`tree_wave_dt.vs`) is deferred to a later step. Hardware run (snapshot
 17:27:37) loaded 27/27 maps with 0 missing and no OOM, marked 494 of 751 draws
 with detail, and ran clean at close zoom: 17.7-33.9 fps (avg 29.1), 668-748
-texture binds per frame, screenshots intact. No clean default-orbit baseline
-was captured in that session.
+texture binds per frame, screenshots intact. A clean 60 s untouched default
+orbit run (snapshot 17:32:06) completed 2,156 frames (35.9 avg), 1,084-1,414
+draws / 0.65-0.98 M triangles, 624-660 texture binds (376-418 with terrain
+detail only), draw loop 4.68-5.15 ms (3.42-4.17 ms before), exit 0. The FPS
+reports remained in the pre-existing flip/vsync pattern (19.5-51.9 fps,
+flip 13.34-28.39 ms); the CPU draw loop stayed well inside 16.7 ms.
 
 Replaced by: the engine's `.thm`/`texture_detail` association table,
 `CBlender_Compile`'s `bDetail` path and the full R1 shader set once

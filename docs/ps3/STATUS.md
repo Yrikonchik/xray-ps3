@@ -6008,3 +6008,21 @@ is deliberately left for later because the tree pass has its own shader pair.
   415-475 with terrain detail only, as expected from per-material detail map
   switches), draw loop 9.73-30.48 ms. No clean default-orbit 60 s baseline was
   captured in this session.
+
+
+### Hardware verification (default orbit, 2026-12-23 snapshot 17:32:06)
+
+A second run left the pad untouched for the whole 60 s auto-orbit, specifically
+to re-check the default orbit with the generic detail set:
+
+- 2,156 frames / 60 s (35.9 average); 11 five-second reports, 19.5-51.9 fps,
+  matching the pre-existing flip/vsync pattern: draw loop **4.68-5.15 ms**,
+  flip 13.34-28.39 ms (30 fps reports are ~33.4 ms windows with ~28 ms flip;
+  the 47-52 fps reports flip 14.46-16.24 ms).
+- 1,084-1,414 draws, 0.65-0.98 M triangles, **624-660 texture binds**
+  (376-418 with terrain-only detail), no culling surprises; exit 0.
+- Compared with the terrain-only default-orbit baseline (draw loop 3.42-4.17 ms),
+  the generic detail set adds ~0.9-1.2 ms of CPU draw loop from the per-material
+  detail binds/fetch, still far below the 16.7 ms frame; all 27/27 maps remain
+  loaded with 0 missing and no OOM. Default-orbit screenshots (`frame_30`,
+  `degree_90`, `degree_180`) fetched and intact.
