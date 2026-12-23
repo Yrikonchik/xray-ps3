@@ -6752,3 +6752,23 @@ port therefore starts with 42.7 ms of real audio queued and no wait happens
 while it is draining; the initial silence prefill remains only as a fallback.
 Rebuilt package **844,208 B**, `USRDIR/EBOOT.BIN` **828,592 B**; hardware retest
 pending.
+
+## 2026-12-23 - Step 76d: publish xrSound prefill task before pushing it
+
+Retest (snapshot 22:00:00) again logged a healthy pump (92 renders, 289 blocks,
+0 empty renders, max 8 blocks/render, 0 ring underruns, 16 source blocks) but
+sounded buzzy. Found a second, more direct race in
+`CSoundRender_Emitter::dispatch_prefill()`: it called
+`TaskScheduler->AddTask(...)` (which pushes the task to the worker immediately)
+and stored the returned pointer into `prefill_task` **after** that call. On the
+PS3's second thread the task could finish before the store, leaving a stale
+completed-task pointer in `prefill_task`; a later `dispatch_prefill()`/`wait_prefill()`
+could wait on that stale task while the new prefill task was still rewriting
+`temp_buf`/`filled_blocks` concurrently with the mixer — intermittent block
+corruption depending on scheduling.
+
+Fix (submodule `ps3` branch `94789a539`): create the task first, publish
+`prefill_task` with release ordering, then push the task; `wait_prefill()`
+clears the pointer after waiting. (This is also a latent upstream task-publish
+ordering bug, not PS3-specific in principle.) Rebuilt package **844,272 B**,
+`USRDIR/EBOOT.BIN` **828,656 B**; hardware retest pending.
