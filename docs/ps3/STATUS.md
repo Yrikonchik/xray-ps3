@@ -3959,5 +3959,17 @@ Added:
 
 Build check on `master` (clean configure, pinned toolchain): `ps3_audio_test`
 builds and packages; `ps3_audio_test.gnpdrm.pkg` **84,144 B**,
-`USRDIR/EBOOT.BIN` **68,528 B**. Hardware run of the audio package is pending
-(next: upload/run, confirm audible tone and log block/timing counts).
+`USRDIR/EBOOT.BIN` **68,528 B**.
+
+Hardware run verified (snapshot 20:12:39, log `/dev_hdd0/tmp/ps3_audio_test.log`
+fetched with `tools/ps3-fetch.py`; user confirmed the 440 Hz tone was audible):
+- all libaudio calls returned 0: `audioInit`, `audioPortOpen`,
+  `audioGetPortConfig`, `audioCreateNotifyEventQueue`, `audioSetNotifyEventQueue`,
+  `sysEventQueueDrain`, `audioPortStart`, `audioPortStop`,
+  `audioRemoveNotifyEventQueue`, `audioPortClose`, `sysEventQueueDestroy`,
+  `audioQuit`;
+- port 0 config: status 1, channels 2, blocks 8, portSize 16384 bytes,
+  dataStart `0x40020000`, readIndex `0x40010010`;
+- 600 event blocks written with **0 empty waits**, elapsed **3,195 ms** vs
+  expected **3,200 ms** at 48 kHz (confirms the 48 kHz block rate);
+- `audio test passed`, clean exit. No RSX memory used.
