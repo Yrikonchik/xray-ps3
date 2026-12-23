@@ -32,7 +32,8 @@
  *      write off (STATUS step 50).
  *   8. both level passes apply the R1 weather fog (STATUS step 41): a per-vertex
  *      linear factor from the camera depth, the weather colour and the engine's
- *      near/far relation, with the demo's view distance.
+ *      near/far relation, with the demo's view distance; `effects\lightplanes`
+ *      is unfogged per its SDK `fog(false)` (STATUS step 55).
  *   9. the level's blended materials (def_trans*, wallmarkblend, lightplanes)
  *      are drawn in a separate back-to-front pass with the R1 blend states
  *      (STATUS step 44); the level fragment program outputs the diffuse alpha.
@@ -219,6 +220,17 @@ BlendMode material_blend(const std::string& name)
     if (name.compare(0, 20, "effects\\wallmarkmult") == 0)
         return BlendMode::multiply;
     return BlendMode::opaque;
+}
+
+/* PS3-DEMO: 20/23 - the SDK state `effects_lightplanes.s` sets `fog(false)`;
+ * those glow cards must keep their texture colour through the weather fog.
+ * Every other material in the demo keeps the R1 fog. The fog factor is
+ * dot(float4(pos, 1), fog_plane); (0,0,0,1) makes it exactly 1 (clear). */
+bool material_fog(const std::string& name)
+{
+    if (name.compare(0, 19, "effects\\lightplanes") == 0)
+        return false;
+    return true;
 }
 
 /* Defined below; set_blend_mode is only called from the draw loop. */
@@ -1128,6 +1140,7 @@ struct Draw
     std::uint32_t range_count;
     bool alpha_test;             // PS3-DEMO: 13 - discard texels below kAlphaTestRef
     BlendMode blend = BlendMode::opaque; // PS3-DEMO: 20 - R1 blend mode of the material
+    bool fog = true;             // PS3-DEMO: 23 - false for effects_lightplanes (SDK fog(false))
 };
 
 /* PS3-DEMO: 20 - one transparent item in the per-frame back-to-front pass. MT0
@@ -1143,6 +1156,7 @@ struct TransparentItem
     std::uint32_t sun_index;
     std::uint32_t hemi_index;
     BlendMode blend;
+    bool fog;
     float distance_sq;
 };
 
@@ -3043,6 +3057,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     draw.blend = blend;
                     draw.alpha_test = blend == BlendMode::opaque && source.shader_id < level.shaders.size() &&
                         material_alpha_test(level.shaders[source.shader_id]);
+                    draw.fog = source.shader_id < level.shaders.size() ?
+                        material_fog(level.shaders[source.shader_id]) : true;
                     groups[group].draws.push_back(draw);
                     /* At full detail; the frame's actual count is logged per frame. */
                     groups[group].triangle_count += range.i_count / 3;
@@ -3069,6 +3085,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             draw.blend = blend;
             draw.alpha_test = blend == BlendMode::opaque && source.shader_id < level.shaders.size() &&
                 material_alpha_test(level.shaders[source.shader_id]);
+            draw.fog = source.shader_id < level.shaders.size() ?
+                material_fog(level.shaders[source.shader_id]) : true;
             /* PS3-DEMO: 14 - the group's ranges, for the per-visual SSA test. They
              * are appended in the order the merge built them (dst_index order), so
              * consecutive survivors coalesce into one draw. */
@@ -3207,8 +3225,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
      * detail (MT2's selected window is smaller at run time); the names are the
      * classified shader entries, so a missing material is visible in the log. */
     {
-        u32 alpha_items = 0, add_items = 0, multiply_items = 0;
-        unsigned long long alpha_tris = 0, add_tris = 0, multiply_tris = 0;
+        u32 alpha_items = 0, add_items = 0, multiply_items = 0, unfogged_items = 0;
+        unsigned long long alpha_tris = 0, add_tris = 0, multiply_tris = 0, unfogged_tris = 0;
         for (const Group& group : groups)
             for (const Draw& draw : group.draws)
             {
@@ -3228,6 +3246,11 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     items = 1;
                     tris = draw.index_count / 3;
                 }
+                if (!draw.fog)
+                {
+                    unfogged_items += items;
+                    unfogged_tris += tris;
+                }
                 switch (draw.blend)
                 {
                 case BlendMode::alpha:
@@ -3246,15 +3269,16 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 }
             }
         emit("[ps3] blend: %lu alpha items (%llu tris), %lu add items (%llu tris), "
-             "%lu multiply items (%llu tris)\n",
+             "%lu multiply items (%llu tris), %lu unfogged items (%llu tris)\n",
             (unsigned long)alpha_items, alpha_tris, (unsigned long)add_items, add_tris,
-            (unsigned long)multiply_items, multiply_tris);
+            (unsigned long)multiply_items, multiply_tris, (unsigned long)unfogged_items, unfogged_tris);
         for (const std::string& name : level.shaders)
         {
             const BlendMode mode = material_blend(name);
             if (mode != BlendMode::opaque)
-                emit("[ps3] blend material: %s -> %s\n", name.c_str(),
-                    mode == BlendMode::alpha ? "alpha" : mode == BlendMode::add ? "add" : "multiply");
+                emit("[ps3] blend material: %s -> %s%s\n", name.c_str(),
+                    mode == BlendMode::alpha ? "alpha" : mode == BlendMode::add ? "add" : "multiply",
+                    material_fog(name) ? "" : " (fog off)");
         }
     }
 
@@ -3651,8 +3675,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
      * groups and the trees). Items are one MT0 range or one MT2 visual, sorted
      * back to front so alpha blending composites in the right order. The engine's
      * blended materials write no depth (zb(true,false) in the R1 .s states).
-     * Fog is applied by the same level fragment program, as it was in the
-     * opaque pass. */
+     * Fog is applied by the same level fragment program, except lightplanes,
+     * which passes a (0,0,0,1) plane to keep its SDK fog(false) clear. */
     std::vector<TransparentItem> transparent;
     transparent.reserve(256);
     for (std::uint32_t group = 0; group < groups.size(); ++group)
@@ -3682,6 +3706,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 item.sun_index = draw.sun_index;
                 item.hemi_index = draw.hemi_index;
                 item.blend = draw.blend;
+                item.fog = draw.fog;
                 item.distance_sq = distance_sq;
                 transparent.push_back(item);
             };
@@ -3726,11 +3751,19 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         bound_hemi = kNoTexture;
         std::uint32_t loaded_group = 0xffffffffu;
         BlendMode current_blend = BlendMode::opaque;
+        bool current_fog = true;
+        const float no_fog_plane[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
         const float transparent_tint[3] = {1.0f, 1.0f, 1.0f};
         const float transparent_flat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (const TransparentItem& item : transparent)
         {
+            if (item.fog != current_fog)
+            {
+                rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const,
+                    item.fog ? fog_plane : no_fog_plane);
+                current_fog = item.fog;
+            }
             if (item.group != loaded_group)
             {
                 rsxSetFragmentProgramParameter(g_context, g_fpo, g_tint_const, transparent_tint,
@@ -3783,6 +3816,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             g_frame_triangles += item.index_count / 3;
         }
 
+        if (!current_fog)
+            rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
         set_blend_mode(BlendMode::opaque);
         rsxSetDepthWriteEnable(g_context, 1);
     }

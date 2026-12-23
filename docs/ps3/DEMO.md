@@ -539,7 +539,9 @@ The blended items are collected after the opaque pass **and after the trees**,
 sorted by distance from the camera (far to near), and drawn with depth test on,
 depth write off. An MT0 merged draw is split into its per-visual ranges for this
 pass; MT2 uses its selected LOD window. The level fragment program applies fog
-to them as usual.
+to them as usual, except `effects\lightplanes`: the transparent pass switches
+its fog plane to `(0,0,0,1)` (vertex fog factor 1) for those glow cards, which
+honors the SDK's `fog(false)` (STATUS step 55).
 
 Measured on l01_escape at full detail: **163 alpha items / 30,776 triangles**
 and **5 add items / 857 triangles**; no multiply and no `wallmarkset` material
@@ -550,10 +552,10 @@ still inside 16.7 ms.
 
 Cost: each blended MT0 range is its own draw instead of a coalesced run; the
 sort is by distance only (the engine also uses material priority and its
-`sorting` flag); `lightplanes` has `fog(false)` in the SDK but the demo still
-fogs it; there is no refraction/distortion and no per-material depth-write/blend
-flag from a shader library. `wallmarkset`/`wallmarkmult` are not exercised by
-this level.
+`sorting` flag); the per-material fog flag is only the `effects\lightplanes`
+case (the rest keep fog); there is no refraction/distortion and no per-material
+depth-write/blend flag from a shader library. `wallmarkset`/`wallmarkmult` are
+not exercised by this level.
 
 Replaced by: `CBlender`/shader state from `xrRender` (per-material blend,
 depth-write, alpha-ref and fog flags) and the engine's R_dsgraph transparent
