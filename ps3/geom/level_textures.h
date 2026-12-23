@@ -18,6 +18,8 @@
 #ifndef PS3GEOM_LEVEL_TEXTURES_H
 #define PS3GEOM_LEVEL_TEXTURES_H
 
+#include <cstddef>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,30 @@ std::string base_texture_name(const std::string& entry);
 // relative path including the ".dds" extension. Both aliases come from
 // res/fsgame.ltx.
 void texture_path_for(const std::string& name, const char* level_dir, std::string& alias, std::string& path);
+
+// One diffuse-detail association from a textures.ltx [association] entry:
+// `detail` is the detail map name (normalized, no extension) and `scale` is
+// the .thm / ltx detail_scale (the R1 dt_params.xy value).
+struct DetailAssociation
+{
+    std::string detail;
+    float scale = 1.0f;
+};
+
+// Normalizes a texture name for map lookup: ASCII lower case, '/' becomes '\',
+// and a trailing ".dds" is removed. Level shader entries and textures.ltx keys
+// arrive with different separator/case conventions, so both sides use this.
+std::string normalize_texture_name(const std::string& name);
+
+// Parses the [association] section of a textures.ltx file (the text form the
+// engine loads through CTextureDescrMngr::LoadLTX). Only entries with
+// `usage[diffuse]` or `usage[diffuse_or_bump]` are kept: bump-only detail is
+// not used by the demo's R1 level pass. Keys and detail names are normalized
+// with normalize_texture_name(). Malformed lines are skipped; returns false
+// with an error only when no [association] section exists or nothing usable
+// was found.
+bool parse_detail_associations(const char* data, std::size_t size,
+    std::map<std::string, DetailAssociation>& out, std::string* error = nullptr);
 
 } // namespace ps3geom
 

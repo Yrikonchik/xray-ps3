@@ -702,6 +702,41 @@ void test_level_textures()
 
     check(ps3geom::starts_with_ci("TEXTURES\\sunmask.dds", "textures\\"), "the prefix test folds case");
     check(!ps3geom::starts_with_ci("texture", "textures\\"), "a shorter name does not match a longer prefix");
+
+    check(ps3geom::normalize_texture_name("Concrete/Wall.DDS") == "concrete\\wall",
+        "texture names normalize case, separators and .dds");
+    check(ps3geom::normalize_texture_name("  Detail\\Brick_DET1  ") == "detail\\brick_det1",
+        "texture normalization trims spaces");
+
+    // textures.ltx [association]: both diffuse usages are kept, bump-only is
+    // not, malformed lines and other sections are ignored.
+    const std::string ltx =
+        "\xEF\xBB\xBF; comment\r\n"
+        "[association]\r\n"
+        "  Concrete/Wall.DDS = Detail/Brick_DET1, 4.5, usage[diffuse_or_bump]\r\n"
+        "  wood\\plank = detail\\wood_det2, 6, usage[diffuse]\r\n"
+        "  bump\\only = detail\\bump_det, 2, usage[bump]\r\n"
+        "  bad line without equals\r\n"
+        "  bad\\scale = detail\\x, nope, usage[diffuse]\r\n"
+        "[specification]\r\n"
+        "  ignored\\key = detail\\ignored, 1, usage[diffuse]\r\n";
+    std::map<std::string, ps3geom::DetailAssociation> associations;
+    std::string parse_error;
+    check(ps3geom::parse_detail_associations(ltx.data(), ltx.size(), associations, &parse_error),
+        "a synthetic [association] table parses");
+    check(associations.size() == 2, "two diffuse associations are kept");
+    const auto concrete = associations.find("concrete\\wall");
+    check(concrete != associations.end() && concrete->second.detail == "detail\\brick_det1" &&
+            std::fabs(concrete->second.scale - 4.5f) < 1.0e-5f,
+        "a diffuse_or_bump association is normalized and keeps its scale");
+    const auto wood = associations.find("wood\\plank");
+    check(wood != associations.end() && wood->second.detail == "detail\\wood_det2" &&
+            std::fabs(wood->second.scale - 6.0f) < 1.0e-5f,
+        "a diffuse association is kept");
+    check(associations.find("bump\\only") == associations.end(), "a bump-only association is skipped");
+    const std::string no_assoc = "[specification]\nx = y, 1\n";
+    check(ps3geom::parse_detail_associations(no_assoc.data(), no_assoc.size(), associations, &parse_error) == false,
+        "a file without an [association] section is rejected");
 }
 // The demo's float vertex layout: position + the engine's 24-bit diffuse UV,
 // read from a big-endian (RSX order) payload.
@@ -864,7 +899,8 @@ void test_vertex_repack()
 
     // The tree-model layout: position float3, NORMAL D3DCOLOR (packed normal and
     // the hemisphere base in the alpha), tangent/binormal alpha as the diffuse UV
-    // fraction, SHORT4 texcoord (tc0 + tc1). 32 bytes, two vertices.
+    // fraction, SHORT4 texcoord (u, v, wind fraction, unused). 32 bytes, two
+    // vertices.
     {
         ps3geom::VertexBuffer tree;
         tree.stride = 32;
@@ -889,8 +925,8 @@ void test_vertex_repack()
         put_be32(tree_payload, 20, 0x80000000u); // A=0x80 -> v fraction 128
         put_be_s16(tree_payload, 24, 1024);      // tc0 u
         put_be_s16(tree_payload, 26, 2048);      // tc0 v
-        put_be_s16(tree_payload, 28, 16384);     // tc1 u (unused by the flora program)
-        put_be_s16(tree_payload, 30, 8192);      // tc1 v
+        put_be_s16(tree_payload, 28, 1536);      // wind fraction (raw, /2048 in the shader)
+        put_be_s16(tree_payload, 30, 0);         // unused fourth short
 
         std::vector<ps3geom::TreeVertex> tree_vertices;
         check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), tree, 0, 2,
@@ -903,6 +939,8 @@ void test_vertex_repack()
             "  the tree diffuse UV follows the same fraction rule");
         check(tree_vertices.size() == 2 && tree_vertices[0].hemi == 1.0f,
             "  the normal's alpha is L_base");
+        check(tree_vertices.size() == 2 && tree_vertices[0].frac == 1536.0f,
+            "  TEXCOORD0.z is copied as the raw wind fraction");
         check(tree_vertices.size() == 2 && std::fabs(tree_vertices[0].normal[0] + 1.0f) < 1e-6f &&
                   std::fabs(tree_vertices[0].normal[1] - (2.0f * 128.0f / 255.0f - 1.0f)) < 1e-6f &&
                   std::fabs(tree_vertices[0].normal[2] - 1.0f) < 1e-6f,
@@ -914,6 +952,20 @@ void test_vertex_repack()
                   second, error) && second.size() == 1,
             "a tree model range converts on its own");
 
+        // A SHORT2 tree has no .z; D3D's default is 0, so the vertex is rigid.
+        ps3geom::VertexBuffer rigid_tree = tree;
+        rigid_tree.decl.back().type = ps3geom::VertexType::Short2;
+        check(ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), rigid_tree, 0, 2,
+                  second, error) && second[0].frac == 0.0f,
+            "a SHORT2 tree texcoord yields a rigid (frac 0) vertex");
+
+        // SHORT4 asks for eight bytes; a stride that ends after u,v is refused.
+        ps3geom::VertexBuffer truncated_tree = tree;
+        truncated_tree.stride = 28;
+        check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), truncated_tree, 0, 2,
+                  second, error),
+            "a SHORT4 texcoord whose stride ends before the wind fraction is rejected");
+
         ps3geom::VertexBuffer no_normal = tree;
         no_normal.decl.erase(no_normal.decl.begin() + 1);
         check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), no_normal, 0, 2,
@@ -921,6 +973,46 @@ void test_vertex_repack()
             "a buffer without a normal is rejected by the flora repack");
     }
 }
+
+void test_frustum()
+{
+    std::printf("frustum\n");
+
+    // Row-major, column-vector perspective matching the demo's mat4_perspective:
+    // 90-degree vertical FOV, square aspect, near 1, far 100. Points in front of
+    // the camera have z < 0; NDC depth maps near to -1 and far to +1.
+    const float fov = 90.0f * 3.14159265f / 180.0f;
+    const float f = 1.0f / std::tan(fov * 0.5f);
+    const float near_plane = 1.0f;
+    const float far_plane = 100.0f;
+    float perspective[16] = {};
+    perspective[0] = f;
+    perspective[5] = f;
+    perspective[10] = (far_plane + near_plane) / (near_plane - far_plane);
+    perspective[11] = (2.0f * far_plane * near_plane) / (near_plane - far_plane);
+    perspective[14] = -1.0f;
+    perspective[15] = 0.0f;
+
+    const Frustum frustum = frustum_from_view_projection(perspective);
+    const float inside[] = {0.0f, 0.0f, -10.0f};
+    const float behind[] = {0.0f, 0.0f, 10.0f};
+    const float too_far[] = {0.0f, 0.0f, -150.0f};
+    const float side[] = {50.0f, 0.0f, -10.0f};
+    check(!frustum_sphere_outside(frustum, inside, 0.5f), "a point in front of the camera is inside the frustum");
+    check(frustum_sphere_outside(frustum, behind, 0.5f), "a point behind the camera is outside");
+    check(frustum_sphere_outside(frustum, too_far, 0.5f), "a point past the far plane is outside");
+    check(frustum_sphere_outside(frustum, side, 0.5f), "a point outside the side plane is outside");
+    check(!frustum_sphere_outside(frustum, side, 45.0f), "a sphere that reaches the side plane is kept");
+    check(!frustum_sphere_outside(frustum, too_far, 51.0f), "a sphere that reaches the far plane is kept");
+
+    // Near plane specifically: with OpenGL-style clip depth the near plane is
+    // row3 + row2 (z >= -w), not row2 alone, so z = -0.5 (inside the near plane
+    // at 1) must be rejected.
+    const float before_near[] = {0.0f, 0.0f, -0.5f};
+    check(frustum_sphere_outside(frustum, before_near, 0.1f), "a point in front of the near plane is outside");
+    check(!frustum_sphere_outside(frustum, before_near, 0.6f), "a sphere crossing the near plane is kept");
+}
+
 void test_lod()
 {
     std::printf("lod\n");
@@ -978,6 +1070,7 @@ int main()
     test_level();
     test_level_errors();
     test_lod();
+    test_frustum();
     test_endian_swap();
     test_level_textures();
     test_vertex_repack();

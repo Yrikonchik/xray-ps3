@@ -213,6 +213,11 @@ bool repack_tree_vertices(const std::uint8_t* payload, std::size_t size, const V
         error = "no s16 texcoord0 inside the stride";
         return false;
     }
+    if (texcoord->type == VertexType::Short4 && std::size_t(texcoord->offset) + 8 > buffer.stride)
+    {
+        error = "texcoord0 is SHORT4 but the stride ends before its wind fraction";
+        return false;
+    }
     const DeclElement* const tangent = find_element(buffer.decl, VertexUsage::Tangent, 0);
     const DeclElement* const binormal = find_element(buffer.decl, VertexUsage::Binormal, 0);
     if (tangent != nullptr && (tangent->type != VertexType::D3DColor || std::size_t(tangent->offset) + 4 > buffer.stride))
@@ -239,6 +244,12 @@ bool repack_tree_vertices(const std::uint8_t* payload, std::size_t size, const V
         const float primary_v = float(read_s16(at + texcoord->offset + 2));
         target.uv[0] = (primary_u + float(alpha_byte(at, tangent))) * kDiffuseUVScale;
         target.uv[1] = (primary_v + float(alpha_byte(at, binormal))) * kDiffuseUVScale;
+
+        /* The wind rigidity (tree_wave.vs: v.misc.z). level.geom stores all of
+         * the tree models on l01_escape as SHORT4 (u, v, frac, 0), so the third
+         * short is the channel; a SHORT2 declaration would give D3D's default
+         * z = 0, i.e. a rigid tree, which is also what the demo should draw. */
+        target.frac = texcoord->type == VertexType::Short4 ? float(read_s16(at + texcoord->offset + 4)) : 0.0f;
 
         /* Big-endian D3DCOLOR: alpha first, then r, g, b. The engine's
          * unpack_normal is 2*v-1 on the colour channels, and the alpha is the

@@ -193,6 +193,25 @@ float ssa_screen_size(float screen_width, float screen_height, float fov_degrees
 // is shared by the tool and the demo rather than reinvented per path.
 bool visual_too_small(float radius, float distance, float screen, float ssa_discard);
 
+// Six clip planes of a view-projection matrix, for per-visual view culling.
+// The matrix is row-major with a column vector (m * p), the same convention as
+// the demo's Mat4 and the engine's Fmatrix. Inside the frustum is
+// a*x + b*y + c*z + d >= 0 for every plane; the planes are normalised, so the
+// signed distance of a point is in world units and a bounding sphere with a
+// world radius can be tested directly. The projection maps near/far to NDC z
+// -1/+1 (OpenGL-style clip depth, which is what the RSX viewport scale 0.5 /
+// offset 0.5 and the demo's mat4_perspective use).
+struct Frustum
+{
+    float planes[6][4];
+};
+
+Frustum frustum_from_view_projection(const float m[16]);
+
+// True when the sphere is entirely outside at least one clip plane. A sphere
+// intersecting a plane is kept (conservative, never culls a visible visual).
+bool frustum_sphere_outside(const Frustum& frustum, const float center[3], float radius);
+
 // OGF_TREEDEF2's Fmatrix is row-major with the position in row 3 and it applies
 // as a row vector (p * M), which is the convention that reproduces the
 // OGF_HEADER bbox from the model vertices. A view-projection multiply and the

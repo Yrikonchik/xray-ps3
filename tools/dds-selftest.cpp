@@ -66,6 +66,8 @@ struct Spec
     bool tga_magic = false;
     std::uint32_t header_size = 124;
     std::uint32_t pf_size = 32;
+    std::uint32_t caps = 0;
+    std::uint32_t caps2 = 0;
 };
 
 std::vector<std::uint8_t> build(const Spec& spec)
@@ -90,6 +92,8 @@ std::vector<std::uint8_t> build(const Spec& spec)
     put_le32(data, 96, spec.mask_g);
     put_le32(data, 100, spec.mask_b);
     put_le32(data, 104, spec.mask_a);
+    put_le32(data, 108, spec.caps);
+    put_le32(data, 112, spec.caps2);
     return data;
 }
 
@@ -240,6 +244,43 @@ int main()
         check(header.format == ps3tex::format_dxt5, "  format is DXT5");
         check(header.mip_count == 1, "  a file without DDSD_MIPMAPCOUNT is one level");
         check(ps3tex::level0_bytes(header) == 8192, "  level 0 is 8,192 bytes (32*16 blocks * 16)");
+    }
+
+    // The real sky shape: 512x512 DXT1, six faces, no mips (sky_19_cube.dds).
+    {
+        Spec spec;
+        spec.width = 512;
+        spec.height = 512;
+        spec.pf_flags = pf_fourcc;
+        spec.fourcc_value = fourcc('D', 'X', 'T', '1');
+        spec.caps = 0x00001008; // DDSCAPS_TEXTURE | DDSCAPS_COMPLEX
+        spec.caps2 = 0x0000fe00; // DDSCAPS2_CUBEMAP | all six faces
+        const ps3tex::Header sky = parse_ok(build(spec), "cubemap: DXT1 512x512, 6 faces");
+        check(sky.cubemap && sky.face_count == 6, "  the six cube faces are recognised");
+        check(ps3tex::level0_bytes(sky) == 131072, "  one face's level 0 is 128 KiB");
+        check(ps3tex::mip_chain_bytes(sky) == 786432, "  all six faces are 768 KiB");
+
+        Spec flat = spec;
+        flat.caps2 = 0;
+        const ps3tex::Header two_d = parse_ok(build(flat), "2D: DXT1 512x512");
+        check(!two_d.cubemap && two_d.face_count == 1, "  a 2D texture has one face");
+
+        Spec missing = spec;
+        missing.caps2 = 0x00007e00; // all faces except -Z
+        parse_fails(build(missing), "cubemap missing a face");
+
+        Spec no_flag = spec;
+        no_flag.caps2 = 0x0000fc00; // face bits without DDSCAPS2_CUBEMAP
+        parse_fails(build(no_flag), "cube face bits without DDSCAPS2_CUBEMAP");
+
+        Spec volume = spec;
+        volume.caps2 = 0x00200000; // DDSCAPS2_VOLUME
+        parse_fails(build(volume), "volume texture");
+
+        Spec oblong = spec;
+        oblong.width = 512;
+        oblong.height = 256;
+        parse_fails(build(oblong), "non-square cubemap face");
     }
 
     // A8R8G8B8, 64x32, three mips.
@@ -526,6 +567,32 @@ int main()
             }
         }
         check(rows_ok, "  every row lands at the level-0 pitch and the padding is untouched");
+
+        // A cubemap repeats the same face chain six times: 512x512 DXT1, no
+        // mips, 128 KiB per face and 768 KiB total.
+        Spec cube;
+        cube.width = 512;
+        cube.height = 512;
+        cube.pf_flags = pf_fourcc;
+        cube.fourcc_value = fourcc('D', 'X', 'T', '1');
+        cube.caps2 = 0x0000fe00;
+        const Header sky = parse_ok(build(cube), "chain: DXT1 512x512 cubemap");
+        check(chain_layout(sky, layout, &error), "  the cubemap has an RSX layout");
+        check(layout.face_count == 6, "  six faces are laid out");
+        check(layout.face_size == 131072 && layout.total == 786432, "  128 KiB per face, 768 KiB total");
+        check(layout.dds_total == mip_chain_bytes(sky), "  the .dds side matches mip_chain_bytes()");
+        check(layout.face_offset[1] == 131072 && layout.face_offset[5] == 5u * 131072,
+            "  the face offsets are contiguous");
+        std::vector<std::uint8_t> cube_dds(layout.dds_total);
+        for (std::size_t i = 0; i < cube_dds.size(); ++i)
+            cube_dds[i] = (std::uint8_t)(i * 7u + 3u);
+        std::vector<std::uint8_t> cube_image(layout.total, 0xEE);
+        check(repack_chain(layout, cube_dds.data(), cube_image.data(), &error), "  the cubemap repacks");
+        bool faces_ok = true;
+        for (std::uint32_t face = 0; face < 6; ++face)
+            if (cube_image[layout.face_offset[face]] != cube_dds[layout.dds_face_offset[face]])
+                faces_ok = false;
+        check(faces_ok, "  every face starts with its own .dds bytes");
 
         // Rejections.
         Spec many;

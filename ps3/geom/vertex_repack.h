@@ -71,9 +71,10 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
 
 // One tree-model vertex as the flora vertex program needs it: the same position
 // and diffuse UV as FloatVertex, plus the **packed normal** (D3DCOLOR, decoded
-// to -1..1 with the engine's unpack_normal = 2*v-1) and its alpha, which is the
-// per-vertex hemisphere base `L_base` (xrRender's tree_wave.vs: `v.nc.w`).
-// 36 bytes: position 0, uv 12, normal 20, hemi 32.
+// to -1..1 with the engine's unpack_normal = 2*v-1), its alpha, which is the
+// per-vertex hemisphere base `L_base` (xrRender's tree_wave.vs: `v.nc.w`), and
+// the wind rigidity/fraction from TEXCOORD0.z (`v.misc.z`, raw, in units of
+// 1/kTreeWindQuant). 40 bytes: position 0, uv 12, normal 20, hemi 32, frac 36.
 //
 // The vertices are model space; OGF_TREEDEF2 places the instance (see
 // tree_model_matrix). Fails when the declaration has no NORMAL D3DCOLOR, i.e.
@@ -84,11 +85,19 @@ struct TreeVertex
     float uv[2];
     float normal[3];
     float hemi;
+    float frac; // TEXCOORD0.z: rigid at 0, full displacement at kTreeWindQuant
 };
 
-constexpr std::uint32_t kTreeVertexStride = 36;
+constexpr std::uint32_t kTreeVertexStride = 40;
 
-static_assert(sizeof(TreeVertex) == kTreeVertexStride, "the flora vertex program binds 36 bytes per vertex");
+static_assert(sizeof(TreeVertex) == kTreeVertexStride, "the flora vertex program binds 40 bytes per vertex");
+
+// The engine's per-vertex wind fraction is stored as an s16 in units of
+// 1/FTreeVisual_quant; FTreeVisual_quant = 32768 / FTreeVisual_tile = 2048
+// (FTreeVisual.h:74-75), and tree_wave.vs scales it by consts.x = 1/quant.
+// Measured on l01_escape (step 46): 5..3398 over 279,266 vertices, so the
+// engine value can exceed 1 and is deliberately not clamped.
+constexpr float kTreeWindQuant = 2048.0f;
 
 // Repacks `count` vertices starting at `first` of a tree model out of a payload
 // that is already in big-endian order. The range form is what the demo needs:

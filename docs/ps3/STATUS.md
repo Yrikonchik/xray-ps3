@@ -3889,3 +3889,31 @@ white; package `ps3_demo.gnpdrm.pkg` 740,144 B / EBOOT 724,528 B.
 The installed ps3dev toolchain (`nightly-2026-06-16`, PSL1GHT `f649a08`) was
 not changed; upstream PSL1GHT is 75 commits ahead and replaces cgcomp with
 rsx-cgc, which would require a separate shader-format adaptation.
+
+## 2026-12-23 - Consolidate shared geometry/texture code and host checks from ps3-demo
+
+Moved the non-demo shared work that had accumulated only on `ps3-demo` onto
+`master`, without copying demo sources, shaders, the `ps3_demo` CMake target or
+any `ps3-demo` shortcut:
+
+- **ps3/geom:** frustum plane extraction and sphere test (steps 60-61),
+  `textures.ltx` `[association]` detail parser (step 65, `strtod` for ppu-g++),
+  and the tree wind-fraction field in `TreeVertex` (step 46).
+- **ps3/tex:** DDS cubemap validation and six-face mip-chain layout/repack
+  (step 49).
+- **tools:** updated `dds-selftest.cpp`, `geom-selftest.cpp` and
+  `level-verify.cpp` (frustum, detail associations, wind fraction, close-zoom
+  budget model). Demo-only `ps3-shaders.sh` and `screenshot-selftest.cpp` stay
+  on `ps3-demo`; `openxray` stays at `52056ded3`.
+
+Host verification on `master`:
+
+- `dds-selftest` -> all checks passed.
+- `geom-selftest` -> all checks passed (level, LOD, frustum, endian, textures,
+  vertex repack).
+- `level-verify` on the `l01_escape` dump -> 31 checks, 0 failures; close-zoom
+  0.08 x extent row still 4,670 draws / 2.185 M tris off vs 2,469 / 1.157 M with
+  the sphere frustum.
+
+`ps3-demo` merges `master` after this commit; the shared files are identical on
+both branches.

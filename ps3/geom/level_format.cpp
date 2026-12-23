@@ -680,6 +680,55 @@ bool visual_too_small(float radius, float distance, float screen, float ssa_disc
     return ssa <= (ssa_discard * ssa_discard) / screen;
 }
 
+Frustum frustum_from_view_projection(const float m[16])
+{
+    // Rows of the row-major matrix: clip = m * p, so row r contributes
+    // m[r*4 + 0..3] * p. Gribb/Hartmann plane extraction:
+    //   left   clip.x >= -clip.w  -> row3 + row0
+    //   right  clip.x <=  clip.w  -> row3 - row0
+    //   bottom clip.y >= -clip.w  -> row3 + row1
+    //   top    clip.y <=  clip.w  -> row3 - row1
+    //   near   clip.z >= -clip.w  -> row3 + row2 (NDC z -1)
+    //   far    clip.z <=  clip.w  -> row3 - row2 (NDC z +1)
+    const float* const row0 = m + 0;
+    const float* const row1 = m + 4;
+    const float* const row2 = m + 8;
+    const float* const row3 = m + 12;
+
+    Frustum frustum = {};
+    for (int c = 0; c < 4; ++c)
+    {
+        frustum.planes[0][c] = row3[c] + row0[c];
+        frustum.planes[1][c] = row3[c] - row0[c];
+        frustum.planes[2][c] = row3[c] + row1[c];
+        frustum.planes[3][c] = row3[c] - row1[c];
+        frustum.planes[4][c] = row3[c] + row2[c];
+        frustum.planes[5][c] = row3[c] - row2[c];
+    }
+    for (int p = 0; p < 6; ++p)
+    {
+        const float length = std::sqrt(frustum.planes[p][0] * frustum.planes[p][0] +
+            frustum.planes[p][1] * frustum.planes[p][1] + frustum.planes[p][2] * frustum.planes[p][2]);
+        if (length > 0.0f)
+            for (int c = 0; c < 4; ++c)
+                frustum.planes[p][c] /= length;
+    }
+    return frustum;
+}
+
+bool frustum_sphere_outside(const Frustum& frustum, const float center[3], float radius)
+{
+    for (int p = 0; p < 6; ++p)
+    {
+        const float* const plane = frustum.planes[p];
+        const float distance =
+            plane[0] * center[0] + plane[1] * center[1] + plane[2] * center[2] + plane[3];
+        if (distance < -radius)
+            return true;
+    }
+    return false;
+}
+
 void tree_model_matrix(const float xform[16], float out_column_major[16])
 {
     for (int row = 0; row < 4; ++row)
