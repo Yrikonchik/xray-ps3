@@ -6674,3 +6674,26 @@ Build check on `master`: `ps3_sound_test` builds and packages;
 `ps3_sound_test.gnpdrm.pkg` **842,288 B**, `USRDIR/EBOOT.BIN` **826,672 B**.
 Hardware run is pending (upload/run; expect the 1.5 s 440 Hz tone and
 `emitter finished`, `sound test passed` in the log).
+
+## 2026-12-23 - Step 76a: fix xrSound target input block race (hardware buzz)
+
+First `ps3_sound_test` hardware run (snapshot 21:26:20): the test itself passed
+(`sound manager enabled`, Ogg source `test\tone` loaded, length 1.500 s,
+emitter finished after 92 pumped frames / 1,512 ms, clean exit; engine log
+shows `* SOUND: PS3 libaudio: port 0, 2 ch, 8 blocks, 32 targets, float32
+PCM`), but the user heard a buzzy "bum-bum" tone with a volume drop inside it.
+
+Cause: `CSoundRender_TargetPS3::mix()` passed the `emitter->obtain_block()`
+pointer straight to `PcmVoice`. The emitter refills its 10-block `temp_buf`
+ring asynchronously in `dispatch_prefill()` immediately after `obtain_block()`
+returns, because OpenAL's `TargetA` copies data in `alBufferData` but the PS3
+`PcmVoice` streams from the block over the following ~100 ms. The prefill task
+therefore overwrote the block while `PcmVoice` was reading it.
+
+Fix (submodule `ps3` branch `20f528488`): `CSoundRender_TargetPS3` now
+double-buffers each target's input block (`m_block[2]`), copies the obtained
+block immediately, and feeds `PcmVoice` from the private buffer; buffers are
+released in `_destroy()`. Cost is up to 2 x one 100 ms source block per active
+target in main RAM (about 35 KiB for the mono 44.1 kHz test; worst-case stereo
+48 kHz float is ~77 KiB per active target). Rebuilt package **843,440 B**,
+`USRDIR/EBOOT.BIN` **827,824 B**; hardware retest is pending.
