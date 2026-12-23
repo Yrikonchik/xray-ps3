@@ -5226,3 +5226,38 @@ cmake --build build/ps3-openxray5 --target ps3_demo -j 8
   visual step without an A/B.
 - Host tests: `dds-selftest` 111/0, `geom-selftest` all pass,
   `screenshot-selftest` all pass.
+
+## 2026-12-23 - Step 52: host-side FTP log/screenshot fetch helper
+
+Added `tools/ps3-fetch.py`, a host-only optional debug helper for pulling logs
+and debug screenshots from the console over FTP (the same anonymous
+webMANftpd connection used by FileZilla). It is not compiled into the game and
+does not affect normal/public builds; a public build still uses the default
+`XRAY_PS3_SCREENSHOTS=OFF`.
+
+- Defaults: `192.168.0.103:21`, anonymous login, passive mode; scans
+  `/dev_hdd0/tmp` for `ps3_*.log` and `ps3_demo_*.png`, the USB fallbacks
+  `/dev_usb000` and `/dev_usb001`, and `*.log` in
+  `/dev_hdd0/tmp/xrtest/_appdata_/logs`. `--remote` / `--match` override the
+  scan; `--host`/`--port`/`--user`/`--password`/`--active`/`--timeout` cover
+  other FTP setups (env vars also supported).
+- Output defaults to `<XDG download dir>/xray-ps3-logs` (on this PC that is the
+  existing `xray-ps3-logs` folder) and can be overridden with `--out` /
+  `PS3_FETCH_OUT`. Each run writes `history/<timestamp>/` plus a `manifest.json`
+  (remote path, size, SHA-256, remote mtime) and keeps the newest 3 snapshots
+  (`--keep`). The latest logs are copied to the output root and PNGs to
+  `screenshots/`; a `.ps3-fetch-latest.json` state file limits cleanup to files
+  the script itself placed, so manual logs/OBS screenshots are untouched.
+- `--dry-run` lists matches without writing; `--self-test` checks name
+  flattening/collision handling, 3-snapshot pruning, and latest-copy cleanup
+  without a console. The helper self-test is also in the host GitHub Actions
+  workflow.
+- Verified live against the PS3's webMANftpd 1.47.48: dry run and three real
+  fetches to `/tmp/ps3-fetch-test` downloaded 10 files / 91,860 B (all current
+  logs; no screenshot PNGs exist on the console yet), and `--keep 2` pruned the
+  oldest snapshot. Host self-test: all checks passed. A screenshot-enabled
+  build's PNGs use `ps3_demo_<tag>.png` beside `/dev_hdd0/tmp/ps3_demo.log`, so
+  the same fetch picks them up automatically.
+- Landed on `master` first (`41d6a1e`), then merged into `ps3-demo`
+  (`1e8bac0`), per the branch rules. Usage is documented in README section 7;
+  run `tools/ps3-fetch.py` after a console test when asked.
