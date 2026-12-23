@@ -738,3 +738,13 @@ engine behaviour.
 Replaced by: the engine's `.thm`/`texture_detail` association table,
 `CBlender_Compile`'s `bDetail` path and the full R1 shader set once
 `xrRender` is ported.
+
+Hardware confirmation (2026-12-23, snapshot 17:02:35): the log shows
+`detail: 126 of 751 level draws use the terrain detail pass` and
+`detail: demo fade range 483.5 m (0.2 x extent; engine r__dtex_range 50 m)`.
+Default orbit is unchanged at 59.9 fps (1,140 draws / 739,283 triangles,
+3.42-4.17 ms draw loop); close zoom runs 19-30 fps with the detail fetch
+active. The user reports the terrain detail is now visible and easier to look
+at, though the single-albedo terrain still looks "mish-mashed" (the next
+terrain fidelity gap is the remaining layered/detail associations and the
+base terrain texture itself, not the fade range).

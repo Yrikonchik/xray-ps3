@@ -5908,3 +5908,21 @@ zero detail because its nearest visible terrain was 60 m away.
 - Build: debug package `ps3_demo.gnpdrm.pkg` **751,024 B** (+128 B),
   `USRDIR/EBOOT.BIN` **735,408 B** (+128 B); auto-uploaded to
   `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`; hardware visual check pending.
+
+### Hardware verification (step 64, 2026-12-23 snapshot 17:02:35)
+
+- `detail: detail\detail_grnd_grass.dds 2048x2048 DXT1, 12 mips, 4198400 bytes
+  (2796216 stored), pitch 4096, RSX offset 71635968, scale 144, engine range
+  50 m`
+- `detail: 126 of 751 level draws use the terrain detail pass`
+- `detail: demo fade range 483.5 m (0.2 x extent; engine r__dtex_range 50 m)`
+- Default orbit is unchanged at **59.9 fps** (1,140 draws / 739,283 triangles,
+  draw loop 3.42-4.17 ms, flip 12.4-16.1 ms at 60 fps reports). The union of
+  close-zoom views spans **19.3-30.0 fps / 0.98-1.67 M triangles / 2.1-3.2 k
+  draws** (draw loop 16.8-35.5 ms); the extra detail fetch is active on the
+  near terrain and the default orbit does not sample it.
+- User feedback: the terrain now shows visible detail and is easier to look at,
+  so the R1 `lmap_dt` detail pass is verified. The terrain still looks
+  "mish-mashed" in places: it is still the single 2048x2048
+  `terrain\terrain_escape` albedo plus one lightmap, not the engine's layered
+  terrain materials; the detail fade range is no longer the blocker.
