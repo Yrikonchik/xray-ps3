@@ -4123,3 +4123,28 @@ Verification: clean PS3 configure with the Ogg/Vorbis portlibs succeeds;
 `xrSound` itself yet: the next slice is a link/run path (e.g. a small
 `xrSound` + `xrCore` test that plays a bundled/generated Ogg file) and then
 hardware verification of real `xrSound` playback.
+
+## 2026-12-23 - Milestone 6, step 76: `ps3_sound_test` - real xrSound playback path
+
+Added `ps3/audiotest/sound_main.cpp` and `ps3/audiotest/test_tone_ogg.h`:
+
+- embeds a generated 1.5 s, 440 Hz, mono, 44.1 kHz Ogg Vorbis test tone
+  (5,770 bytes; synthetic ffmpeg output, not game data) and writes it into
+  `/dev_hdd0/tmp/xrtest/gamedata/sounds/test/tone.ogg` with a dedicated
+  minimal `soundtest.ltx` fsgame (`$game_sounds$` -> gamedata/sounds);
+- initializes real `xrCore`, then `CSoundManager::CreateDevicesList()` /
+  `Create()`, creates a scene, loads `test\tone` through the locator (xrCore
+  FS + Ogg/Vorbis portlibs decode), plays it once as `sm_2D`, and pumps
+  `GEnv.Sound->update(...)` / `render()` at ~60 Hz for up to 3 s until the
+  emitter finishes; logs every step to `/dev_hdd0/tmp/ps3_sound_test.log`;
+- CMake target `ps3_sound_test` (`ps3_add_sound_test`), linked against
+  `xrSound`, `xrCore`, `xrAPI`, `xrCDB`, `xrMaterialSystem`, `ps3audio`,
+  Ogg/Vorbis portlibs and the PS3 platform libs; README target list updated.
+- Submodule `ps3` branch `9d340ea3c`: enable the `OPCODE` external for PS3
+  (skipped before, but `xrCDB` links `xrOPCODE`); `xrOPCODE` builds cleanly on
+  the pinned toolchain and resolves the final `xrSound`/`xrCDB` link.
+
+Build check on `master`: `ps3_sound_test` builds and packages;
+`ps3_sound_test.gnpdrm.pkg` **842,288 B**, `USRDIR/EBOOT.BIN` **826,672 B**.
+Hardware run is pending (upload/run; expect the 1.5 s 440 Hz tone and
+`emitter finished`, `sound test passed` in the log).
