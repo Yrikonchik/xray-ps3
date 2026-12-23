@@ -6404,5 +6404,14 @@ SELECT/L2 (which is why Triangle used to add a movement/height pulse too).
 Fixed with the demo's own unique `PadButtonBit` mask (`kPadLeft`..`kPadL2`),
 keeping the controls unchanged; `pad_button_mask()` and `update_camera()` now
 use it. Rebuilt debug package **782,320 B**, `USRDIR/EBOOT.BIN` **766,704 B**,
-uploaded to `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`. R1/L1/R2/L2 retest on
-hardware is pending.
+uploaded to `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`.
+
+Retest verified on hardware (snapshot 19:28:24, exit 0, 2,083 frames): 64 free
+camera 1 Hz lines, including **20 non-zero `up` lines** (R1 ascend and L1
+descend: y from -14.3 to 43.5), **13 `fast 1` lines** (R2, positions like
+`(4.1 0.1 14.4)` and `(-258.8 0.1 -198.9)`) and **6 `slow 1` lines** (L2).
+R1 no longer logs `Start pressed, exiting`; the run ended only on an explicit
+`Start` press. Free-camera views (114-2,455 draws / 38 k-1.04 M triangles,
+593-758 binds) had draw loop **4.14-5.59 ms**, FPS 18.6-44.6 in the usual
+flip/vblank pattern, and screenshots `frame_30` plus free-view `degree_90`
+(frame 141, 4.82 s, 178.4 deg) were written; `degree_180` did not re-fire.
