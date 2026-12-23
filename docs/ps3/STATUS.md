@@ -6527,3 +6527,36 @@ still succeeds: `ps3_audio_test.gnpdrm.pkg` **85,744 B**, `USRDIR/EBOOT.BIN`
 no audio behavior changed, only the pure contract moved into its own file).
 Next audio step: choose the `xrSound` integration path after inventorying the
 OpenAL subset used by `SoundRender_CoreA.cpp`/`SoundRender_TargetA.cpp`.
+
+## 2026-12-23 - Milestone 6, step 73: audio integration choice + voice mixer (phase 3a)
+
+Phase-3 inventory: OpenAL headers are used in only four `xrSound` files
+(`OpenALDeviceList.cpp`, `SoundRender_CoreA.{h,cpp}`, `SoundRender_TargetA.cpp`;
+about 25 `al*`/`alc*` calls). Either integration path still needs a software
+mixer/resampler and Ogg/Vorbis decoding. **Option B is chosen:** a small PS3
+`xrSound` backend over `ps3/audio` instead of emulating OpenAL device/queue
+semantics.
+
+First slice, host-testable voice mixing in `ps3/audio/ps3_mix.{h,cpp}`:
+
+- `SampleFormat::{pcm16_le, float32}` and `VoiceFormat` (mono/stereo, source
+  rate). PCM16 is decoded byte-by-byte as little-endian (libvorbisfile
+  `ov_read(..., bigendianp=0, word=2, sgned=1)`) so PS3/host agree; float32 is
+  native interleaved.
+- `PcmVoice`: configurable gain/pitch/output rate, streaming block input,
+  linear-interpolation resampler with carry across source-block boundaries
+  (last frame held as the interpolation predecessor), add-into-output stereo
+  mixing at `kSinkChannels = 2` / `kSinkSampleRate = 48000`, and explicit
+  `needs_input()` boundary signalling.
+- `tools/audio-selftest.cpp` gained a `mix` section (invalid formats, stereo
+  gain/channel layout, cross-block bridging, PCM16 little-endian 24 kHz -> 48
+  kHz interpolation, pitch 2, additive mixing, null output). `ps3audio` CMake
+  library now builds `ps3_mix.cpp`; README and GitHub host-selftest workflow
+  compile it too.
+
+Verification: host `audio-selftest` all checks passed; PS3 rebuild of
+`ps3_audio_test` still succeeds (package 85,744 B / EBOOT 70,128 B; the mixer
+object is unused by the test and not linked in). No changes to `xrSound` yet.
+Note: the full `xrSound` target does not build on PS3 at this point -
+`xrCDB/ISpatial_q_ray.cpp` still includes `<xmmintrin.h>` - so the next backend
+slice needs either a standalone compile check or that prerequisite handled.

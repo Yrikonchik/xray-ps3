@@ -8,6 +8,7 @@
  *   /tmp/audio-selftest
  */
 
+#include "../ps3/audio/ps3_mix.h"
 #include "../ps3/audio/ps3_pcm.h"
 
 #include <cmath>
@@ -208,6 +209,90 @@ void test_ring()
     check(!PcmRing(nullptr, layout).valid(), "a null buffer ring is invalid");
     check(!PcmRing(storage.data(), {2, 1, 128}).valid(), "an invalid layout ring is invalid");
 }
+void test_mix()
+{
+    std::printf("mix\n");
+
+    PcmVoice invalid;
+    check(!invalid.configure({SampleFormat::float32, 3, 48000}),
+        "a 3-channel voice is rejected");
+    check(!invalid.configure({SampleFormat::float32, 2, 0}),
+        "a zero source rate is rejected");
+    check(!invalid.configure({SampleFormat::float32, 2, 48000}, 1.0f, 0.0f),
+        "a non-positive pitch is rejected");
+    const float dummy[] = {0.0f, 0.0f};
+    check(!invalid.set_block(dummy, 1), "an unconfigured voice rejects a block");
+
+    const float stereo[] = {0.25f, -0.5f, 0.75f, 0.5f, 1.0f, 0.0f};
+    PcmVoice voice;
+    check(voice.configure({SampleFormat::float32, 2, 48000}, 0.5f, 1.0f, 48000),
+        "a float32 stereo 48 kHz voice configures");
+    check(voice.needs_input(), "a new voice needs its first block");
+    check(voice.set_block(stereo, 3), "the first stereo block is accepted");
+    check(!voice.needs_input(), "a block with more than one frame has usable samples");
+    check(!voice.set_block(stereo, 3), "a second block is refused while the first has data");
+
+    float out[8] = {};
+    check(voice.mix(out, 4) == 2 && near(out[0], 0.125f) && near(out[1], -0.25f) &&
+            near(out[2], 0.375f) && near(out[3], 0.25f),
+        "stereo channels stay separate and gain scales the mixed output");
+    check(voice.needs_input(), "a 3-frame block stops before the last frame needs interpolation");
+
+    const float stereo2[] = {1.5f, 0.25f, 2.0f, 0.5f};
+    check(voice.set_block(stereo2, 2), "the next block is accepted after exhaustion");
+    float out2[8] = {};
+    check(voice.mix(out2, 4) == 2 && near(out2[0], 0.5f) && near(out2[1], 0.0f) &&
+            near(out2[2], 0.75f) && near(out2[3], 0.125f),
+        "the previous block's last sample bridges interpolation into the next block");
+
+    // PCM16 little-endian mono at 24 kHz -> 48 kHz: 4 input frames produce
+    // positions 0, 0.5, 1, 1.5, 2, 2.5 before position 3 needs the next frame.
+    const std::vector<std::uint8_t> pcm = {
+        0x00, 0x00, // 0
+        0x00, 0x40, // +0.5
+        0x00, 0xC0, // -0.5
+        0xFF, 0x7F  // +32767/32768
+    };
+    PcmVoice mono;
+    check(mono.configure({SampleFormat::pcm16_le, 1, 24000}, 1.0f, 1.0f, 48000),
+        "a 16-bit little-endian mono 24 kHz voice configures");
+    check(mono.set_block(pcm.data(), 4), "the PCM16 block is accepted");
+    float mono_out[16] = {};
+    const std::size_t mono_frames = mono.mix(mono_out, 8);
+    check(mono_frames == 6, "24 kHz -> 48 kHz produces six frames from four input frames");
+    check(near(mono_out[0], 0.0f) && near(mono_out[2], 0.25f) && near(mono_out[4], 0.5f) &&
+            near(mono_out[6], 0.0f) && near(mono_out[8], -0.5f) &&
+            near(mono_out[10], 0.25f, 2.0e-3f),
+        "PCM16 linear interpolation follows the expected ramp");
+    bool mono_ok = true;
+    for (std::size_t i = 0; i < mono_frames; ++i)
+        if (!near(mono_out[i * 2], mono_out[i * 2 + 1]))
+            mono_ok = false;
+    check(mono_ok, "mono PCM feeds both output channels identically");
+
+    const float ramp[] = {0.0f, 0.0f, 1.0f, 1.0f};
+    PcmVoice pitched;
+    check(pitched.configure({SampleFormat::float32, 2, 48000}, 1.0f, 2.0f, 48000),
+        "a 2x-pitch voice configures");
+    check(pitched.set_block(ramp, 2), "the ramp block is accepted");
+    float pitch_out[8] = {};
+    check(pitched.mix(pitch_out, 4) == 2 && near(pitch_out[0], 0.0f) &&
+            near(pitch_out[2], 0.5f),
+        "pitch 2 halves the source step and interpolates halfway between frames");
+    pitched.set_pitch(-1.0f);
+    check(near(pitched.pitch(), 2.0f), "an invalid set_pitch is ignored");
+
+    float accumulated[2] = {10.0f, -10.0f};
+    PcmVoice adder;
+    check(adder.configure({SampleFormat::float32, 2, 48000}, 1.0f, 1.0f, 48000),
+        "a flat voice configures");
+    const float flat[] = {0.5f, -0.5f, 0.5f, -0.5f};
+    check(adder.set_block(flat, 2), "the flat block is accepted");
+    check(adder.mix(accumulated, 1) == 1 && near(accumulated[0], 10.5f) &&
+            near(accumulated[1], -10.5f),
+        "mixing adds into existing output instead of overwriting it");
+    check(adder.mix(nullptr, 1) == 0, "mixing into a null output produces nothing");
+}
 } // namespace
 
 int main()
@@ -215,6 +300,7 @@ int main()
     test_layout();
     test_fill_sine();
     test_ring();
+    test_mix();
     std::printf(g_failures == 0 ? "-- all checks passed --\n" : "-- %d FAILURES --\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

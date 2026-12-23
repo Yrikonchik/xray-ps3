@@ -27,10 +27,10 @@ jobs:
             ps3/geom/vertex_repack.cpp -o /tmp/geom-selftest
           /tmp/geom-selftest
 
-      - name: Audio PCM block contract self-test
+      - name: Audio PCM/mixer contract self-test
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
-            tools/audio-selftest.cpp ps3/audio/ps3_pcm.cpp \
+            tools/audio-selftest.cpp ps3/audio/ps3_pcm.cpp ps3/audio/ps3_mix.cpp \
             -o /tmp/audio-selftest
           /tmp/audio-selftest
 
