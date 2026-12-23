@@ -147,20 +147,34 @@ Replaced by: a merged index buffer per (vertex buffer, material) - 370 draws for
 of `l01_escape` - then sector/portal traversal and frustum culling from the engine's
 own `CLevel` logic once `xrEngine` is ported.
 
-## 5. Fixed camera orbit
+## 5. Controllable orbit camera (auto-orbit by default)
 
-`ps3/demo/main.cpp`, `main()`: the camera orbits the level's bounding box on a
-fixed path for 60 s and the program exits by itself. The radius is 0.60 x the
-level extent (`kOrbitFactor`), which puts the eye ~1,591 m from the centre.
+`ps3/demo/main.cpp`, `main()`: an untouched run keeps the old automatic orbit
+around the level's bounding box: 0.25 rad/s, radius 0.45 x the extent
+(`kOrbitFactor`), eye height 0.45 x the radius, and the program exits after
+60 s. That keeps automated/screenshot runs unchanged.
 
-There is no input, no player, no collision, no level start point.
+The PS3 pad (`<io/pad.h>`, `-lio`) can take over (STATUS step 59):
 
-Cost: it is a fixed shot, not a game. The radius was 1.10 x until step 27; with
-the engine's own SSA discard on (`r__ssa_discard 3.5`) that distance keeps under
-5 k triangles of the whole level, and the tree layer is a few pixels. 0.60 x is
-the measured middle ground where the level fills the frame and the near trees
-survive the discard at all; making a real forest visible needs a much closer
-camera and per-visual MT0 draws (STATUS step 27).
+| input | action |
+|---|---|
+| left stick / D-pad left-right | rotate orbit angle |
+| left stick / D-pad up-down | raise/lower camera (height 0.05..1.50 x radius) |
+| right stick Y | zoom in/out (radius 0.08..0.90 x extent) |
+| L1/L2 / R1/R2 | zoom out / in |
+| Square | toggle auto-orbit |
+| Cross | reset to angle 0, radius 0.45 x extent, height 0.45 x radius, auto-orbit on |
+| Start | exit the demo immediately |
+
+The first manual camera input turns auto-orbit off and marks the run
+interactive, which skips the 60 s auto-exit; Start still exits cleanly. With no
+controller connected, the old auto-orbit behaviour is unchanged.
+
+Cost: still an orbit camera around a fixed centre, not free flight, a player
+camera, collision or a level start point. At the closest zoom the whole level
+and trees are submitted (about 4.7 k draws / 2.19 M triangles, 13-20 fps
+measured) because there is still no sector/portal or per-visual MT0 culling;
+the default orbit is unaffected.
 
 Replaced by: the player camera through the ported input and `CLevel` code.
 

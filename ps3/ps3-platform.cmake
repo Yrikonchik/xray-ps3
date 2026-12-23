@@ -399,6 +399,7 @@ function(ps3_add_demo)
         rsx
         gcm_sys
         sysutil
+        io
         lv2
         rt
         m

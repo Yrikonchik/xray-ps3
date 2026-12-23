@@ -39,8 +39,9 @@
  *      step 44); strict-sorted def_trans* items go back-to-front by distance,
  *      non-strict wallmarkblend/lightplanes go first by SSA (STATUS step 56).
  *      The level fragment program outputs the diffuse alpha.
- *  10. the camera orbits the level's own bounding box and the program exits
- *      after kDemoSeconds.
+ *  10. the camera orbits the level's own bounding box (auto-orbit, or PS3 pad
+ *      control: rotate/height/zoom/reset/quit); an untouched run exits after
+ *      kDemoSeconds, an interacted run exits on Start (STATUS step 59).
  *
  * Deliberately not done yet (each is a later step, see docs/ps3/DEMO.md):
  *   - backface culling (both faces are drawn),
@@ -64,6 +65,7 @@
  */
 #include <ppu-types.h>
 
+#include <io/pad.h>
 #include <rsx/rsx.h>
 #include <sys/process.h>
 #include <sysutil/sysutil.h>
@@ -292,6 +294,21 @@ constexpr u32 kFragmentConstantCount = kDrawableGroupCount;
  * times as many tree instances survive the discard as at 0.60 x. */
 constexpr float kOrbitFactor = 0.45f;
 
+/* PS3-DEMO: 59 - controllable orbit camera with the PS3 pad. An untouched run
+ * keeps the old automatic orbit (0.25 rad/s) and 60 s exit, so screenshot and
+ * automated runs are unchanged. Any camera control takes over manually and
+ * keeps the demo alive until Start. */
+constexpr float kOrbitAutoSpeed = 0.25f;
+constexpr float kOrbitTurnSpeed = 1.4f;    // rad/s at full left-stick X
+constexpr float kOrbitHeightSpeed = 0.7f;  // height_factor per second at full Y
+constexpr float kOrbitZoomSpeed = 1.2f;    // log-radius per second at full Y
+constexpr float kOrbitMinFactor = 0.08f;   // closest orbit: 0.08 x extent
+constexpr float kOrbitMaxFactor = 0.90f;   // farthest orbit: 0.90 x extent
+constexpr float kOrbitMinHeight = 0.05f;   // eye height in units of orbit radius
+constexpr float kOrbitMaxHeight = 1.50f;
+constexpr float kOrbitInitialHeight = 0.45f;
+constexpr float kPadDeadzone = 0.18f;
+
 /* PS3-DEMO: 12 - a hard cap on tree instances, independent of the engine's SSA
  * rule (which is shared code and applies where a draw is one visual). The cap is
  * the demo's safety net for the frame budget, not engine behaviour: at the 0.6 x
@@ -467,6 +484,16 @@ std::FILE* g_log = nullptr;
 std::string g_log_path;
 #endif
 
+/* PS3-DEMO: 59 - pad state. ioPadGetData fills padData only on a change; keep
+ * the last non-empty report so held buttons/sticks stay active between events. */
+bool g_pad_initialized = false;
+bool g_pad_connected = false;
+s32 g_pad_port = -1;
+padData g_pad_state = {};
+u32 g_pad_buttons = 0;
+u32 g_pad_prev_buttons = 0;
+u32 g_pad_log_tick = 0;
+
 /* --- logging ------------------------------------------------------------ */
 
 void emit(const char* format, ...)
@@ -495,6 +522,212 @@ void emit(const char* format, ...)
 void trace(const char* step)
 {
     emit("[ps3] >> %lu ms: %s\n", (unsigned long)SDL_GetTicks(), step);
+}
+
+/* --- PS3 pad input and the controllable orbit camera (STATUS step 59) --- */
+
+struct CameraOrbit
+{
+    float angle = 0.0f;
+    float radius_factor = kOrbitFactor;
+    float height_factor = kOrbitInitialHeight;
+    bool auto_orbit = true;
+    bool interactive = false;
+};
+
+u32 pad_button_mask(const padData& pad)
+{
+    u32 mask = 0;
+    if (pad.BTN_LEFT) mask |= PAD_CTRL_LEFT;
+    if (pad.BTN_DOWN) mask |= PAD_CTRL_DOWN;
+    if (pad.BTN_RIGHT) mask |= PAD_CTRL_RIGHT;
+    if (pad.BTN_UP) mask |= PAD_CTRL_UP;
+    if (pad.BTN_START) mask |= PAD_CTRL_START;
+    if (pad.BTN_R3) mask |= PAD_CTRL_R3;
+    if (pad.BTN_L3) mask |= PAD_CTRL_L3;
+    if (pad.BTN_SELECT) mask |= PAD_CTRL_SELECT;
+    if (pad.BTN_SQUARE) mask |= PAD_CTRL_SQUARE;
+    if (pad.BTN_CROSS) mask |= PAD_CTRL_CROSS;
+    if (pad.BTN_CIRCLE) mask |= PAD_CTRL_CIRCLE;
+    if (pad.BTN_TRIANGLE) mask |= PAD_CTRL_TRIANGLE;
+    if (pad.BTN_R1) mask |= PAD_CTRL_R1;
+    if (pad.BTN_L1) mask |= PAD_CTRL_L1;
+    if (pad.BTN_R2) mask |= PAD_CTRL_R2;
+    if (pad.BTN_L2) mask |= PAD_CTRL_L2;
+    return mask;
+}
+
+float pad_deadzone(float value)
+{
+    const float magnitude = std::fabs(value);
+    if (magnitude <= kPadDeadzone)
+        return 0.0f;
+    const float scaled = (magnitude - kPadDeadzone) / (1.0f - kPadDeadzone);
+    return value < 0.0f ? -scaled : scaled;
+}
+
+float pad_axis(u32 raw)
+{
+    float value = ((float)raw - 128.0f) / 127.0f;
+    if (value < -1.0f)
+        value = -1.0f;
+    if (value > 1.0f)
+        value = 1.0f;
+    return pad_deadzone(value);
+}
+
+bool init_pad()
+{
+    const s32 result = ioPadInit(7);
+    if (result != 0)
+    {
+        emit("[ps3] pad: ioPadInit(7) failed (%d)\n", (int)result);
+        return false;
+    }
+    g_pad_initialized = true;
+    emit("[ps3] pad: ioPadInit(7) ok, waiting for a controller\n");
+    return true;
+}
+
+void poll_pad()
+{
+    if (!g_pad_initialized)
+        return;
+
+    padInfo info = {};
+    if (ioPadGetInfo(&info) != 0)
+        return;
+
+    s32 port = -1;
+    for (u32 i = 0; i < MAX_PADS; ++i)
+    {
+        if (info.status[i])
+        {
+            port = (s32)i;
+            break;
+        }
+    }
+    if (port < 0)
+    {
+        if (g_pad_connected)
+        {
+            emit("[ps3] pad: controller disconnected\n");
+            g_pad_connected = false;
+            g_pad_port = -1;
+            g_pad_state = {};
+            g_pad_buttons = 0;
+            g_pad_prev_buttons = 0;
+        }
+        return;
+    }
+
+    if (!g_pad_connected || g_pad_port != port)
+    {
+        g_pad_connected = true;
+        g_pad_port = port;
+        g_pad_state = {};
+        g_pad_buttons = 0;
+        g_pad_prev_buttons = 0;
+        ioPadClearBuf((u32)port);
+        emit("[ps3] pad: controller connected on port %d\n", (int)port);
+    }
+
+    padData fresh = {};
+    if (ioPadGetData((u32)port, &fresh) == 0 && fresh.len != 0)
+    {
+        g_pad_state = fresh;
+        g_pad_buttons = pad_button_mask(fresh);
+    }
+}
+
+/* Applies one frame of camera input; returns false when Start asks to exit. */
+bool update_camera_orbit(CameraOrbit& camera, float dt, u32 now_ms)
+{
+    float yaw = 0.0f;
+    float height = 0.0f;
+    float zoom = 0.0f;
+    bool quit = false;
+
+    if (g_pad_connected)
+    {
+        const padData& pad = g_pad_state;
+        const u32 pressed = g_pad_buttons & ~g_pad_prev_buttons;
+        g_pad_prev_buttons = g_pad_buttons;
+
+        /* Raw PS3 sticks are 0..255 with 128 centred; up is 0, so negate V. */
+        const float lx = pad_axis((u32)pad.ANA_L_H);
+        const float ly = -pad_axis((u32)pad.ANA_L_V);
+        const float ry = -pad_axis((u32)pad.ANA_R_V);
+        yaw = lx;
+        height = ly;
+        zoom = ry;
+
+        if (g_pad_buttons & PAD_CTRL_RIGHT) yaw += 1.0f;
+        if (g_pad_buttons & PAD_CTRL_LEFT) yaw -= 1.0f;
+        if (g_pad_buttons & PAD_CTRL_UP) height += 1.0f;
+        if (g_pad_buttons & PAD_CTRL_DOWN) height -= 1.0f;
+        if (g_pad_buttons & (PAD_CTRL_R1 | PAD_CTRL_R2)) zoom += 1.0f;
+        if (g_pad_buttons & (PAD_CTRL_L1 | PAD_CTRL_L2)) zoom -= 1.0f;
+
+        yaw = std::max(-1.0f, std::min(1.0f, yaw));
+        height = std::max(-1.0f, std::min(1.0f, height));
+        zoom = std::max(-1.0f, std::min(1.0f, zoom));
+
+        if (yaw != 0.0f || height != 0.0f || zoom != 0.0f)
+        {
+            if (camera.auto_orbit)
+            {
+                camera.auto_orbit = false;
+                emit("[ps3] pad: manual camera control, auto-orbit off\n");
+            }
+            camera.interactive = true;
+        }
+
+        if (pressed & PAD_CTRL_SQUARE)
+        {
+            camera.auto_orbit = !camera.auto_orbit;
+            camera.interactive = true;
+            emit("[ps3] pad: auto-orbit %s\n", camera.auto_orbit ? "on" : "off");
+        }
+        if (pressed & PAD_CTRL_CROSS)
+        {
+            camera.angle = 0.0f;
+            camera.radius_factor = kOrbitFactor;
+            camera.height_factor = kOrbitInitialHeight;
+            camera.auto_orbit = true;
+            camera.interactive = true;
+            emit("[ps3] pad: camera reset\n");
+        }
+        if (pressed & PAD_CTRL_START)
+        {
+            emit("[ps3] pad: Start pressed, exiting\n");
+            quit = true;
+        }
+
+        if ((yaw != 0.0f || height != 0.0f || zoom != 0.0f) &&
+            now_ms - g_pad_log_tick >= 1000)
+        {
+            emit("[ps3] pad: L(%u,%u) R(%u,%u) -> yaw %.2f height %.2f zoom %.2f; "
+                 "camera angle %.1f deg, radius %.2f x extent, height %.2f x radius, auto %d\n",
+                (unsigned)pad.ANA_L_H, (unsigned)pad.ANA_L_V, (unsigned)pad.ANA_R_H,
+                (unsigned)pad.ANA_R_V, yaw, height, zoom, camera.angle * 180.0f / 3.14159265f,
+                camera.radius_factor, camera.height_factor, camera.auto_orbit ? 1 : 0);
+            g_pad_log_tick = now_ms;
+        }
+    }
+    else
+    {
+        g_pad_prev_buttons = 0;
+    }
+
+    if (camera.auto_orbit)
+        camera.angle += kOrbitAutoSpeed * dt;
+    camera.angle += yaw * kOrbitTurnSpeed * dt;
+    camera.height_factor = std::max(kOrbitMinHeight,
+        std::min(kOrbitMaxHeight, camera.height_factor + height * kOrbitHeightSpeed * dt));
+    camera.radius_factor = std::max(kOrbitMinFactor,
+        std::min(kOrbitMaxFactor, camera.radius_factor * std::exp(-zoom * kOrbitZoomSpeed * dt)));
+    return !quit;
 }
 
 void open_log()
@@ -3708,6 +3941,11 @@ void maybe_take_screenshots(u64 frame, double seconds, double angle_degrees)
 int demo_exit(int code)
 {
     emit("[ps3] demo exiting with %d\n", code);
+    if (g_pad_initialized)
+    {
+        ioPadEnd();
+        g_pad_initialized = false;
+    }
     if (g_context != nullptr)
     {
         gcmSetWaitFlip(g_context);
@@ -3741,6 +3979,7 @@ int main()
         return 1;
 
     sysUtilRegisterCallback(0, sysutil_callback, nullptr);
+    init_pad();
     set_render_target(g_current_frame_buffer);
 
     /* Show something immediately: reading 57 MB of level.geom takes seconds. */
@@ -3783,10 +4022,12 @@ int main()
     float extent = 0.0f;
     for (int axis = 0; axis < 3; ++axis)
         extent = std::max(extent, bbox_max[axis] - bbox_min[axis]);
-    const float orbit_radius = extent * kOrbitFactor;
+    const float initial_orbit_radius = extent * kOrbitFactor;
 
     emit("[ps3] camera: centre (%.1f %.1f %.1f), extent %.1f, orbit %.1f\n", center[0], center[1], center[2],
-        extent, orbit_radius);
+        extent, initial_orbit_radius);
+    emit("[ps3] camera: pad controls: left stick/d-pad rotate+height, right stick Y zoom, "
+         "L1/L2 zoom out, R1/R2 zoom in, Cross reset, Square auto-orbit, Start exit\n");
 
     /* PS3-DEMO: 19 - the same weather_09 density/colour with the demo's view
      * distance (2 x the level extent); see the constants above for the probe. */
@@ -3809,18 +4050,32 @@ int main()
     u64 draw_us = 0;
     u64 flip_us = 0;
     u32 draw_frames = 0;
+    CameraOrbit camera;
+    u32 last_camera_tick = start;
 
     while (g_running)
     {
         sysUtilCheckCallback();
+        poll_pad();
 
-        const float seconds = (float)(SDL_GetTicks() - start) / 1000.0f;
-        if (seconds >= (float)kDemoSeconds)
+        const u32 frame_tick = SDL_GetTicks();
+        const float seconds = (float)(frame_tick - start) / 1000.0f;
+        if (!camera.interactive && seconds >= (float)kDemoSeconds)
             break;
 
-        /* PS3-DEMO: 5 - a fixed orbit, no input, no player. */
-        const float angle = seconds * 0.25f;
-        const float eye[3] = {center[0] + std::cos(angle) * orbit_radius, center[1] + orbit_radius * 0.45f,
+        float dt = (float)(frame_tick - last_camera_tick) / 1000.0f;
+        last_camera_tick = frame_tick;
+        if (dt < 0.0f)
+            dt = 0.0f;
+        if (dt > 0.1f)
+            dt = 0.1f;
+        if (!update_camera_orbit(camera, dt, frame_tick))
+            break;
+
+        const float orbit_radius = extent * camera.radius_factor;
+        const float angle = camera.angle;
+        const float eye[3] = {center[0] + std::cos(angle) * orbit_radius,
+            center[1] + orbit_radius * camera.height_factor,
             center[2] + std::sin(angle) * orbit_radius};
         const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
         float fog_plane[4];
