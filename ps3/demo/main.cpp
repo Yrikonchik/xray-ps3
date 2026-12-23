@@ -318,10 +318,11 @@ constexpr float kPadDeadzone = 0.18f;
 constexpr float kTreeMaxDistance = 2000.0f;
 
 /* PS3-DEMO: 26 - static tree bake budget and the baked vertex layout. The
- * budget is RSX memory for baked vertices (the index buffer is <=1.1 MiB
- * extra); 16 MiB is about 6 % of RSX and leaves ~55 MiB free on l01_escape
- * (STATUS step 68/69). Vertex: world position 3f, diffuse UV 2f, prelit R1
- * flora colour 3f = 32 bytes; the existing tree.fcg consumes it unchanged. */
+ * budget is RSX memory for baked vertices; the per-instance u16 index buffer
+ * adds 2,086 KiB for the l01_escape selection (16,348 KiB vertices), so the
+ * total step is ~18 MiB and leaves ~53 MiB of the 256 MiB RSX free (STATUS
+ * step 69). Vertex: world position 3f, diffuse UV 2f, prelit R1 flora colour
+ * 3f = 32 bytes; the existing tree.fcg consumes it unchanged. */
 constexpr std::size_t kTreeBakeBudgetBytes = 16u * 1024u * 1024u;
 struct BakedTreeVertex
 {

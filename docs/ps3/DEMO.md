@@ -815,10 +815,15 @@ selected model group. Unbaked instances keep the old per-instance path.
 
 Host prediction (step 68, Morton order): default-orbit tree draws 488 -> 399,
 close zoom ~2,000 -> 643-940 tree draws at the 16 MiB budget, with tree
-triangle counts unchanged (0.33 M default / 0.56-0.93 M close). The bake
-uses <=1.1 MiB extra for baked indices. Shader blobs: new
+triangle counts unchanged (0.33 M default / 0.56-0.93 M close). The budget
+covers vertices; per-instance u16 baked indices add a few MiB (the 16 MiB
+selection: 79 groups / 3,022 instances / 16,348 KiB vertices + 2,086 KiB
+indices = ~18 MiB total, leaving ~53 MiB RSX free). Shader blobs: new
 `tree_baked_vpo` 752 B, `demo_shaders.c` regenerated; existing demo/tree/sky
-blobs unchanged. Hardware verification is pending.
+blobs unchanged. Default-orbit hardware run (snapshot 18:29:51): 79 groups /
+3,022 baked + 1,488 unbaked instances, 1,923 frames / 60 s, draw loop
+4.21-4.69 ms (4.55-5.04 ms before), 634-663 binds, unchanged vblank/flip
+pattern, exit 0, screenshots intact. Close-zoom check pending.
 
 Replaced by: the engine's real instance/batch/LOD renderer once `xrRender` is
 ported; the static bake is a `ps3-demo` shortcut for the small MT7/MT11

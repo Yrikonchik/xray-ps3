@@ -6110,7 +6110,9 @@ coarsest MT11 window's `num_verts` (MT7 uses its full `v_count`): **2,337,802
 vertices** across all instances. At a 32-byte baked vertex layout (world pos
 3f + diffuse uv 2f + prelit colour 3f) that is 71.3 MiB for every instance;
 a 32 MiB budget selects the 94 highest draw-savings/MiB models (3,722
-instances) and needs <=1.1 MiB of u16 baked indices.
+instances). The budget covers vertices; the per-instance u16 baked indices
+add extra (the 16 MiB selection below is 3,022 instances / 1,068,276 indices
+= 2,086 KiB, not the 1.1 MiB unique-model tree index buffer).
 
 Predicted per-instance culling + coalesced runs (the same SSA/frustum tests
 as now, one draw per contiguous run of visible instances in Morton order):
@@ -6128,8 +6130,9 @@ as now, one draw per contiguous run of visible instances in Morton order):
 Triangle counts are unchanged by run coalescing (default 0.33 M, close
 0.56-0.93 M tree triangles); only draw calls/binds fall. Current RSX use is
 about 184.5 MiB of 256 (geometry 50.5 + textures 100.2 + detail 22.7 + sky
-0.75 + display 10.5). A 32 MiB vertex budget (+ <=1.1 MiB indices) leaves
-~39 MiB RSX free. Proposed step 69: bake the top 32 MiB of models into one
+0.75 + display 10.5). A 32 MiB vertex budget plus ~2.5 MiB of indices would
+leave ~37 MiB RSX free; the actual 16 MiB step below adds 16,348 KiB vertices
++ 2,086 KiB indices and leaves ~53 MiB free. Proposed step 69: bake the top 32 MiB of models into one
 static vertex/index buffer with precomputed R1 lighting, add a small
 `tree_baked.vcg` vertex program that reuses the existing `tree.fcg`, and draw
 visible runs per model (material binds once per model group); unbaked models
@@ -6171,8 +6174,24 @@ still targets the high-value small tree/prop models.
     `vertexTexCoord`, `vertexColor`), logging `shaders: tree baked vp ...`.
 - Host: `geom-selftest` passes; package debug build: `ps3_demo.gnpdrm.pkg`
   **779,120 B** (+16,448 B), `USRDIR/EBOOT.BIN` **763,504 B** (+16,448 B).
-  Expected logs: `shaders: tree baked vp microcode ...; attribs position 0
-  texcoord 8 color 9`, `tree bake: N groups, N instances, ... KiB vertex +
-  ... KiB index of 16384 KiB budget`, `trees: N unbaked instances, N baked
-  instances in N groups`.
-- Hardware verification pending (default orbit and close zoom).
+  Logs: `shaders: tree baked vp microcode ...; attribs position 0 texcoord 8
+  color 9`, `tree bake: N groups, N instances, ... KiB vertex + ... KiB index
+  of 16384 KiB budget`, `trees: N unbaked instances, N baked instances in N
+  groups`.
+
+### Hardware verification (step 69 default orbit, 2026-12-23 snapshot 18:29:51)
+
+- `shaders: tree baked vp microcode 368 bytes; attribs position 0 texcoord 8
+  color 9`
+- `tree bake: 79 groups, 3022 instances, 523147 vertices (16348 KiB),
+  1068276 indices (2086 KiB); 16348 KiB vertex + 2086 KiB index of 16384 KiB
+  budget` (16,348 KiB = 15.96 MiB + 2.04 MiB indices = 18.0 MiB total; actual
+  RSX headroom ~53 MiB, corrected from the initial estimate of <=1.1 MiB
+  indices, which counted unique model indices rather than per-instance ones).
+- `trees: 1488 unbaked instances, 3022 baked instances in 79 groups`
+- 60 s untouched default orbit: 1,923 frames, exit 0, 11 reports 23.7-48.8 fps
+  (avg 32.3), 1,106-1,393 draws, 0.69-0.95 M triangles, 634-663 texture binds,
+  draw loop **4.21-4.69 ms** (step 67: 4.55-5.04 ms, step 66: 4.68-5.15 ms),
+  flip 16.20-28.84 ms (same pre-existing vblank/flip pattern). Default-orbit
+  frames/colour are intact (frame_30 / degree_90 / degree_180 screenshots
+  fetched). Close-zoom run still pending for the larger tree-draw reduction.
