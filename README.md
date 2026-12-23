@@ -73,7 +73,7 @@ shortcuts, and measured history.
 | `ps3/` | PS3 platform layer, stubs, geometry/texture readers, demo, tests |
 | `cmake/ps3-toolchain.cmake` | CMake cross-compilation toolchain for `ppu-g++` |
 | `tools/` | Host-side self-tests, level verifier, shader rebuild and smoke scripts |
-| `docs/ps3/` | Running status log, branch rules, demo shortcut list |
+| `docs/ps3/` | Running status log, branch rules, demo shortcut list, ideas portfolio (`IDEAS.md`) |
 | `build/` | Local build output (ignored, not in the repository) |
 
 ### The `openxray` submodule

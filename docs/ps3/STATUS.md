@@ -6195,3 +6195,24 @@ still targets the high-value small tree/prop models.
   flip 16.20-28.84 ms (same pre-existing vblank/flip pattern). Default-orbit
   frames/colour are intact (frame_30 / degree_90 / degree_180 screenshots
   fetched). Close-zoom run still pending for the larger tree-draw reduction.
+
+
+### Hardware verification (step 69 close-zoom orbit, 2026-12-23 snapshot 18:41:50)
+
+Close-up orbit run (zoom to 0.08 x, height 0.05, manual + Square auto-orbit,
+Start exit after 2,186 frames, exit 0):
+
+- Same bake log: `79 groups, 3022 instances, 523147 vertices (16348 KiB),
+  1068276 indices (2086 KiB)`; `1488 unbaked instances`.
+- 20 reports: **13.6-28.1 fps** (avg 21.8), 2,012-2,872 draws, 0.85-1.38 M
+  triangles, 692-778 texture binds, **draw loop 4.97-14.44 ms** (step 67
+  close-zoom was 12.76-43.04 ms with the same fps range/average), flip
+  16-20 ms; the FPS remains bounded by the pre-existing vblank/GPU pattern
+  while the CPU draw loop dropped substantially. Fetched close-up screenshots
+  intact.
+- The 16 MiB budget catches the small props/trunks (79 models); the remaining
+  1,488 unbaked instances are mostly larger leaf models and stay per-instance.
+  `docs/ps3/IDEAS.md` now keeps the memory-reclaim / performance portfolio,
+  including rebuilding the original tree buffers for unbaked models (~0.75 MiB
+  with this selection, up to 11.7 MiB if all models are baked), compacting the
+  baked vertex format, lazy detail/texture residency and render-target budgets.

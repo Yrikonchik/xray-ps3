@@ -823,7 +823,10 @@ indices = ~18 MiB total, leaving ~53 MiB RSX free). Shader blobs: new
 blobs unchanged. Default-orbit hardware run (snapshot 18:29:51): 79 groups /
 3,022 baked + 1,488 unbaked instances, 1,923 frames / 60 s, draw loop
 4.21-4.69 ms (4.55-5.04 ms before), 634-663 binds, unchanged vblank/flip
-pattern, exit 0, screenshots intact. Close-zoom check pending.
+pattern, exit 0, screenshots intact. Close-up orbit run (snapshot 18:41:50):
+2,186 frames, exit 0, 13.6-28.1 fps (avg 21.8), 2,012-2,872 draws, 692-778
+binds, **draw loop 4.97-14.44 ms** (down from 12.76-43.04 ms without the
+bake), screenshots intact.
 
 Replaced by: the engine's real instance/batch/LOD renderer once `xrRender` is
 ported; the static bake is a `ps3-demo` shortcut for the small MT7/MT11
