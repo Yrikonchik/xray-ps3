@@ -710,10 +710,12 @@ position and `eye_position`, like `lmap_dt.vs`; the fragment program samples
 detail receive `dt_mul = 0, dt_add = 0.5`, so `detail * 2 = 1` (the `lmap.ps`
 result) and the shader skips the detail fetch.
 
-On `l01_escape` 201 of the level's MT0/MT2 shader entries have a diffuse
-association (26 distinct detail maps, 14.67 MiB RSX linear layout, scales
-1-144); the 6 tree associations (`trees_det1/2`) are not uploaded because the
-tree pass uses its own shader pair and does not sample detail yet. The maps
+On `l01_escape` 254 of the 396 level shader entries have a diffuse association
+in `textures.ltx` (494 of 751 frame draws); the MT0/MT2 pass uploads 27 detail
+maps (22.16 MiB RSX linear layout, scales 1-144; 26 maps are the level's own
+and `trees_det1` comes from a prop texture association). The tree pass uses
+its own shader pair and does not sample detail yet, so the remaining tree
+association (`trees_det2`) stays unloaded. The maps
 are loaded through `$game_textures$` like the sky cube and kept outside
 `g_textures` so the level texture budget line stays comparable. `Draw` and
 `TransparentItem` carry a `detail_texture` index and `detail_scale`; the draw
@@ -730,14 +732,15 @@ demo uses `0.2 x the level extent` (~484 m for `l01_escape`), like the fog
 distance in entry 19; the default 0.45 orbit's nearest terrain is ~863 m, so
 it stays neutral there. This is a demo scale of the engine formula.
 
-Cost: 14.67 MiB RSX memory for the MT0/MT2 detail maps, one extra sampler
-unit, two vertex interpolants (`TEXCOORD3` UV and `TEXCOORD4` fade), shader
-blob growth (vpo 448 -> 736 B, fpo 640 -> 848 B) and extra detail-map binds
-when the material changes. Tree detail (`tree_wave_dt.vs` + two maps) is
-deferred to a later step. Default orbit was 59.9 fps with the terrain-only
-detail pass (hardware snapshot 17:02:35: 1,140 draws / 739,283 triangles,
-3.42-4.17 ms draw loop); close zoom was 19-30 fps. Step-66 hardware result is
-pending.
+Cost: 22.16 MiB RSX memory for the 27 MT0/MT2 detail maps (net +18.2 MiB over
+the old single terrain map), one extra sampler unit, two vertex interpolants
+(`TEXCOORD3` UV and `TEXCOORD4` fade), shader blob growth (vpo 448 -> 736 B,
+fpo 640 -> 848 B) and extra detail-map binds when the material changes. Tree
+detail (`tree_wave_dt.vs`) is deferred to a later step. Hardware run (snapshot
+17:27:37) loaded 27/27 maps with 0 missing and no OOM, marked 494 of 751 draws
+with detail, and ran clean at close zoom: 17.7-33.9 fps (avg 29.1), 668-748
+texture binds per frame, screenshots intact. No clean default-orbit baseline
+was captured in that session.
 
 Replaced by: the engine's `.thm`/`texture_detail` association table,
 `CBlender_Compile`'s `bDetail` path and the full R1 shader set once

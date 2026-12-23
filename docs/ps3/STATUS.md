@@ -5947,9 +5947,11 @@ xrCore-free parser:
 Host measurement against the SDK table and the demo's 303 used textures:
 - 207 diffuse-detail associations (201 MT0/MT2 + 6 tree textures); 28 distinct
   detail maps (26 level-pass maps + `trees\trees_det1/2`).
-- 26 level-pass detail maps: **14.67 MiB** DDS data / **14.67 MiB** RSX linear
-  layout; 28 including tree maps: 15.04 MiB. Scales used: 1, 2, 3, 4, 6, 8,
-  12, 144.
+- 26 level-pass detail maps: **14.67 MiB** stored DDS data / **22.09 MiB**
+  (22,623 KiB) RSX linear layout (the RSX layout pads every mip row to the
+  level-0 pitch); 27 uploaded maps including a `trees_det1` association used
+  by a level prop: 22.16 MiB; all 28 including unused `trees_det2`: 22.66 MiB.
+  Scales used: 1, 2, 3, 4, 6, 8, 12, 144.
 - The tree shader has its own R1 detail variant (`tree_wave_dt.vs`); the demo
   tree pass does not sample detail yet, so step 66 uploads only the 26
   level-pass maps and leaves tree detail for a later step.
@@ -5977,11 +5979,32 @@ is deliberately left for later because the tree pass has its own shader pair.
 - New logs to check on the next run:
   - `detail: textures.ltx parsed, N diffuse associations`
   - one `detail: <path> ... RSX offset ...` line per uploaded detail map
-  - `detail: 26/26 detail textures uploaded for N of 396 level shader entries
-    (15018 KiB RSX), 0 missing`
+  - `detail: 27/27 detail textures uploaded for 254 of 396 level shader
+    entries (about 22,687 KiB RSX), 0 missing`
   - `detail: N of 751 level draws carry a diffuse detail association`
   - `detail: demo fade range 483.5 m ...`
 - Hardware check pending: default orbit should stay 59.9 fps, close zoom should
   show detail on concrete/metal/wood/brick/stucco/props as well as terrain, and
-  memory should stay within the 256 MiB RSX budget (existing ~166 MiB + ~10.7
-  MiB new detail maps).
+  memory should stay within the 256 MiB RSX budget (the 27 maps are 22.16 MiB,
+  replacing the old single 4.0 MiB terrain map: net +18.2 MiB).
+
+
+### Hardware verification (step 66, 2026-12-23 snapshot 17:27:37)
+
+- `detail: textures.ltx parsed, 970 diffuse associations`
+- 27 detail maps loaded from `$game_textures$` (26 level maps + `trees_det1`
+  referenced by a level prop), `0 missing`:
+  `detail: 27/27 detail textures uploaded for 254 of 396 level shader entries
+  (22687 KiB RSX), 0 missing`. All RSX offsets allocated, no OOM; the old 4.0
+  MiB terrain detail map was replaced by the set, net +18.2 MiB.
+- `detail: 494 of 751 level draws carry a diffuse detail association`
+  (the remaining draws have no association in `textures.ltx` or are
+  transparent/missing maps).
+- `detail: demo fade range 483.5 m (0.2 x extent; engine r__dtex_range 50 m)`
+- Run completed cleanly (5,135 frames, exit 0); screenshots fetched, scene
+  intact. The user's full run was at close zoom (the first 5 s window already
+  contains pad zoom), 35 reports: **17.7-33.9 fps**, average 29.1, 1,796-2,903
+  draws, 0.75-1.51 M triangles, **668-748 texture binds** per frame (up from
+  415-475 with terrain detail only, as expected from per-material detail map
+  switches), draw loop 9.73-30.48 ms. No clean default-orbit 60 s baseline was
+  captured in this session.
