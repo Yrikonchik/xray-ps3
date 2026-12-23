@@ -219,9 +219,13 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 
 Other targets built by the same configuration:
 `ps3_xrcore_link_test`, `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
-`ps3_tex_test`, `ps3_audio_test`. `ps3_audio_test` is a standalone PSL1GHT
-libaudio bring-up program (440 Hz stereo sine, logs to
-`/dev_hdd0/tmp/ps3_audio_test.log`); it does not depend on xrCore or RSX.
+`ps3_tex_test`, `ps3_audio_test`, `ps3_audio_mix_test`. `ps3_audio_test` is a
+standalone PSL1GHT libaudio bring-up program (440 Hz stereo sine, logs to
+`/dev_hdd0/tmp/ps3_audio_test.log`); `ps3_audio_mix_test` resamples a 24 kHz
+mono PCM16 source through `PcmVoice`/`PcmRing` into the 48 kHz stereo sink and
+logs to `/dev_hdd0/tmp/ps3_audio_mix_test.log`. Neither depends on xrCore or
+RSX.
+
 Building the entire OpenXRay game target is not expected to succeed yet:
 `xrEngine`/`xrSound` still depend on unported libraries and are not part of the
 current milestone.

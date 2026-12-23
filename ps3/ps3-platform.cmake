@@ -472,10 +472,31 @@ function(ps3_add_audio_test)
     ps3_package_executable(ps3_audio_test "xrAudio test" "AUDIOTST1")
 endfunction()
 
+# --- audio mixer bring-up test (milestone 6, audio phase 3b) ----------------
+# Feeds a 24 kHz mono PCM16 LE source through PcmVoice/PcmRing into libaudio
+# and logs event/underrun/timing counters.
+function(ps3_add_audio_mix_test)
+    add_executable(ps3_audio_mix_test "${PS3_PLATFORM_DIR}/audiotest/mix_main.cpp")
+
+    target_link_libraries(ps3_audio_mix_test PRIVATE
+        ps3audio
+        ps3compat
+        audio
+        lv2
+        rt
+        m
+    )
+
+    target_compile_options(ps3_audio_mix_test PRIVATE -Wall -Wextra)
+
+    ps3_package_executable(ps3_audio_mix_test "xrAudio mix test" "AUDIOMIX1")
+endfunction()
+
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
 cmake_language(DEFER CALL ps3_add_geom_test)
 cmake_language(DEFER CALL ps3_add_tex_test)
 cmake_language(DEFER CALL ps3_add_audio_test)
+cmake_language(DEFER CALL ps3_add_audio_mix_test)
 cmake_language(DEFER CALL ps3_add_demo)

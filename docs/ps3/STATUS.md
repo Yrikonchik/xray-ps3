@@ -6560,3 +6560,25 @@ object is unused by the test and not linked in). No changes to `xrSound` yet.
 Note: the full `xrSound` target does not build on PS3 at this point -
 `xrCDB/ISpatial_q_ray.cpp` still includes `<xmmintrin.h>` - so the next backend
 slice needs either a standalone compile check or that prerequisite handled.
+
+## 2026-12-23 - Milestone 6, step 74: standalone mixer -> libaudio hardware test (audio phase 3b)
+
+Added `ps3/audiotest/mix_main.cpp` (`ps3_audio_mix_test`, app id `AUDIOMIX1`)
+to exercise the phase-3a mixer contract on real libaudio hardware before wiring
+`xrSound`:
+
+- 24 kHz mono PCM16 little-endian source stream, 512 frames per generated block
+  (440 Hz sine, amplitude 0.5), processed by `PcmVoice` (gain 0.5, 48 kHz stereo
+  output, cross-block interpolation) into `PcmRing`;
+- the ring prefills the 8-block port, then writes one block per libaudio notify
+  event for 600 event blocks (~3.2 s expected at 48 kHz), logging return codes,
+  source blocks fed, empty waits, write failures, underruns and elapsed ms to
+  `/dev_hdd0/tmp/ps3_audio_mix_test.log` (USB/current-dir fallbacks);
+- CMake target `ps3_add_audio_mix_test`; README target list updated; no xrCore
+  or RSX dependency. Memory remains the 16 KiB port buffer plus one 512-frame
+  source block and 256-frame output block in main RAM.
+
+Build check on `master`: `ps3_audio_mix_test` builds and packages;
+`ps3_audio_mix_test.gnpdrm.pkg` **88,752 B**, `USRDIR/EBOOT.BIN` **73,136 B**.
+Hardware run is pending (upload/run, confirm tone and log event/underrun
+counters).
