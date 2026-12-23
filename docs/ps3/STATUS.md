@@ -5474,3 +5474,50 @@ or spawned anomaly/water object would need a separate render-to-texture +
 distortion pass. `docs/ps3/DEMO.md` entry 20 updated accordingly. No code or
 build change; default and debug packages unchanged (`748,336 B` / EBOOT
 `732,720 B`). Committed on `ps3-demo` as the following docs commit.
+
+## 2026-12-23 - Step 58: remove bring-up marker, readback and dead cull probe
+
+The bring-up aids that were only needed while the demo was being brought up
+were deleted, along with the shader constants that existed for the marker.
+
+### Change
+
+- Removed the magenta clip-space marker (`init_marker()`, its 4 KiB RSX block,
+  `MarkerVertex`, `g_marker_*`, `kMarker*`, the end-of-frame marker draw and the
+  frame-120 hook). The extra fragment-constant buffer it used is gone:
+  `kFragmentConstantCount` is now just the two colour groups, and the startup
+  log prints two offsets.
+- Removed the one-shot framebuffer readback (`report_framebuffer()`,
+  `kReadbackFrame`, the frame-30 hook, its frustum-culling count and the
+  now-unused `Frustum`/`VisualBox`/`g_visual_boxes` code and `gpu_alloc` address
+  tracking).
+- Removed the disabled culling-probe code (`kCullProbe*`, `g_draw_stride`,
+  `g_cull_mode`, `g_front_face`, probe branches in the main loop). Culling stays
+  off and the front face stays CCW, as closed in step 38.
+- Removed `flatColour` and `tint` from `ps3/demo/shaders/demo.fcg` and the
+  marker fog-skip lerp; the level fragment program is now just
+  `diffuse * sun * hemi` plus the weather fog. Regenerated `demo_shaders.c`:
+  level `fp` microcode dropped from **544 B to 368 B** (vertex unchanged at
+  144 B).
+- `docs/ps3/DEMO.md` entries 7, 8, 17 and 19 updated (7/8/17 marked closed and
+  deleted); optional debug screenshots remain, using `g_color_buffer` directly.
+
+### Verification
+
+- Hardware run of the debug package (`ps3_demo.gnpdrm.pkg` **744,944 B**,
+  EBOOT **729,328 B**, -3,392 B from step 56):
+  - log has no `marker`, `framebuffer`/readback, frustum or cull-phase lines;
+  - `shaders: vp microcode 144 bytes, fp microcode 368 bytes`;
+  - `shaders: fragment constant buffers ready (offsets 234302912 234302528)`;
+  - blend/sky/fog lines unchanged (`163 alpha ... 142 strict ...`).
+  - 2,256 frames / 60 s (step 56: 2,247); best reports 58.9/59.5 fps (step 56:
+    57.9/58.5); draw loop 3.91-4.06 ms (step 56: 4.09-4.23); no new glitches.
+  - Screenshot triggers ran normally; fetched PNGs show the scene with **no
+    magenta marker** and no regression.
+- Logs/PNGs fetched with `tools/ps3-fetch.py`; history rotated to last 3
+  snapshots. Local `build/ps3-openxray5` keeps `XRAY_PS3_SCREENSHOTS=ON`
+  (`frame:30,degree:90,degree:180`) and `XRAY_PS3_PKG_UPLOAD=ON`; CMake
+  defaults remain OFF.
+- Committed on `ps3-demo` as `470fc46` (plus this log entry). A local stub
+  branch `ps3-rsx-cgc` was created at this head for the later rsx-cgc toolchain
+  migration and is intentionally left untouched until that migration starts.
