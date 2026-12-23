@@ -213,7 +213,11 @@ int main()
     const bool started = tone._feedback() != nullptr;
 
     const u64 start = now_ms();
+    u64 previous_tick = start;
     u32 frames = 0;
+    u32 max_gap_ms = 0;
+    u32 gaps_over_30 = 0;
+    u32 gaps_over_40 = 0;
     bool emitter_finished = false;
     Fvector listener_pos;
     Fvector listener_dir;
@@ -225,6 +229,18 @@ int main()
     listener_right.set(1.0f, 0.0f, 0.0f);
     while (started && now_ms() - start < 3000)
     {
+        const u64 tick = now_ms();
+        if (frames != 0)
+        {
+            const u32 gap = (u32)(tick - previous_tick);
+            if (gap > max_gap_ms)
+                max_gap_ms = gap;
+            if (gap > 30)
+                ++gaps_over_30;
+            if (gap > 40)
+                ++gaps_over_40;
+        }
+        previous_tick = tick;
         GEnv.Sound->update(listener_pos, listener_dir, listener_up, listener_right);
         GEnv.Sound->render();
         ++frames;
@@ -236,8 +252,9 @@ int main()
         usleep(16 * 1000);
     }
     const u32 elapsed = (u32)(now_ms() - start);
-    emit("[ps3] sound: pumped %u frames in %u ms; emitter %s%s\n", (unsigned)frames, (unsigned)elapsed,
-        tone._feedback() ? "still-active" : "finished",
+    emit("[ps3] sound: pumped %u frames in %u ms; max gap %u ms, >30 ms %u, >40 ms %u; emitter %s%s\n",
+        (unsigned)frames, (unsigned)elapsed, (unsigned)max_gap_ms, (unsigned)gaps_over_30,
+        (unsigned)gaps_over_40, tone._feedback() ? "still-active" : "finished",
         emitter_finished ? "" : " (timeout/not started)");
 
     DefaultSoundScene->stop_emitters();
