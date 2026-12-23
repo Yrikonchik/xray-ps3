@@ -6099,3 +6099,39 @@ manual orbit + Square auto-orbit; Start exit after 4,363 frames, exit 0):
 - Fetched `degree_90` and `degree_180` close-up screenshots: tree cards and
   trunks render intact with no missing textures; `frame_30` default-orbit shot
   intact as well.
+
+## 2026-12-23 - Milestone 6, step 68: tree draw/bind budget measured on the host
+
+Before changing the tree path, measured the static-batching option on the real
+`l01_escape` tree data (all 4,510 MT7/MT11 instances, 176 models; 0 models
+have more than one shader/material, and every coarsest-window index is below
+its `num_verts` - 0 bad indices). Instance vertices can be compacted to the
+coarsest MT11 window's `num_verts` (MT7 uses its full `v_count`): **2,337,802
+vertices** across all instances. At a 32-byte baked vertex layout (world pos
+3f + diffuse uv 2f + prelit colour 3f) that is 71.3 MiB for every instance;
+a 32 MiB budget selects the 94 highest draw-savings/MiB models (3,722
+instances) and needs <=1.1 MiB of u16 baked indices.
+
+Predicted per-instance culling + coalesced runs (the same SSA/frustum tests
+as now, one draw per contiguous run of visible instances in Morton order):
+
+| budget | default orbit tree draws | close 90 | close 180 | close 0 |
+|---|---:|---:|---:|---:|
+| none (current) | 488 | 2,070 | 1,495 | 2,046 |
+| 8 MiB | 401 | 1,298 | 937 | 1,214 |
+| 16 MiB | 399 | 940 | 643 | 828 |
+| 24 MiB | 262 | 763 | 506 | 651 |
+| 32 MiB | 216 | 642 | 428 | 599 |
+| 48 MiB | 149 | 429 | 343 | 476 |
+| 64 MiB | 94 | 272 | 274 | 333 |
+
+Triangle counts are unchanged by run coalescing (default 0.33 M, close
+0.56-0.93 M tree triangles); only draw calls/binds fall. Current RSX use is
+about 184.5 MiB of 256 (geometry 50.5 + textures 100.2 + detail 22.7 + sky
+0.75 + display 10.5). A 32 MiB vertex budget (+ <=1.1 MiB indices) leaves
+~39 MiB RSX free. Proposed step 69: bake the top 32 MiB of models into one
+static vertex/index buffer with precomputed R1 lighting, add a small
+`tree_baked.vcg` vertex program that reuses the existing `tree.fcg`, and draw
+visible runs per model (material binds once per model group); unbaked models
+stay on the current per-instance path. This is a memory/architecture decision
+(32 MiB RSX + a new shader pair member), so it waits for confirmation.
