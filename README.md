@@ -36,7 +36,7 @@ through `2a8e51405` (see the newest `STATUS.md` entries for measured details).
 | 3. Video + RSX init, clear, flip | Done |
 | 4. Filesystem and `.db` archive reading (LZO1X) | Done |
 | 5. One level's geometry parsed and drawn on RSX | Done (`l01_escape`, 60 fps at the demo camera) |
-| 6. Everything else | In progress: textured/lit demo, trees, fog, transparency, sky; no audio, input, physics, AI, or full gameplay yet |
+| 6. Everything else | In progress: textured/lit demo, trees, fog, transparency, sky, pad-controlled orbit/free cameras; no audio, physics, AI, or full gameplay yet |
 
 What the demo does today:
 
@@ -51,6 +51,43 @@ What the demo does today:
   half-box sky UV projection, and uses the weather's real fog colour.
 - Stubs: minimal SDL2, LZO1X-1 compressor/decompressor (LZO 999 is a stub),
   empty OpenAL/Ogg/Vorbis/Theora targets, and the unported engine subsystems.
+
+## Demo controls (PS3 pad)
+
+`ps3_demo` starts in the automatic orbit camera. If no controller input arrives,
+it exits after 60 seconds (untouched/automated runs stay unchanged). The first
+manual input stops auto-orbit and keeps the demo running until **Start**.
+
+### Orbit camera (default)
+
+| Input | Action |
+|---|---|
+| Left stick / D-pad left-right | Rotate orbit angle |
+| Left stick / D-pad up-down | Raise/lower camera |
+| Right stick Y | Zoom in/out |
+| L1/L2 | Zoom out |
+| R1/R2 | Zoom in |
+| Square | Toggle auto-orbit |
+| Cross | Reset to start angle/radius/height, auto-orbit on |
+| Start | Exit |
+
+### Free/player camera
+
+Press **Triangle** to toggle between orbit and a near-ground free/player camera
+(`l01_escape` spawn near the level centre; no collision or gravity).
+
+| Input | Action |
+|---|---|
+| Left stick / D-pad | Move forward/back/strafe (horizontal, yaw-relative) |
+| Right stick | Look yaw/pitch (pitch clamped to +/-85 deg) |
+| R1 / L1 | Ascend / descend |
+| R2 / L2 | Fast (x8) / slow (x0.25) movement |
+| Cross | Reset to spawn position/yaw/pitch |
+| Triangle | Return to the orbit camera |
+| Start | Exit |
+
+Both camera modes are implemented in `ps3/demo/main.cpp`; the demo shortcut
+entries are in [`docs/ps3/DEMO.md`](docs/ps3/DEMO.md) (entries 5 and 27).
 
 Branch note: `master` is the proper port branch (shared work), while the latest
 demo work is on `ps3-demo`. Both branches use the same `openxray` submodule
@@ -345,7 +382,9 @@ The demo and test programs use these paths on the console:
 **No game data is included or downloadable from this project.** You need your
 own legally purchased copy of *S.T.A.L.K.E.R.: Shadow of Chernobyl*. The
 `ps3_demo` hardcodes `l01_escape` and the `default_weather_09` preset and runs
-for 60 seconds, then exits cleanly.
+for 60 seconds untouched, then exits cleanly; see
+[Demo controls](#demo-controls-ps3-pad) above for the pad controls and free
+camera.
 
 `tools/ps3-smoke.sh` can run a test ELF under RPCS3 (a headless smoke check for
 the link test). It requires an RPCS3 installation with official PS3 firmware
