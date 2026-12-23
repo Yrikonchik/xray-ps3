@@ -37,3 +37,6 @@ jobs:
           else
             echo "ps3/demo/screenshot.cpp not present on this branch; skipped"
           fi
+
+      - name: PS3 FTP log-fetch helper self-test
+        run: python3 tools/ps3-fetch.py --self-test
