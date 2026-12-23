@@ -6135,3 +6135,44 @@ static vertex/index buffer with precomputed R1 lighting, add a small
 visible runs per model (material binds once per model group); unbaked models
 stay on the current per-instance path. This is a memory/architecture decision
 (32 MiB RSX + a new shader pair member), so it waits for confirmation.
+
+## 2026-12-23 - Milestone 6, step 69: static tree bake (16 MiB) + run coalescing
+
+Chosen after the user rejected the 32 MiB budget as too much memory: use a
+**16 MiB** baked-vertex budget (~6 % of RSX, leaving ~55 MiB free), which
+still targets the high-value small tree/prop models.
+
+### What changed
+
+- `ps3/demo/shaders/tree_baked.vcg` (new): world-space baked tree vertex
+  program; inputs position/UV/prelit colour (stride 32), uniforms mvp,
+  fog_plane, eye_position, detail_params; outputs the same varyings as
+  `tree.vcg` so `tree.fcg` is reused unchanged. `tools/ps3-shaders.sh`
+  regenerates `tree_baked_vpo` (752 B blob); `demo_shaders.c` updated.
+- `ps3/demo/main.cpp`:
+  - `TreeModel.compact_v` = highest coarsest-window index + 1; `TreeDraw`
+    carries `model_index`; `BakedTreeInstance`/`BakedTreeGroup` hold baked
+    index ranges and material state.
+  - load-level bake: group instances by model, skip <2 instances or
+    inconsistent materials, rank by `(instances-1)/(vertex_bytes +
+    index_bytes)`, greedily select within 16 MiB of vertices; sort each
+    selected model's instances by XZ Morton key; split into chunks of
+    <=65,535 vertices; transform positions/normals and compute R1 flora
+    lighting (`L_unpack + L_hemi + L_sun + ambient`) on the PPU into the
+    32-byte vertex buffer + u16 index buffer; upload both to RSX; remove
+    baked instances from the unbaked tree list and sort groups by material.
+  - draw loop: unbaked trees keep their existing pass; baked groups load
+    `g_tree_baked_vpo`, still run per-instance SSA/distance/frustum culling,
+    coalesce contiguous visible instances into one indexed draw per run, and
+    bind texture/detail/alpha state once per group. The tree fragment
+    constants are initialized if either unbaked or baked trees exist.
+  - `init_shaders()` resolves the baked program constants (`mvp`, `fog_plane`,
+    `eye_position`, `detail_params`) and attributes (`vertexPosition`,
+    `vertexTexCoord`, `vertexColor`), logging `shaders: tree baked vp ...`.
+- Host: `geom-selftest` passes; package debug build: `ps3_demo.gnpdrm.pkg`
+  **779,120 B** (+16,448 B), `USRDIR/EBOOT.BIN` **763,504 B** (+16,448 B).
+  Expected logs: `shaders: tree baked vp microcode ...; attribs position 0
+  texcoord 8 color 9`, `tree bake: N groups, N instances, ... KiB vertex +
+  ... KiB index of 16384 KiB budget`, `trees: N unbaked instances, N baked
+  instances in N groups`.
+- Hardware verification pending (default orbit and close zoom).

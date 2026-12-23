@@ -114,6 +114,7 @@ extern "C"
     extern const std::uint8_t demo_fpo[];
     extern const std::uint8_t tree_vpo[];
     extern const std::uint8_t tree_fpo[];
+    extern const std::uint8_t tree_baked_vpo[];
     extern const std::uint8_t sky_vpo[];
     extern const std::uint8_t sky_fpo[];
 }
@@ -315,6 +316,21 @@ constexpr float kPadDeadzone = 0.18f;
  * orbit the SSA rule already removes everything past ~2 km, so this removes
  * nothing today and only bounds the worst case. */
 constexpr float kTreeMaxDistance = 2000.0f;
+
+/* PS3-DEMO: 26 - static tree bake budget and the baked vertex layout. The
+ * budget is RSX memory for baked vertices (the index buffer is <=1.1 MiB
+ * extra); 16 MiB is about 6 % of RSX and leaves ~55 MiB free on l01_escape
+ * (STATUS step 68/69). Vertex: world position 3f, diffuse UV 2f, prelit R1
+ * flora colour 3f = 32 bytes; the existing tree.fcg consumes it unchanged. */
+constexpr std::size_t kTreeBakeBudgetBytes = 16u * 1024u * 1024u;
+struct BakedTreeVertex
+{
+    float position[3];
+    float uv[2];
+    float color[3];
+};
+constexpr u32 kBakedTreeVertexStride = 32;
+static_assert(sizeof(BakedTreeVertex) == kBakedTreeVertexStride, "the baked tree vertex program binds 32 bytes per vertex");
 
 /* PS3-DEMO: 13 - the alpha test threshold for materials that need one (foliage
  * cards, alpha-reference surfaces). The engine gets the flag from the shader /
@@ -1292,6 +1308,7 @@ struct MergedDraw
  * tree index buffer, so instances of one model differ only in `xform`. */
 struct TreeDraw
 {
+    std::uint32_t model_index;   // PS3-DEMO: 26 - index into load_level's TreeModel table
     std::uint32_t vertex_offset; // RSX byte offset of the model's first vertex, set on upload
     std::uint32_t index_offset;  // RSX offset of the model's index range
     std::uint32_t index_count;
@@ -1309,6 +1326,31 @@ struct TreeDraw
     float xform[16]; // OGF_TREEDEF2, row 3 is the position
     float sphere_center[3];
     float sphere_radius;
+};
+
+/* PS3-DEMO: 26 - one instance inside a statically baked tree group: its
+ * precomputed index range in the shared baked index buffer and the RSX byte
+ * offset of its vertex chunk (attribute base). */
+struct BakedTreeInstance
+{
+    float sphere_center[3];
+    float sphere_radius;
+    std::uint32_t vertex_offset;
+    std::uint32_t index_offset;
+    std::uint32_t index_count;
+};
+
+/* A baked group is all instances of one model/material, Morton-ordered; one
+ * draw covers each maximal run of contiguous visible instances. */
+struct BakedTreeGroup
+{
+    std::uint32_t texture_index = kNoTexture;
+    std::uint32_t sun_index = kNoTexture;
+    std::uint32_t hemi_index = kNoTexture;
+    std::uint32_t detail_texture = kNoTexture;
+    float detail_scale = 0.0f;
+    bool alpha_test = false;
+    std::vector<BakedTreeInstance> instances;
 };
 
 /* One draw: the container ranges of one visual. */
@@ -1509,6 +1551,17 @@ rsxProgramConst* g_tree_fog_plane_const = nullptr;
 rsxProgramConst* g_tree_eye_position_const = nullptr;
 rsxProgramConst* g_tree_detail_params_const = nullptr;
 u8 g_tree_detail_unit = 0;
+/* PS3-DEMO: 26 - the baked-tree vertex program (reuses g_tree_fpo). */
+rsxVertexProgram* g_tree_baked_vpo = nullptr;
+u32 g_tree_baked_vp_ucode_size = 0;
+void* g_tree_baked_vp_ucode = nullptr;
+rsxProgramConst* g_tree_baked_mvp_const = nullptr;
+rsxProgramConst* g_tree_baked_fog_plane_const = nullptr;
+rsxProgramConst* g_tree_baked_eye_position_const = nullptr;
+rsxProgramConst* g_tree_baked_detail_params_const = nullptr;
+rsxProgramAttrib* g_tree_baked_texcoord_attrib = nullptr;
+rsxProgramAttrib* g_tree_baked_color_attrib = nullptr;
+u32 g_tree_baked_position_attrib = GCM_VERTEX_ATTRIB_POS;
 rsxProgramAttrib* g_tree_texcoord_attrib = nullptr;
 rsxProgramAttrib* g_tree_normal_attrib = nullptr;
 rsxProgramAttrib* g_tree_hemi_attrib = nullptr;
@@ -1731,6 +1784,31 @@ bool init_shaders()
         emit("[ps3] shaders: rsxAddressToOffset failed for the tree fragment constants\n");
         return false;
     }
+
+    /* PS3-DEMO: 26 - the baked-tree vertex program. It outputs the same varyings
+     * as the instanced tree vertex program, so the tree fragment program above
+     * is reused unchanged. */
+    g_tree_baked_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(tree_baked_vpo));
+    rsxVertexProgramGetUCode(g_tree_baked_vpo, &g_tree_baked_vp_ucode, &g_tree_baked_vp_ucode_size);
+    g_tree_baked_mvp_const = rsxVertexProgramGetConst(g_tree_baked_vpo, "mvp");
+    g_tree_baked_fog_plane_const = rsxVertexProgramGetConst(g_tree_baked_vpo, "fog_plane");
+    g_tree_baked_eye_position_const = rsxVertexProgramGetConst(g_tree_baked_vpo, "eye_position");
+    g_tree_baked_detail_params_const = rsxVertexProgramGetConst(g_tree_baked_vpo, "detail_params");
+    g_tree_baked_texcoord_attrib = rsxVertexProgramGetAttrib(g_tree_baked_vpo, "vertexTexCoord");
+    g_tree_baked_color_attrib = rsxVertexProgramGetAttrib(g_tree_baked_vpo, "vertexColor");
+    const rsxProgramAttrib* const baked_position = rsxVertexProgramGetAttrib(g_tree_baked_vpo, "vertexPosition");
+    if (baked_position == nullptr || g_tree_baked_texcoord_attrib == nullptr || g_tree_baked_color_attrib == nullptr ||
+        g_tree_baked_mvp_const == nullptr || g_tree_baked_fog_plane_const == nullptr ||
+        g_tree_baked_eye_position_const == nullptr || g_tree_baked_detail_params_const == nullptr)
+    {
+        emit("[ps3] shaders: the baked tree vertex program is missing a position/texcoord/color input or "
+             "mvp/fog_plane/eye_position/detail_params\n");
+        return false;
+    }
+    g_tree_baked_position_attrib = baked_position->index;
+    emit("[ps3] shaders: tree baked vp microcode %u bytes; attribs position %u texcoord %u color %u\n",
+        (unsigned)g_tree_baked_vp_ucode_size, (unsigned)g_tree_baked_position_attrib,
+        (unsigned)g_tree_baked_texcoord_attrib->index, (unsigned)g_tree_baked_color_attrib->index);
 
     /* PS3-DEMO: 22 - the sky pair. Its vertex program takes only the clip-space
      * triangle and three camera-basis uniforms; the fragment program intersects
@@ -2726,8 +2804,81 @@ void bind_texture(u32 index, u8 unit, u8 wrap)
     bind_texture_data(g_textures[index], unit, wrap);
 }
 
+/* PS3-DEMO: 26 - spatial Morton key in the XZ plane for baked tree instances. */
+std::uint32_t tree_morton_key(float x, float z, float min_x, float max_x, float min_z, float max_z)
+{
+    const auto quantize = [](float value, float lo, float hi) {
+        if (!(hi > lo))
+            return 0u;
+        float t = (value - lo) / (hi - lo);
+        if (!(t > 0.0f))
+            t = 0.0f;
+        if (t > 1.0f)
+            t = 1.0f;
+        return std::uint32_t(t * 1023.0f + 0.5f);
+    };
+    const std::uint32_t qx = quantize(x, min_x, max_x);
+    const std::uint32_t qz = quantize(z, min_z, max_z);
+    std::uint32_t key = 0;
+    for (int bit = 0; bit < 10; ++bit)
+    {
+        key |= ((qx >> bit) & 1u) << (2 * bit);
+        key |= ((qz >> bit) & 1u) << (2 * bit + 1);
+    }
+    return key;
+}
+
+/* Bakes one tree instance's compact model vertices to world space and bakes
+ * the R1 flora lighting formula (tree.vcg) into vertex colour. The math is the
+ * same as the instanced vertex program: world = p * xform (row vector, row 3
+ * translation), normal = normalize(n * xform), L_final = L_unpack.rgb +
+ * L_hemi + L_sun + ambient. tree.fcg then multiplies base * colour * 2. */
+void bake_tree_instance(const ps3geom::TreeVertex* source, std::uint32_t count, const TreeDraw& tree,
+    std::vector<BakedTreeVertex>& out)
+{
+    const float* const m = tree.xform;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const ps3geom::TreeVertex& v = source[i];
+        BakedTreeVertex baked = {};
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            baked.position[axis] = v.position[0] * m[0 + axis] + v.position[1] * m[4 + axis] +
+                v.position[2] * m[8 + axis] + m[12 + axis];
+        }
+        baked.uv[0] = v.uv[0];
+        baked.uv[1] = v.uv[1];
+
+        float n[3];
+        for (int axis = 0; axis < 3; ++axis)
+            n[axis] = v.normal[0] * m[0 + axis] + v.normal[1] * m[4 + axis] + v.normal[2] * m[8 + axis];
+        const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (length > 1.0e-8f)
+        {
+            n[0] /= length;
+            n[1] /= length;
+            n[2] /= length;
+        }
+
+        const float l_base = v.hemi;
+        const float unpack_w = tree.c_scale[3] * l_base + tree.c_bias[3];
+        const float sun_dot = n[0] * -g_tree_sun_dir[0] + n[1] * -g_tree_sun_dir[1] + n[2] * -g_tree_sun_dir[2];
+        const float sun_term = 0.25f + 0.75f * sun_dot;
+        const float sun_scale = l_base * tree.c_sun[0] + tree.c_sun[1];
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const float l_unpack = tree.c_scale[axis] * l_base + tree.c_bias[axis];
+            const float l_hemi = kEnvHemi[axis] * unpack_w;
+            const float l_sun = kEnvSun[axis] * sun_term * sun_scale;
+            baked.color[axis] = l_unpack + l_hemi + l_sun + kEnvAmbient[axis];
+        }
+        out.push_back(baked);
+    }
+}
+
 bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3],
-    std::vector<ps3geom::SwiWindow>& windows, std::vector<TreeDraw>& trees)
+    std::vector<ps3geom::SwiWindow>& windows, std::vector<TreeDraw>& trees,
+    std::vector<BakedTreeGroup>& baked_trees)
 {
     ps3geom::Level level;
     ps3geom::Geometry geometry;
@@ -2928,6 +3079,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         std::uint32_t index_count;
         std::uint32_t v_base; // source range for the tree repack
         std::uint32_t v_count;
+        std::uint32_t compact_v; // PS3-DEMO: 26 - highest coarsest-window index + 1
         std::uint32_t dst_vertex; // first vertex in the tree staging buffer
         std::uint32_t dst_index; // first index in the tree staging buffer
         std::uint32_t rsx_offset; // bytes in the RSX tree index buffer, filled on upload
@@ -2984,6 +3136,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 fresh.index_count = count;
                 fresh.v_base = visual.v_base;
                 fresh.v_count = visual.v_count;
+                fresh.compact_v = 0;
                 fresh.dst_vertex = tree_vertices;
                 fresh.dst_index = tree_indices;
                 fresh.rsx_offset = 0;
@@ -3003,6 +3156,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             }
 
             TreeDraw tree = {};
+            tree.model_index = (std::uint32_t)model;
             tree.vertex_offset = tree_models[model].dst_vertex * kTreeVertexStride; // base added on upload
             tree.index_offset = tree_models[model].dst_index; // index offset until upload
             tree.index_count = tree_models[model].index_count;
@@ -3545,6 +3699,234 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         tree.detail_scale = tree.shader_id < shader_detail_scale.size() ?
             shader_detail_scale[tree.shader_id] : 0.0f;
     }
+
+    /* PS3-DEMO: 26 - static tree bake (step 69). Pick the models with the best
+     * draw-savings-per-byte within kTreeBakeBudgetBytes, bake their instances in
+     * Morton order with precomputed R1 lighting, and keep per-instance culling
+     * + contiguous visible runs in the draw loop. Unbaked models stay on the
+     * indexed per-instance path. */
+    baked_trees.clear();
+    if (tree_cpu != nullptr && tree_vertex_cpu != nullptr)
+    {
+        for (TreeModel& model : tree_models)
+        {
+            const std::uint16_t* const indices =
+                reinterpret_cast<const std::uint16_t*>(tree_cpu + std::size_t(model.dst_index) * 2);
+            std::uint32_t largest = 0;
+            for (std::uint32_t i = 0; i < model.index_count; ++i)
+                if (indices[i] > largest)
+                    largest = indices[i];
+            model.compact_v = largest + 1;
+        }
+
+        std::vector<std::vector<std::uint32_t>> model_instances(tree_models.size());
+        for (std::uint32_t i = 0; i < tree_plan.size(); ++i)
+            if (tree_plan[i].model_index < model_instances.size())
+                model_instances[tree_plan[i].model_index].push_back(i);
+
+        struct BakeCandidate
+        {
+            std::uint32_t model_index;
+            double score;
+            std::uint64_t vertex_bytes;
+            std::uint64_t index_bytes;
+        };
+        std::vector<BakeCandidate> candidates;
+        for (std::size_t m = 0; m < tree_models.size(); ++m)
+        {
+            const std::vector<std::uint32_t>& instances = model_instances[m];
+            if (instances.size() < 2)
+                continue;
+            const TreeModel& model = tree_models[m];
+            if (model.compact_v == 0 || model.compact_v > model.v_count)
+                continue;
+            const TreeDraw& reference = tree_plan[instances[0]];
+            bool consistent = true;
+            for (std::uint32_t index : instances)
+            {
+                const TreeDraw& tree = tree_plan[index];
+                if (tree.shader_id != reference.shader_id || tree.texture_index != reference.texture_index ||
+                    tree.sun_index != reference.sun_index || tree.hemi_index != reference.hemi_index ||
+                    tree.alpha_test != reference.alpha_test || tree.detail_texture != reference.detail_texture ||
+                    tree.detail_scale != reference.detail_scale)
+                {
+                    consistent = false;
+                    break;
+                }
+            }
+            if (!consistent)
+                continue;
+            const std::uint64_t vertex_bytes =
+                std::uint64_t(instances.size()) * model.compact_v * kBakedTreeVertexStride;
+            const std::uint64_t index_bytes =
+                std::uint64_t(instances.size()) * model.index_count * 2;
+            if (vertex_bytes > kTreeBakeBudgetBytes)
+                continue;
+            BakeCandidate candidate;
+            candidate.model_index = (std::uint32_t)m;
+            candidate.vertex_bytes = vertex_bytes;
+            candidate.index_bytes = index_bytes;
+            candidate.score = double(instances.size() - 1) / double(vertex_bytes + index_bytes);
+            candidates.push_back(candidate);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const BakeCandidate& a, const BakeCandidate& b) {
+            return a.score > b.score;
+        });
+
+        float tree_min_x = 1.0e30f;
+        float tree_max_x = -1.0e30f;
+        float tree_min_z = 1.0e30f;
+        float tree_max_z = -1.0e30f;
+        for (const TreeDraw& tree : tree_plan)
+        {
+            tree_min_x = std::min(tree_min_x, tree.sphere_center[0]);
+            tree_max_x = std::max(tree_max_x, tree.sphere_center[0]);
+            tree_min_z = std::min(tree_min_z, tree.sphere_center[2]);
+            tree_max_z = std::max(tree_max_z, tree.sphere_center[2]);
+        }
+
+        std::vector<BakedTreeVertex> baked_vertices;
+        std::vector<std::uint16_t> baked_indices;
+        baked_vertices.reserve(kTreeBakeBudgetBytes / kBakedTreeVertexStride);
+        std::vector<bool> baked_instance(tree_plan.size(), false);
+        std::uint64_t used_vertex_bytes = 0;
+        std::uint64_t used_index_bytes = 0;
+        std::uint64_t baked_instance_count = 0;
+
+        for (const BakeCandidate& candidate : candidates)
+        {
+            if (used_vertex_bytes + candidate.vertex_bytes > kTreeBakeBudgetBytes)
+                continue;
+            const TreeModel& model = tree_models[candidate.model_index];
+            std::vector<std::uint32_t> instances = model_instances[candidate.model_index];
+            std::sort(instances.begin(), instances.end(), [&](std::uint32_t a, std::uint32_t b) {
+                const std::uint32_t ka = tree_morton_key(tree_plan[a].sphere_center[0],
+                    tree_plan[a].sphere_center[2], tree_min_x, tree_max_x, tree_min_z, tree_max_z);
+                const std::uint32_t kb = tree_morton_key(tree_plan[b].sphere_center[0],
+                    tree_plan[b].sphere_center[2], tree_min_x, tree_max_x, tree_min_z, tree_max_z);
+                return ka < kb || (ka == kb && a < b);
+            });
+
+            const ps3geom::TreeVertex* const model_vertices =
+                reinterpret_cast<const ps3geom::TreeVertex*>(tree_vertex_cpu +
+                    std::size_t(model.dst_vertex) * kTreeVertexStride);
+            const std::uint16_t* const model_indices =
+                reinterpret_cast<const std::uint16_t*>(tree_cpu + std::size_t(model.dst_index) * 2);
+            const TreeDraw& reference = tree_plan[instances[0]];
+            BakedTreeGroup group;
+            group.texture_index = reference.texture_index;
+            group.sun_index = reference.sun_index;
+            group.hemi_index = reference.hemi_index;
+            group.detail_texture = reference.detail_texture;
+            group.detail_scale = reference.detail_scale;
+            group.alpha_test = reference.alpha_test;
+
+            const std::uint32_t chunk_capacity = std::max(1u, 65535u / model.compact_v);
+            std::size_t chunk_start = 0;
+            while (chunk_start < instances.size())
+            {
+                const std::uint32_t chunk_count =
+                    (std::uint32_t)std::min<std::size_t>(chunk_capacity, instances.size() - chunk_start);
+                const std::uint32_t chunk_vertex_base = (std::uint32_t)baked_vertices.size();
+                for (std::uint32_t i = 0; i < chunk_count; ++i)
+                {
+                    const std::uint32_t tree_index = instances[chunk_start + i];
+                    const TreeDraw& tree = tree_plan[tree_index];
+                    const std::uint32_t local_vertex_base = i * model.compact_v;
+                    bake_tree_instance(model_vertices, model.compact_v, tree, baked_vertices);
+
+                    const std::size_t index_start = baked_indices.size();
+                    for (std::uint32_t k = 0; k < model.index_count; ++k)
+                        baked_indices.push_back((std::uint16_t)(model_indices[k] + local_vertex_base));
+
+                    BakedTreeInstance baked = {};
+                    for (int axis = 0; axis < 3; ++axis)
+                        baked.sphere_center[axis] = tree.sphere_center[axis];
+                    baked.sphere_radius = tree.sphere_radius;
+                    baked.vertex_offset = (std::uint32_t)(chunk_vertex_base * kBakedTreeVertexStride);
+                    baked.index_offset = (std::uint32_t)(index_start * 2);
+                    baked.index_count = model.index_count;
+                    group.instances.push_back(baked);
+                    baked_instance[tree_index] = true;
+                    ++baked_instance_count;
+                }
+                chunk_start += chunk_count;
+            }
+            used_vertex_bytes += candidate.vertex_bytes;
+            used_index_bytes += candidate.index_bytes;
+            baked_trees.push_back(std::move(group));
+        }
+
+        if (!baked_vertices.empty())
+        {
+            const std::size_t vertex_bytes = baked_vertices.size() * kBakedTreeVertexStride;
+            const std::size_t index_bytes = baked_indices.size() * 2;
+            void* vertex_memory = gpu_alloc(vertex_bytes, "baked tree vertices");
+            if (vertex_memory == nullptr)
+                return false;
+            std::memcpy(vertex_memory, baked_vertices.data(), vertex_bytes);
+            u32 vertex_base = 0;
+            if (rsxAddressToOffset(vertex_memory, &vertex_base) != 0)
+            {
+                emit("[ps3] tree bake: rsxAddressToOffset failed for baked vertices\n");
+                return false;
+            }
+            void* index_memory = gpu_alloc(index_bytes, "baked tree indices");
+            if (index_memory == nullptr)
+                return false;
+            std::memcpy(index_memory, baked_indices.data(), index_bytes);
+            u32 index_base = 0;
+            if (rsxAddressToOffset(index_memory, &index_base) != 0)
+            {
+                emit("[ps3] tree bake: rsxAddressToOffset failed for baked indices\n");
+                return false;
+            }
+            for (BakedTreeGroup& group : baked_trees)
+            {
+                for (BakedTreeInstance& instance : group.instances)
+                {
+                    instance.vertex_offset += vertex_base;
+                    instance.index_offset += index_base;
+                }
+            }
+            emit("[ps3] tree bake: %lu groups, %lu instances, %lu vertices (%lu KiB), %lu indices "
+                 "(%lu KiB); %lu KiB vertex + %lu KiB index of %lu KiB budget\n",
+                (unsigned long)baked_trees.size(), (unsigned long)baked_instance_count,
+                (unsigned long)baked_vertices.size(), (unsigned long)(vertex_bytes / 1024),
+                (unsigned long)baked_indices.size(), (unsigned long)(index_bytes / 1024),
+                (unsigned long)(used_vertex_bytes / 1024), (unsigned long)(used_index_bytes / 1024),
+                (unsigned long)(kTreeBakeBudgetBytes / 1024));
+        }
+        else
+        {
+            emit("[ps3] tree bake: no model baked (budget %lu KiB)\n",
+                (unsigned long)(kTreeBakeBudgetBytes / 1024));
+        }
+
+        if (!baked_trees.empty())
+        {
+            std::vector<TreeDraw> remaining;
+            remaining.reserve(tree_plan.size());
+            for (std::size_t i = 0; i < tree_plan.size(); ++i)
+                if (!baked_instance[i])
+                    remaining.push_back(std::move(tree_plan[i]));
+            tree_plan = std::move(remaining);
+            std::sort(baked_trees.begin(), baked_trees.end(), [](const BakedTreeGroup& a,
+                const BakedTreeGroup& b) {
+                if (a.alpha_test != b.alpha_test)
+                    return a.alpha_test < b.alpha_test;
+                if (a.detail_texture != b.detail_texture)
+                    return a.detail_texture < b.detail_texture;
+                if (a.detail_scale != b.detail_scale)
+                    return a.detail_scale < b.detail_scale;
+                return a.texture_index < b.texture_index;
+            });
+        }
+        emit("[ps3] trees: %lu unbaked instances, %lu baked instances in %lu groups\n",
+            (unsigned long)tree_plan.size(), (unsigned long)baked_instance_count,
+            (unsigned long)baked_trees.size());
+    }
+
     std::sort(tree_plan.begin(), tree_plan.end(), [](const TreeDraw& a, const TreeDraw& b) {
         if (a.alpha_test != b.alpha_test)
             return a.alpha_test < b.alpha_test;
@@ -3763,8 +4145,8 @@ void draw_sky(const float forward[3], const float right[3], const float up[3])
 
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
     const float fog_plane[4], const std::vector<ps3geom::SwiWindow>& windows,
-    const std::vector<TreeDraw>& trees, const float sky_forward[3], const float sky_right[3],
-    const float sky_up[3])
+    const std::vector<TreeDraw>& trees, const std::vector<BakedTreeGroup>& baked_trees,
+    const float sky_forward[3], const float sky_right[3], const float sky_up[3])
 {
     /* The RSX viewport transform starts at 2048x2048 with an offset of
      * (2048, 2048) - a 4096x4096 target - so without this call a 1280x720
@@ -4035,6 +4417,17 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
      * rsxSetVertexProgramParameter emits FIFO-ordered VP_UPLOAD_CONST commands
      * (librsx commands_impl.h:759), so changing them between draws is safe. */
     const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (!trees.empty() || !baked_trees.empty())
+    {
+        /* The tree fragment program (shared by instanced and baked trees) has
+         * its own constant buffer: fog_color once per frame, alphaTest off
+         * until a flora material asks for it. */
+        rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_fog_colour_const, fog_colour,
+            g_tree_fp_offset, GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_alpha_test_const, alpha_off,
+            g_tree_fp_offset, GCM_LOCATION_RSX);
+        rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
+    }
     if (!trees.empty())
     {
         rsxLoadVertexProgram(g_context, g_tree_vpo, g_tree_vp_ucode);
@@ -4044,14 +4437,6 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_dir_const, g_tree_sun_dir);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_fog_plane_const, fog_plane);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_eye_position_const, eye_position);
-
-        /* Its own fragment-constant buffer: fog_color once per frame, alphaTest
-         * off until a flora material asks for it (the draws are sorted by flag). */
-        rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_fog_colour_const, fog_colour,
-            g_tree_fp_offset, GCM_LOCATION_RSX);
-        rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_alpha_test_const, alpha_off,
-            g_tree_fp_offset, GCM_LOCATION_RSX);
-        rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
     }
     u32 tree_bound_texture = g_tree_texture_unit == g_texture_unit ? bound_texture : kNoTexture;
     u32 tree_bound_detail = 0xfffffffeu;
@@ -4132,9 +4517,120 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         ++g_frame_draws;
         g_frame_triangles += tree.index_count / 3;
     }
+
+    /* PS3-DEMO: 26 - statically baked tree groups. Each group is one
+     * model/material in Morton order; per-instance SSA/frustum culling still
+     * runs, and a maximal run of contiguous visible instances becomes one draw. */
+    if (!baked_trees.empty())
+    {
+        rsxLoadVertexProgram(g_context, g_tree_baked_vpo, g_tree_baked_vp_ucode);
+        rsxSetVertexProgramParameter(g_context, g_tree_baked_vpo, g_tree_baked_mvp_const,
+            view_projection.m);
+        rsxSetVertexProgramParameter(g_context, g_tree_baked_vpo, g_tree_baked_fog_plane_const, fog_plane);
+        rsxSetVertexProgramParameter(g_context, g_tree_baked_vpo, g_tree_baked_eye_position_const,
+            eye_position);
+
+        u32 baked_bound_texture = 0xfffffffeu;
+        u32 baked_bound_detail = 0xfffffffeu;
+        int baked_detail_state_texture = -2;
+        float baked_detail_state_scale = 0.0f;
+        u32 baked_alpha_state = 0;
+
+        for (const BakedTreeGroup& group : baked_trees)
+        {
+            bool group_state_set = false;
+            const auto ensure_group_state = [&]() {
+                if (group_state_set)
+                    return;
+                if ((u32)group.alpha_test != baked_alpha_state)
+                {
+                    const float alpha_on[4] = {kAlphaTestRef, 0.0f, 0.0f, 0.0f};
+                    rsxSetFragmentProgramParameter(g_context, g_tree_fpo, g_tree_alpha_test_const,
+                        group.alpha_test ? alpha_on : alpha_off, g_tree_fp_offset, GCM_LOCATION_RSX);
+                    rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
+                    baked_alpha_state = (u32)group.alpha_test;
+                }
+                set_detail_state(g_tree_baked_vpo, g_tree_baked_detail_params_const, group.detail_texture,
+                    group.detail_scale, baked_detail_state_texture, baked_detail_state_scale);
+                bind_detail_map(group.detail_texture, baked_bound_detail, g_tree_detail_unit);
+                const u32 wanted = group.texture_index == kNoTexture ? 0u : group.texture_index;
+                if (wanted != baked_bound_texture)
+                {
+                    bind_texture(wanted, g_tree_texture_unit, GCM_TEXTURE_REPEAT);
+                    baked_bound_texture = wanted;
+                    ++g_frame_binds;
+                }
+                group_state_set = true;
+            };
+
+            bool in_run = false;
+            std::uint32_t run_vertex_offset = 0;
+            std::uint32_t run_index_offset = 0;
+            std::uint32_t run_index_count = 0;
+            const auto flush_run = [&]() {
+                if (!in_run)
+                    return;
+                rsxBindVertexArrayAttrib(g_context, (u8)g_tree_baked_position_attrib, 0, run_vertex_offset,
+                    kBakedTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+                rsxBindVertexArrayAttrib(g_context, (u8)g_tree_baked_texcoord_attrib->index, 0,
+                    run_vertex_offset + 12, kBakedTreeVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32,
+                    GCM_LOCATION_RSX);
+                rsxBindVertexArrayAttrib(g_context, (u8)g_tree_baked_color_attrib->index, 0,
+                    run_vertex_offset + 20, kBakedTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32,
+                    GCM_LOCATION_RSX);
+                rsxDrawIndexArray(g_context, GCM_TYPE_TRIANGLES, run_index_offset, run_index_count,
+                    GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+                ++g_frame_draws;
+                g_frame_triangles += run_index_count / 3;
+                in_run = false;
+                run_index_count = 0;
+            };
+
+            for (const BakedTreeInstance& instance : group.instances)
+            {
+                const float dx = eye[0] - instance.sphere_center[0];
+                const float dy = eye[1] - instance.sphere_center[1];
+                const float dz = eye[2] - instance.sphere_center[2];
+                const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (ps3geom::visual_too_small(instance.sphere_radius, distance, ssa_screen, 3.5f))
+                {
+                    ++g_frame_discarded;
+                    flush_run();
+                    continue;
+                }
+                if (distance > kTreeMaxDistance)
+                {
+                    ++g_frame_cut;
+                    flush_run();
+                    continue;
+                }
+                if (outside_view(instance.sphere_center, instance.sphere_radius))
+                {
+                    ++g_frame_frustum_culled;
+                    flush_run();
+                    continue;
+                }
+                if (in_run && (instance.vertex_offset != run_vertex_offset ||
+                                  instance.index_offset != run_index_offset + run_index_count))
+                    flush_run();
+                if (!in_run)
+                {
+                    ensure_group_state();
+                    in_run = true;
+                    run_vertex_offset = instance.vertex_offset;
+                    run_index_offset = instance.index_offset;
+                    run_index_count = instance.index_count;
+                }
+                else
+                    run_index_count += instance.index_count;
+            }
+            flush_run();
+        }
+    }
+
     /* The transparent pass below uses the level vertex program. Reload it and
      * its fog_plane: the tree program's constants overlapped index 4..15. */
-    if (!trees.empty())
+    if (!trees.empty() || !baked_trees.empty())
     {
         rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
         rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
@@ -4474,8 +4970,9 @@ int main()
      * KiB of windows, ~4,510 x 112 B of tree placements. */
     std::vector<ps3geom::SwiWindow> windows;
     std::vector<TreeDraw> trees;
+    std::vector<BakedTreeGroup> baked_trees;
     trace("level: load_level()");
-    if (!load_level(groups, bbox_min, bbox_max, windows, trees))
+    if (!load_level(groups, bbox_min, bbox_max, windows, trees, baked_trees))
     {
         emit("[ps3] demo: no geometry to draw\n");
         Core._destroy();
@@ -4572,8 +5069,8 @@ int main()
         clear_frame(kClearColour);
 
         const u64 draw_begin = now_us();
-        draw_frame(groups, view_projection, eye, fog_plane, windows, trees, sky_forward, sky_right,
-            sky_up);
+        draw_frame(groups, view_projection, eye, fog_plane, windows, trees, baked_trees, sky_forward,
+            sky_right, sky_up);
         draw_us += now_us() - draw_begin;
         ++draw_frames;
 

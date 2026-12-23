@@ -787,3 +787,39 @@ of 4,510 tree instances detailed; 1,892 frames / 60 s, draw loop 4.55-5.04 ms
 (snapshot 17:51:57): 4,363 frames, exit 0, 12.8-29.2 fps (avg 21.8), 683-766
 texture binds, close-up tree screenshots intact; the bark detail is active in
 the tree pass.
+
+## 26. Static tree bake (16 MiB budget) with per-instance culling and run coalescing
+
+`ps3/demo/main.cpp`, `ps3/demo/shaders/tree_baked.vcg`: tree instances were
+one draw each (up to ~2,000 visible at close zoom). With a **16 MiB** RSX
+vertex budget (chosen over 32 MiB to keep ~55 MiB RSX headroom), the models
+with the best draw-savings-per-byte are baked at load into world-space
+vertices carrying precomputed R1 flora lighting:
+
+    BakedTreeVertex: position float3 (12) + diffuse UV float2 (8)
+                   + prelit colour float3 (12) = 32 bytes
+
+The normal/hemi per-vertex data and the per-instance `OGF_TREEDEF2` matrix
+and `c_scale`/`c_bias`/`c_sun` are consumed on the PPU with the same
+`tree_wave.vs` formula; the baked vertex program `tree_baked.vcg` only applies
+the view-projection, fog and the same bark detail fade as `tree.vcg`, and
+outputs the same varyings so the existing `tree.fcg` (alpha test, bark
+detail, fog, `base * color * 2`) is reused unchanged.
+
+Instances of a model are Morton-ordered in XZ and packed into chunks of at
+most 65,535 vertices (u16 local indices). The draw loop still runs the same
+per-instance SSA and sphere-frustum culling (so visible triangle counts are
+unchanged) and issues one indexed draw per maximal contiguous run of visible
+instances in a chunk; material texture/detail/alpha state is bound once per
+selected model group. Unbaked instances keep the old per-instance path.
+
+Host prediction (step 68, Morton order): default-orbit tree draws 488 -> 399,
+close zoom ~2,000 -> 643-940 tree draws at the 16 MiB budget, with tree
+triangle counts unchanged (0.33 M default / 0.56-0.93 M close). The bake
+uses <=1.1 MiB extra for baked indices. Shader blobs: new
+`tree_baked_vpo` 752 B, `demo_shaders.c` regenerated; existing demo/tree/sky
+blobs unchanged. Hardware verification is pending.
+
+Replaced by: the engine's real instance/batch/LOD renderer once `xrRender` is
+ported; the static bake is a `ps3-demo` shortcut for the small MT7/MT11
+models (176 models, 4,510 instances).

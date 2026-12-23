@@ -1,0 +1,40 @@
+// Vertex program for statically baked tree instances (PS3-DEMO: 26).
+//
+// The baked vertex buffer is world space and carries precomputed R1 flora
+// lighting in `vertexColor`: position float3 at 0, diffuse UV float2 at 12,
+// colour float3 at 20 (32 bytes, ps3/demo/main.cpp). This program only
+// applies the view-projection, fog and the same detail fade as tree.vcg; it
+// outputs the same interface as tree.vcg, so the existing tree fragment
+// program (vertexColor * diffuse * 2, bark detail, alpha test, fog) is reused
+// unchanged.
+
+void main
+(
+	float3 vertexPosition : POSITION,
+	float2 vertexTexCoord : TEXCOORD0,
+	float3 vertexColor : TEXCOORD1,
+
+	uniform float4x4 mvp,
+	uniform float4 fog_plane,
+	uniform float4 eye_position,
+	uniform float4 detail_params,
+
+	out float4 oPosition : POSITION,
+	out float2 oTexCoord : TEXCOORD0,
+	out float4 oColor : COLOR0,
+	out float oFog : TEXCOORD2,
+	out float2 oDetailCoord : TEXCOORD3,
+	out float2 oDetail : TEXCOORD4
+)
+{
+	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
+	oTexCoord = vertexTexCoord;
+	oColor = float4(vertexColor, 1.0f);
+	oFog = dot(float4(vertexPosition, 1.0f), fog_plane);
+
+	float dt_distance = length(vertexPosition - eye_position.xyz) * detail_params.w;
+	float dtl = min(dt_distance * dt_distance, 1.0f);
+	oDetailCoord = vertexTexCoord * detail_params.xy;
+	oDetail.x = (1.0f - dtl) * detail_params.z;
+	oDetail.y = 0.5f * (1.0f + detail_params.z * (dtl - 1.0f));
+}
