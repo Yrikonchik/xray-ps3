@@ -104,6 +104,7 @@ target_compile_options(ps3tex PRIVATE -Wall -Wextra)
 add_library(ps3audio STATIC
     "${PS3_PLATFORM_DIR}/audio/ps3_audio.cpp"
     "${PS3_PLATFORM_DIR}/audio/ps3_pcm.cpp"
+    "${PS3_PLATFORM_DIR}/audio/ps3_mix.cpp"
 )
 target_include_directories(ps3audio PUBLIC "${PS3_PLATFORM_DIR}/audio")
 target_compile_options(ps3audio PRIVATE -Wall -Wextra)
