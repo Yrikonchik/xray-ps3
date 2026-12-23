@@ -6331,3 +6331,60 @@ Host tests: `geom-selftest` (build line in README), `dds-selftest`,
   quick fix.
 - `docs/ps3/IDEAS.md` ideas are portfolio only; do not implement without a
   new measured step.
+
+## 2026-12-23 - Milestone 6, step 70: pad-driven free/player camera
+
+`ps3/demo/main.cpp` (marked `// PS3-DEMO: 70`, documented in `DEMO.md` 27) adds
+a second camera mode on top of the step-59 orbit camera, with no shared code,
+CMake, or memory changes (`CameraMode`/`FreeCamera` are ~40 B of PPU state):
+
+- **Default orbit is unchanged**: untouched run keeps auto-orbit, 60 s
+  auto-exit, screenshot triggers, `Cross` reset and `Start` exit. `Triangle`
+  toggles free/player mode; `Triangle` again restores the saved orbit state.
+- **Free/player input map**: left stick/D-pad horizontal move (yaw-relative),
+  right stick yaw/pitch (pitch clamped +/-85 deg), R1/L1 up/down, R2/L2
+  fast (x8)/slow (x0.25), `Cross` resets to spawn, `Start` exits. Movement is
+  clamped to the drawable bbox plus a 5 % XZ margin; no collision/gravity/ground
+  query. Mode/spawn and 1 Hz free-camera lines log position, yaw, pitch and
+  inputs.
+- **Spawn**: host-derived from the real `l01_escape` dump; nearest terrain
+  vertex to the chosen point is `(-55.82, -3.25, 88.94)` (terrain y range
+  -4.74..2.50 within 30 m, 299 vertices; trees at 2.9 m/4.0 m), eye 1.7 m above
+  it at `(-55.8, -1.5, 88.9)`, facing +X (yaw -90 deg) toward the level centre.
+- **Build**: debug package **782,384 B**, `USRDIR/EBOOT.BIN` **766,768 B**
+  (was 779,120 / 763,504 B); auto-uploaded to `/dev_hdd0/packages`.
+
+### Hardware verification
+
+Fetched with `tools/ps3-fetch.py`:
+
+- **Default orbit** (snapshot 19:12:26, `/dev_hdd0/tmp/ps3_demo.log`):
+  `camera: mode orbit (default)`, controller connected with no manual input,
+  **1,880 frames / 60 s**, exit 0. 1,077-1,415 draws, 0.65-0.98 M triangles,
+  633-668 texture binds, draw loop **4.23-4.67 ms**; 28/28 detail maps and
+  79 groups / 3,022 baked tree instances unchanged. `frame_30`,
+  `degree_90`, `degree_180` PNGs all 1280x720 / 2,765,798 B; compared with the
+  step-69 snapshot, same scene/framing (only angle-timing differences).
+- **Free/player camera** (snapshot 19:17:43): `Triangle` entered
+  `mode free/player` at `(-55.8 -1.5 88.9), yaw -90.0, pitch 0.0`; movement
+  and look lines tracked position/yaw/pitch (e.g. yaw 176.2 deg, pitch up to
+  13.0 deg, position around `(-71.1 -1.5 80.4)` and back near spawn),
+  `Cross` logged `camera reset (free/player)` and returned to the spawn,
+  `Triangle` restored orbit (`angle 24.6 deg, radius 0.45 x extent, height 0.45
+  x radius, auto 1`), then orbit controls (left stick rotate/height, right
+  stick zoom, `Square` auto-orbit toggle) and `Start` exit still worked.
+  Total 1,365 frames, exit 0; free-camera views rendered 912-2,266 draws /
+  0.37-0.99 M triangles, 689-778 binds, draw loop **4.18-5.57 ms** (FPS
+  20-42 with the pre-existing flip/vblank pattern). `frame_30` (default orbit)
+  and `degree_90` (free view, frame 133, 4.68 s, 176.2 deg) were written by
+  this run; `degree_180` did not re-fire, so the fetched file was the old
+  default-orbit PNG.
+- Not exercised by the run: R1/L1 up/down and R2/L2 fast/slow never appear
+  with non-zero input (all 1 Hz free lines show `up 0.00`, `fast 0 slow 0`),
+  so those paths are built and compile-verified but not hardware-tested. The
+  bbox clamp, vertical clamp and nonzero pitch were only partially exercised.
+
+Blocked / not done (as designed): no collision, gravity, terrain-height eye
+sample or level start point; spawn is a fixed `l01_escape` coordinate. No
+new shortcuts beyond `DEMO.md` 27; `IDEAS.md` and the settled list above are
+untouched.

@@ -831,3 +831,39 @@ bake), screenshots intact.
 Replaced by: the engine's real instance/batch/LOD renderer once `xrRender` is
 ported; the static bake is a `ps3-demo` shortcut for the small MT7/MT11
 models (176 models, 4,510 instances).
+
+## 27. Toggleable free/player camera (no collision)
+
+`ps3/demo/main.cpp`: `CameraMode`, `FreeCamera` and `update_camera()` add a
+second pad-driven camera mode. The default orbit, its input map, the 60 s
+auto-exit, the debug screenshot triggers, `Cross` reset in orbit and `Start`
+exit are unchanged. `Triangle` toggles between the orbit camera and a
+near-ground free/player camera:
+
+| input | free/player action |
+|---|---|
+| left stick / D-pad | move forward/back/strafe (horizontal, yaw-relative) |
+| right stick | look yaw/pitch (pitch clamped to +/-85 deg) |
+| R1 / L1 | ascend / descend |
+| R2 / L2 | fast (x8) / slow (x0.25) movement |
+| Cross | reset to spawn position/yaw/pitch |
+| Triangle | return to the orbit camera |
+| Start | exit |
+
+The spawn is a host-measured `l01_escape` terrain vertex near the level centre
+(`-55.8 -3.2 88.9`, eye 1.7 m above it, facing +X toward the centre, yaw
+-90 deg). Free movement is clamped to the drawable level bbox plus a 5 % XZ
+margin and the `bbox_min.y + 0.5` floor (`bbox_max.y + 0.5 x extent` ceiling).
+The mode, spawn, and 1 Hz free-camera state (position, yaw, pitch, inputs,
+fast/slow) are logged; the first manual input in either mode marks the run
+interactive and disables the 60 s auto-exit.
+
+Cost: no collision, gravity, terrain-height query or eye-height sample - the
+camera can pass through props/trees/terrain and the spawn is a fixed coordinate
+for `l01_escape`. The free pass still uses the existing level/tree draw paths
+with the same SSA, cap and frustum culling. It uses no new RSX memory (only
+camera state on the PPU).
+
+Replaced by: the ported engine player/camera controller, input bindings,
+terrain/actor eye height and collision (`CLevel`/`CCameraManager`) once those
+subsystems are ported.

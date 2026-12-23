@@ -42,6 +42,8 @@
  *  10. the camera orbits the level's own bounding box (auto-orbit, or PS3 pad
  *      control: rotate/height/zoom/reset/quit); an untouched run exits after
  *      kDemoSeconds, an interacted run exits on Start (STATUS step 59).
+ *      Triangle toggles a near-level free/player camera with yaw/pitch and
+ *      horizontal movement/height controls (PS3-DEMO: 70, DEMO.md 27).
  *
  * Deliberately not done yet (each is a later step, see docs/ps3/DEMO.md):
  *   - backface culling (both faces are drawn),
@@ -309,6 +311,41 @@ constexpr float kOrbitMinHeight = 0.05f;   // eye height in units of orbit radiu
 constexpr float kOrbitMaxHeight = 1.50f;
 constexpr float kOrbitInitialHeight = 0.45f;
 constexpr float kPadDeadzone = 0.18f;
+
+/* PS3-DEMO: 70 - toggleable free/player camera (DEMO.md 27). The untouched
+ * orbit camera stays the default; Triangle detaches to a near-ground free
+ * camera with no collision, and Triangle returns to the orbit state. The spawn
+ * is a host-measured l01_escape terrain vertex near the level centre
+ * (-55.8 -3.2 88.9), 1.7 m above it (the engine's player eye height), facing
+ * +X toward the level centre (yaw -90 deg). Input map in free mode:
+ *   left stick / D-pad    move forward/back/strafe (horizontal, yaw-relative)
+ *   right stick           look yaw/pitch (pitch clamped to +/-85 deg)
+ *   R1 / L1               ascend / descend
+ *   R2 / L2               fast (x8) / slow (x0.25) movement
+ *   Cross                 reset to the spawn position/yaw/pitch
+ *   Triangle              back to the orbit camera
+ *   Start                 exit
+ * The movement is clamped to the level bbox with a small margin, nothing more:
+ * there is no terrain/collision query and no gravity. */
+constexpr float kFreeSpawnGround[3] = {-55.8f, -3.2f, 88.9f};
+constexpr float kFreeEyeHeight = 1.7f;
+constexpr float kFreeSpawnPosition[3] = {kFreeSpawnGround[0],
+    kFreeSpawnGround[1] + kFreeEyeHeight, kFreeSpawnGround[2]};
+constexpr float kFreeSpawnYaw = -3.14159265f * 0.5f;
+constexpr float kFreeMoveSpeed = 20.0f;       // m/s at full deflection
+constexpr float kFreeFastSpeed = 160.0f;      // m/s while R2 is held
+constexpr float kFreeSlowSpeed = 5.0f;        // m/s while L2 is held
+constexpr float kFreeVerticalSpeed = 12.0f;   // m/s while R1/L1 is held
+constexpr float kFreeLookSpeed = 1.6f;        // rad/s at full right stick
+constexpr float kFreePitchLimit = 85.0f * 3.14159265f / 180.0f;
+constexpr float kFreeBoundMarginFactor = 0.05f; // bbox margin, in level extents
+constexpr float kFreeMaxHeightFactor = 0.50f;   // max y above bbox_max, x extent
+
+enum class CameraMode : std::uint8_t
+{
+    orbit = 0,
+    free_camera
+};
 
 /* PS3-DEMO: 12 - a hard cap on tree instances, independent of the engine's SSA
  * rule (which is shared code and applies where a draw is one visual). The cap is
@@ -585,6 +622,32 @@ struct CameraOrbit
     bool interactive = false;
 };
 
+/* PS3-DEMO: 70 - free/player camera state (DEMO.md 27). */
+struct FreeCamera
+{
+    float position[3] = {kFreeSpawnPosition[0], kFreeSpawnPosition[1], kFreeSpawnPosition[2]};
+    float yaw = kFreeSpawnYaw;
+    float pitch = 0.0f;
+    bool initialized = false;
+};
+
+void reset_free_camera(FreeCamera& free)
+{
+    free.position[0] = kFreeSpawnPosition[0];
+    free.position[1] = kFreeSpawnPosition[1];
+    free.position[2] = kFreeSpawnPosition[2];
+    free.yaw = kFreeSpawnYaw;
+    free.pitch = 0.0f;
+    free.initialized = true;
+}
+
+void log_free_camera(const char* what, const FreeCamera& free)
+{
+    emit("[ps3] camera: %s: pos (%.1f %.1f %.1f), yaw %.1f deg, pitch %.1f deg\n", what,
+        free.position[0], free.position[1], free.position[2], free.yaw * 180.0f / 3.14159265f,
+        free.pitch * 180.0f / 3.14159265f);
+}
+
 u32 pad_button_mask(const padData& pad)
 {
     u32 mask = 0;
@@ -690,12 +753,22 @@ void poll_pad()
     }
 }
 
-/* Applies one frame of camera input; returns false when Start asks to exit. */
-bool update_camera_orbit(CameraOrbit& camera, float dt, u32 now_ms)
+/* PS3-DEMO: 70 - applies one frame of camera input; returns false when Start
+ * asks to exit. Triangle toggles the free/player camera; the orbit path keeps
+ * its step-59 input map and messages unchanged. */
+bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
+    const float bbox_min[3], const float bbox_max[3], float extent, float dt, u32 now_ms)
 {
     float yaw = 0.0f;
     float height = 0.0f;
     float zoom = 0.0f;
+    float free_forward = 0.0f;
+    float free_strafe = 0.0f;
+    float free_vertical = 0.0f;
+    float free_look_yaw = 0.0f;
+    float free_look_pitch = 0.0f;
+    bool free_fast = false;
+    bool free_slow = false;
     bool quit = false;
 
     if (g_pad_connected)
@@ -704,65 +777,145 @@ bool update_camera_orbit(CameraOrbit& camera, float dt, u32 now_ms)
         const u32 pressed = g_pad_buttons & ~g_pad_prev_buttons;
         g_pad_prev_buttons = g_pad_buttons;
 
-        /* Raw PS3 sticks are 0..255 with 128 centred; up is 0, so negate V. */
-        const float lx = pad_axis((u32)pad.ANA_L_H);
-        const float ly = -pad_axis((u32)pad.ANA_L_V);
-        const float ry = -pad_axis((u32)pad.ANA_R_V);
-        yaw = lx;
-        height = ly;
-        zoom = ry;
-
-        if (g_pad_buttons & PAD_CTRL_RIGHT) yaw += 1.0f;
-        if (g_pad_buttons & PAD_CTRL_LEFT) yaw -= 1.0f;
-        if (g_pad_buttons & PAD_CTRL_UP) height += 1.0f;
-        if (g_pad_buttons & PAD_CTRL_DOWN) height -= 1.0f;
-        if (g_pad_buttons & (PAD_CTRL_R1 | PAD_CTRL_R2)) zoom += 1.0f;
-        if (g_pad_buttons & (PAD_CTRL_L1 | PAD_CTRL_L2)) zoom -= 1.0f;
-
-        yaw = std::max(-1.0f, std::min(1.0f, yaw));
-        height = std::max(-1.0f, std::min(1.0f, height));
-        zoom = std::max(-1.0f, std::min(1.0f, zoom));
-
-        if (yaw != 0.0f || height != 0.0f || zoom != 0.0f)
+        if (pressed & PAD_CTRL_TRIANGLE)
         {
-            if (camera.auto_orbit)
+            orbit.interactive = true;
+            if (mode == CameraMode::orbit)
             {
-                camera.auto_orbit = false;
-                emit("[ps3] pad: manual camera control, auto-orbit off\n");
+                mode = CameraMode::free_camera;
+                if (!free.initialized)
+                    reset_free_camera(free);
+                emit("[ps3] camera: mode free/player (Triangle)\n");
+                log_free_camera("free camera", free);
             }
-            camera.interactive = true;
+            else
+            {
+                mode = CameraMode::orbit;
+                emit("[ps3] camera: mode orbit (Triangle): angle %.1f deg, radius %.2f x extent, "
+                     "height %.2f x radius, auto %d\n",
+                    orbit.angle * 180.0f / 3.14159265f, orbit.radius_factor, orbit.height_factor,
+                    orbit.auto_orbit ? 1 : 0);
+            }
         }
 
-        if (pressed & PAD_CTRL_SQUARE)
+        if (mode == CameraMode::orbit)
         {
-            camera.auto_orbit = !camera.auto_orbit;
-            camera.interactive = true;
-            emit("[ps3] pad: auto-orbit %s\n", camera.auto_orbit ? "on" : "off");
-        }
-        if (pressed & PAD_CTRL_CROSS)
-        {
-            camera.angle = 0.0f;
-            camera.radius_factor = kOrbitFactor;
-            camera.height_factor = kOrbitInitialHeight;
-            camera.auto_orbit = true;
-            camera.interactive = true;
-            emit("[ps3] pad: camera reset\n");
-        }
-        if (pressed & PAD_CTRL_START)
-        {
-            emit("[ps3] pad: Start pressed, exiting\n");
-            quit = true;
-        }
+            /* Raw PS3 sticks are 0..255 with 128 centred; up is 0, so negate V. */
+            const float lx = pad_axis((u32)pad.ANA_L_H);
+            const float ly = -pad_axis((u32)pad.ANA_L_V);
+            const float ry = -pad_axis((u32)pad.ANA_R_V);
+            yaw = lx;
+            height = ly;
+            zoom = ry;
 
-        if ((yaw != 0.0f || height != 0.0f || zoom != 0.0f) &&
-            now_ms - g_pad_log_tick >= 1000)
+            if (g_pad_buttons & PAD_CTRL_RIGHT) yaw += 1.0f;
+            if (g_pad_buttons & PAD_CTRL_LEFT) yaw -= 1.0f;
+            if (g_pad_buttons & PAD_CTRL_UP) height += 1.0f;
+            if (g_pad_buttons & PAD_CTRL_DOWN) height -= 1.0f;
+            if (g_pad_buttons & (PAD_CTRL_R1 | PAD_CTRL_R2)) zoom += 1.0f;
+            if (g_pad_buttons & (PAD_CTRL_L1 | PAD_CTRL_L2)) zoom -= 1.0f;
+
+            yaw = std::max(-1.0f, std::min(1.0f, yaw));
+            height = std::max(-1.0f, std::min(1.0f, height));
+            zoom = std::max(-1.0f, std::min(1.0f, zoom));
+
+            if (yaw != 0.0f || height != 0.0f || zoom != 0.0f)
+            {
+                if (orbit.auto_orbit)
+                {
+                    orbit.auto_orbit = false;
+                    emit("[ps3] pad: manual camera control, auto-orbit off\n");
+                }
+                orbit.interactive = true;
+            }
+
+            if (pressed & PAD_CTRL_SQUARE)
+            {
+                orbit.auto_orbit = !orbit.auto_orbit;
+                orbit.interactive = true;
+                emit("[ps3] pad: auto-orbit %s\n", orbit.auto_orbit ? "on" : "off");
+            }
+            if (pressed & PAD_CTRL_CROSS)
+            {
+                orbit.angle = 0.0f;
+                orbit.radius_factor = kOrbitFactor;
+                orbit.height_factor = kOrbitInitialHeight;
+                orbit.auto_orbit = true;
+                orbit.interactive = true;
+                emit("[ps3] pad: camera reset\n");
+            }
+            if (pressed & PAD_CTRL_START)
+            {
+                emit("[ps3] pad: Start pressed, exiting\n");
+                quit = true;
+            }
+
+            if ((yaw != 0.0f || height != 0.0f || zoom != 0.0f) &&
+                now_ms - g_pad_log_tick >= 1000)
+            {
+                emit("[ps3] pad: L(%u,%u) R(%u,%u) -> yaw %.2f height %.2f zoom %.2f; "
+                     "camera angle %.1f deg, radius %.2f x extent, height %.2f x radius, auto %d\n",
+                    (unsigned)pad.ANA_L_H, (unsigned)pad.ANA_L_V, (unsigned)pad.ANA_R_H,
+                    (unsigned)pad.ANA_R_V, yaw, height, zoom, orbit.angle * 180.0f / 3.14159265f,
+                    orbit.radius_factor, orbit.height_factor, orbit.auto_orbit ? 1 : 0);
+                g_pad_log_tick = now_ms;
+            }
+        }
+        else
         {
-            emit("[ps3] pad: L(%u,%u) R(%u,%u) -> yaw %.2f height %.2f zoom %.2f; "
-                 "camera angle %.1f deg, radius %.2f x extent, height %.2f x radius, auto %d\n",
-                (unsigned)pad.ANA_L_H, (unsigned)pad.ANA_L_V, (unsigned)pad.ANA_R_H,
-                (unsigned)pad.ANA_R_V, yaw, height, zoom, camera.angle * 180.0f / 3.14159265f,
-                camera.radius_factor, camera.height_factor, camera.auto_orbit ? 1 : 0);
-            g_pad_log_tick = now_ms;
+            const float lx = pad_axis((u32)pad.ANA_L_H);
+            const float ly = -pad_axis((u32)pad.ANA_L_V);
+            const float rx = pad_axis((u32)pad.ANA_R_H);
+            const float ry = -pad_axis((u32)pad.ANA_R_V);
+            free_forward = ly;
+            free_strafe = lx;
+            free_look_yaw = rx;
+            free_look_pitch = ry;
+
+            if (g_pad_buttons & PAD_CTRL_UP) free_forward += 1.0f;
+            if (g_pad_buttons & PAD_CTRL_DOWN) free_forward -= 1.0f;
+            if (g_pad_buttons & PAD_CTRL_RIGHT) free_strafe += 1.0f;
+            if (g_pad_buttons & PAD_CTRL_LEFT) free_strafe -= 1.0f;
+            if (g_pad_buttons & PAD_CTRL_R1) free_vertical += 1.0f;
+            if (g_pad_buttons & PAD_CTRL_L1) free_vertical -= 1.0f;
+            free_fast = (g_pad_buttons & PAD_CTRL_R2) != 0;
+            free_slow = (g_pad_buttons & PAD_CTRL_L2) != 0;
+
+            free_forward = std::max(-1.0f, std::min(1.0f, free_forward));
+            free_strafe = std::max(-1.0f, std::min(1.0f, free_strafe));
+            free_look_yaw = std::max(-1.0f, std::min(1.0f, free_look_yaw));
+            free_look_pitch = std::max(-1.0f, std::min(1.0f, free_look_pitch));
+            free_vertical = std::max(-1.0f, std::min(1.0f, free_vertical));
+
+            const bool moving = free_forward != 0.0f || free_strafe != 0.0f || free_vertical != 0.0f ||
+                free_look_yaw != 0.0f || free_look_pitch != 0.0f;
+            if (moving)
+                orbit.interactive = true;
+
+            if (pressed & PAD_CTRL_CROSS)
+            {
+                reset_free_camera(free);
+                orbit.interactive = true;
+                emit("[ps3] pad: camera reset (free/player)\n");
+                log_free_camera("free camera", free);
+            }
+            if (pressed & PAD_CTRL_START)
+            {
+                emit("[ps3] pad: Start pressed, exiting\n");
+                quit = true;
+            }
+
+            if (moving && now_ms - g_pad_log_tick >= 1000)
+            {
+                emit("[ps3] pad: free L(%u,%u) R(%u,%u) -> move %.2f/%.2f up %.2f look %.2f/%.2f; "
+                     "pos (%.1f %.1f %.1f), yaw %.1f deg, pitch %.1f deg, fast %d slow %d\n",
+                    (unsigned)pad.ANA_L_H, (unsigned)pad.ANA_L_V, (unsigned)pad.ANA_R_H,
+                    (unsigned)pad.ANA_R_V, free_forward, free_strafe, free_vertical, free_look_yaw,
+                    free_look_pitch, free.position[0], free.position[1], free.position[2],
+                    free.yaw * 180.0f / 3.14159265f, free.pitch * 180.0f / 3.14159265f,
+                    free_fast ? 1 : 0, free_slow ? 1 : 0);
+                g_pad_log_tick = now_ms;
+            }
         }
     }
     else
@@ -770,13 +923,45 @@ bool update_camera_orbit(CameraOrbit& camera, float dt, u32 now_ms)
         g_pad_prev_buttons = 0;
     }
 
-    if (camera.auto_orbit)
-        camera.angle += kOrbitAutoSpeed * dt;
-    camera.angle += yaw * kOrbitTurnSpeed * dt;
-    camera.height_factor = std::max(kOrbitMinHeight,
-        std::min(kOrbitMaxHeight, camera.height_factor + height * kOrbitHeightSpeed * dt));
-    camera.radius_factor = std::max(kOrbitMinFactor,
-        std::min(kOrbitMaxFactor, camera.radius_factor * std::exp(-zoom * kOrbitZoomSpeed * dt)));
+    if (mode == CameraMode::orbit)
+    {
+        if (orbit.auto_orbit)
+            orbit.angle += kOrbitAutoSpeed * dt;
+        orbit.angle += yaw * kOrbitTurnSpeed * dt;
+        orbit.height_factor = std::max(kOrbitMinHeight,
+            std::min(kOrbitMaxHeight, orbit.height_factor + height * kOrbitHeightSpeed * dt));
+        orbit.radius_factor = std::max(kOrbitMinFactor,
+            std::min(kOrbitMaxFactor, orbit.radius_factor * std::exp(-zoom * kOrbitZoomSpeed * dt)));
+    }
+    else
+    {
+        free.yaw += free_look_yaw * kFreeLookSpeed * dt;
+        while (free.yaw > 3.14159265f)
+            free.yaw -= 2.0f * 3.14159265f;
+        while (free.yaw < -3.14159265f)
+            free.yaw += 2.0f * 3.14159265f;
+        free.pitch = std::max(-kFreePitchLimit,
+            std::min(kFreePitchLimit, free.pitch + free_look_pitch * kFreeLookSpeed * dt));
+
+        float speed = kFreeMoveSpeed;
+        if (free_fast)
+            speed = kFreeFastSpeed;
+        else if (free_slow)
+            speed = kFreeSlowSpeed;
+        const float sin_yaw = std::sin(free.yaw);
+        const float cos_yaw = std::cos(free.yaw);
+        /* forward = (-sin yaw, sin pitch, cos yaw), horizontal move only. */
+        free.position[0] += (-sin_yaw * free_forward - cos_yaw * free_strafe) * speed * dt;
+        free.position[2] += (cos_yaw * free_forward - sin_yaw * free_strafe) * speed * dt;
+        free.position[1] += free_vertical * kFreeVerticalSpeed * dt;
+
+        const float margin = extent * kFreeBoundMarginFactor;
+        const float min_y = bbox_min[1] + 0.5f;
+        const float max_y = bbox_max[1] + extent * kFreeMaxHeightFactor;
+        free.position[0] = std::max(bbox_min[0] - margin, std::min(bbox_max[0] + margin, free.position[0]));
+        free.position[1] = std::max(min_y, std::min(max_y, free.position[1]));
+        free.position[2] = std::max(bbox_min[2] - margin, std::min(bbox_max[2] + margin, free.position[2]));
+    }
     return !quit;
 }
 
@@ -4995,8 +5180,13 @@ int main()
         extent, initial_orbit_radius);
     emit("[ps3] detail: demo fade range %.1f m (%.1f x extent; engine r__dtex_range %.0f m)\n",
         detail_range, kDetailRangeFactor, kDetailEngineRange);
+    emit("[ps3] camera: mode orbit (default)\n");
     emit("[ps3] camera: pad controls: left stick/d-pad rotate+height, right stick Y zoom, "
          "L1/L2 zoom out, R1/R2 zoom in, Cross reset, Square auto-orbit, Start exit\n");
+    emit("[ps3] camera: Triangle toggles free/player camera; spawn (%.1f %.1f %.1f), yaw %.1f deg; "
+         "left stick/D-pad move, right stick look, R1/L1 up/down, R2 fast, L2 slow, Cross reset, Start exit\n",
+        kFreeSpawnPosition[0], kFreeSpawnPosition[1], kFreeSpawnPosition[2],
+        kFreeSpawnYaw * 180.0f / 3.14159265f);
 
     /* PS3-DEMO: 19 - the same weather_09 density/colour with the demo's view
      * distance (2 x the level extent); see the constants above for the probe. */
@@ -5020,6 +5210,8 @@ int main()
     u64 flip_us = 0;
     u32 draw_frames = 0;
     CameraOrbit camera;
+    FreeCamera free_camera;
+    CameraMode camera_mode = CameraMode::orbit;
     u32 last_camera_tick = start;
 
     while (g_running)
@@ -5038,17 +5230,40 @@ int main()
             dt = 0.0f;
         if (dt > 0.1f)
             dt = 0.1f;
-        if (!update_camera_orbit(camera, dt, frame_tick))
+        if (!update_camera(camera, free_camera, camera_mode, bbox_min, bbox_max, extent, dt, frame_tick))
             break;
 
         const float orbit_radius = extent * camera.radius_factor;
         const float angle = camera.angle;
-        const float eye[3] = {center[0] + std::cos(angle) * orbit_radius,
-            center[1] + orbit_radius * camera.height_factor,
-            center[2] + std::sin(angle) * orbit_radius};
-        const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
+        float eye[3];
+        float target[3];
+        float screenshot_angle_degrees;
+        if (camera_mode == CameraMode::orbit)
+        {
+            eye[0] = center[0] + std::cos(angle) * orbit_radius;
+            eye[1] = center[1] + orbit_radius * camera.height_factor;
+            eye[2] = center[2] + std::sin(angle) * orbit_radius;
+            for (int axis = 0; axis < 3; ++axis)
+                target[axis] = center[axis];
+            screenshot_angle_degrees = angle * 180.0f / 3.14159265358979323846f;
+        }
+        else
+        {
+            /* PS3-DEMO: 70 - free/player camera: eye position + yaw/pitch forward. */
+            for (int axis = 0; axis < 3; ++axis)
+                eye[axis] = free_camera.position[axis];
+            const float cos_pitch = std::cos(free_camera.pitch);
+            const float sin_pitch = std::sin(free_camera.pitch);
+            const float sin_yaw = std::sin(free_camera.yaw);
+            const float cos_yaw = std::cos(free_camera.yaw);
+            const float forward[3] = {-sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch};
+            for (int axis = 0; axis < 3; ++axis)
+                target[axis] = eye[axis] + forward[axis];
+            screenshot_angle_degrees = free_camera.yaw * 180.0f / 3.14159265358979323846f;
+        }
+        const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, target));
         float fog_plane[4];
-        fog_plane_from_camera(eye, center, fog_near, fog_far, fog_plane);
+        fog_plane_from_camera(eye, target, fog_near, fog_far, fog_plane);
 
         /* PS3-DEMO: 22 - the world rays for the sky triangle. sky_right/up are
          * pre-scaled by tan(fov/2) and the aspect ratio, so the vertex program is
@@ -5056,7 +5271,7 @@ int main()
         float sky_forward[3];
         float sky_right[3];
         float sky_up[3];
-        camera_basis(eye, center, sky_forward, sky_right, sky_up);
+        camera_basis(eye, target, sky_forward, sky_right, sky_up);
         const float sky_tan_half = std::tan(60.0f * kDegToRad * 0.5f);
         const float sky_aspect = (float)g_display_width / (float)g_display_height;
         for (int axis = 0; axis < 3; ++axis)
@@ -5076,8 +5291,7 @@ int main()
         ++draw_frames;
 
 #ifdef XRAY_PS3_SCREENSHOTS
-        maybe_take_screenshots(total_frames, (double)seconds,
-            (double)angle * 180.0 / 3.14159265358979323846);
+        maybe_take_screenshots(total_frames, (double)seconds, (double)screenshot_angle_degrees);
 #endif
 
         if (total_frames == 0)
