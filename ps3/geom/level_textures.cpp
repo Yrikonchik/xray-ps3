@@ -118,7 +118,9 @@ bool parse_detail_associations(const char* data, std::size_t size,
             continue;
 
         char* number_end = nullptr;
-        const float scale = std::strtof(fields[1].c_str(), &number_end);
+        /* Older ppu-g++ libstdc++ lacks std::strtof; strtod is present and the
+         * table's values (1..144, 6 decimals) fit a float exactly enough. */
+        const float scale = static_cast<float>(std::strtod(fields[1].c_str(), &number_end));
         if (number_end == fields[1].c_str() || !std::isfinite(scale) || scale <= 0.0f)
             continue;
 
