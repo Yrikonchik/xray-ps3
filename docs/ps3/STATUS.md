@@ -5292,3 +5292,64 @@ a successful `ps3_demo` build, replacing the previous package there.
   `ninja: no work to do` and did not re-upload.
 - Shared uploader script and docs landed on `master` (`9806ee5`), then merged
   into `ps3-demo` (`d3a4fbb`); the CMake hook is `ps3-demo` commit `4b65728`.
+
+## 2026-12-23 - Step 54: sky vertical stretch fixed with the engine's half-box UV projection
+
+The debug screenshot run (3 PNGs at `frame:30`, `degree:90`, `degree:180`)
+showed the sky was sampled by a plain cube lookup, and the PS3 frame matched
+the standard-cube host model to 0.72/255 mean error over the sky rows. The
+stretch was therefore not a sampler, cube-face or ray-math bug: our sky pass
+did not reproduce X-Ray's skybox projection.
+
+### Root cause
+
+`dxEnvironmentRender.cpp`'s `hbox_verts` is a half box, not a plain cube lookup:
+
+- side wall above the seam at y = `-0.01` spans geometry y `-0.01..+1` and
+  carries cube UV y `-1..+1` (the full cube-face vertical range on the
+  0..45 degree upper wall);
+- the lower wall y `-1..-0.01` maps to UV y `-1.01..-1`;
+- top/bottom vertices carry UV y `+1` / `-1.01`.
+
+That mapping is upstream OpenXRay's `b166e1714` ("Sky box stretch fix") plus
+`ad6544bca` (the `-0.01` seam). A direct world-direction cube lookup stretches
+the sky vertically by about 2x relative to the engine; the fixed game maps the
+same texture range onto a much smaller vertical angular range.
+
+### Fix
+
+- `ps3/demo/shaders/sky.fcg` intersects the full-screen ray `d` with the unit
+  half box (`p = d / max(|d.x|, max(|d.y|, |d.z|))`) and remaps `p.y` with the
+  same piecewise-linear function before `texCUBE`:
+  - `p.y < -0.01`: `-1.01 + (p.y + 1) * (0.01 / 0.99)`
+  - otherwise: `-1.0 + (p.y + 0.01) * (2.0 / 1.01)`
+  - lookup direction is `(p.x, mapY, p.z)`.
+- `sky.vcg` / `main.cpp` comments updated; no PS3 C++ or RSX API changes.
+- Shader blobs regenerated with `tools/ps3-shaders.sh` (Stereo/Steam libCg):
+  `sky_fpo` grew from **112 B / 7 instructions** to **368 B / 23
+  instructions**; `sky_vpo` stayed 64 B. `demo_shaders.c` updated.
+- `README.md` and `docs/ps3/DEMO.md` entry 22 updated to describe the half-box
+  projection instead of claiming the box UVs are plain world directions.
+
+### Verification
+
+- Host render with the same half-box warp matches the new PS3 `frame:30`
+  screenshot to **0.33/255** mean error over the top sky region; top-left
+  prediction `(147,146,156)` vs console readback `0xff93919b` =
+  `(147,145,155)` (1/255). The old standard-cube host model is what matched the
+  pre-fix console frame, confirming the one-variable change.
+- Hardware screenshot run (debug package `747,440 B`, EBOOT `731,824 B`;
+  uploaded to `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`): `sky fp microcode 368
+  bytes`; the sky horizon now shows the engine's haze band and clouds no longer
+  look vertically stretched; level pixels unchanged; user confirmed the image
+  looks good. The 3 PNGs and log were fetched with `tools/ps3-fetch.py` into
+  the local `xray-ps3-logs` history.
+- Cost (both runs had the same 3 screenshot triggers): 2,172 frames / 60 s vs
+  2,226 before (-2.4 %); best fps reports 55.8/56.6 vs 59.1/59.5; flip
+  17.7-17.9 ms vs 16.8-16.9 ms at the 60 fps reports; draw loop unchanged
+  (4.16-4.21 ms vs 4.18-4.23 ms). The extra 16 sky fragment instructions cost
+  about 1 ms at 60 fps.
+- Local `build/ps3-openxray5` is left with `XRAY_PS3_SCREENSHOTS=ON`
+  (`frame:30,degree:90,degree:180`) and `XRAY_PS3_PKG_UPLOAD=ON` for debug
+  iterations; the CMake defaults stay OFF for normal/public builds.
+- Committed on `ps3-demo` as `e492304` (plus this log entry).
