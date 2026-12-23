@@ -6281,7 +6281,7 @@ submodule pointer remain as handed over below.
 
 ### Next chosen: player camera
 
-The user chose a **player/free cartridge camera** as the next feature (after
+The user chose a **player/free camera** as the next feature (after
 the visual/detail/tree-perf work). Suggested split to keep steps small:
 1. Host/design small: define camera modes and input map; keep the untouched
    default orbit exactly as-is (screenshots/auto-exit unchanged). Add a
