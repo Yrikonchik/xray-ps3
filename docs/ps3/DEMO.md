@@ -680,7 +680,10 @@ and 2.185 M -> 1.157 M triangles; at the default 0.45 orbit it is
 1,068 -> 1,053 draws and 656 k -> 639 k triangles, and at 1.10 x it culls
 nothing (matching the step-24 result). A bbox test was measured to save at
 most a handful of visuals over the sphere test at this zoom, so the sphere is
-used everywhere. Hardware measurement is pending.
+used everywhere. On hardware the close-zoom view dropped from ~4.7 k draws /
+2.19 M triangles at 13-20 fps to ~1.5-3.4 k draws / 0.78-1.67 M triangles at
+23-30 fps with 2.3-4.6 k visuals culled by the frustum per frame; screenshots
+show no missing geometry and the user reports the framerate feels solid.
 
 Replaced by: the engine's `CLevel` sector/portal traversal and `R_dsgraph`
 view culling (`CFrustum`) once `xrEngine`/`xrRender` are ported.

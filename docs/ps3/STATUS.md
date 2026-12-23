@@ -5771,4 +5771,35 @@ replacement.
 - Expected on the next console run: unchanged default orbit (~1,050 draws),
   and at close zoom about half the draws/triangles with a non-zero
   `off frustum` count; no visual change for geometry that was on screen.
-- **Hardware run pending** (package uploaded; not yet run on the console).
+
+### Hardware verification (2026-12-23, fetched snapshot 2026-12-23 16:27:34)
+
+The uploaded package ran cleanly: pad connected, Start exited after 5,360
+frames with `demo exiting with 0`; the `off frustum` field appears in every
+frame report. The user reports the framerate feels solid.
+
+- The close-zoom view is now **23.6-30.0 fps** (was 13-20 fps), with
+  **1,553-3,404 draws / 0.78-1.67 M triangles** and **2.3-4.6 k visuals
+  culled by the frustum** per frame. Examples from the log:
+  - `0.08 x`, az 59.7, h 0.45: 23.8 fps, 2,721 draws, 1,349,022 tris,
+    1,130 SSA cut, 2,904 frustum cut.
+  - `0.08 x`, az 145.6, h 0.05: 23.7 fps, 2,005 draws, 814,161 tris,
+    665 SSA cut, 4,568 frustum cut.
+  - `0.08 x`, az 310.7, h 0.05: 29.5 fps, 2,597 draws, 1,133,913 tris,
+    923 SSA cut, 3,552 frustum cut.
+  - `0.08 x`, az 374.7, h 0.05: 30.0 fps, 2,904 draws, 1,378,922 tris,
+    1,143 SSA cut, 2,884 frustum cut.
+  - A reset toward the default `0.45 x` orbit reported 47.5 fps / 1,320 draws
+    / 866,518 tris in a window that also contained camera movement.
+- Draw/triangle counts and `off frustum` counts match the host model's order
+  of magnitude (the exact log states are rounded and sampled at report time).
+- Fetched screenshots (`frame_30`, `degree_90`, `degree_180` in the new
+  snapshot) show no missing geometry; `degree_90`/`180` were taken while the
+  user had zoomed in, and the scene still renders intact.
+- Caveat for future varied-camera runs: `draw_us`/`draw_frames` and `flip_us`
+  are accumulated for the whole run and not reset in the 5 s report block
+  (only `frames`/`last_report` reset), so the `draw loop`/`timing` ms figures
+  drift toward a cumulative average after the first report. FPS is per
+  window and is the number to use here; the first report (before zooming)
+  was 6.44 ms draw / 15.02 ms flip at 36.6 fps. A one-line reset there would
+  make future timing lines per-window.
