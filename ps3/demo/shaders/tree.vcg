@@ -32,6 +32,13 @@
 //
 // Fog is the same per-vertex factor as the level pass, but the tree vertices are
 // model space, so it uses the world position from the model matrix.
+//
+// Bark detail (R1 tree_wave_dt.vs / vert_dt.ps): the bark material
+// associations in textures.ltx give trees_det1/trees_det2 with scale 2.0.
+// The detail UV is the base UV * detail_params.xy and the fade terms come from
+// calc_detail(world) with the same detail_params.w = 1 / range as the level
+// pass. Non-detail trees get detail_params.z = 0 (dt_mul = 0, dt_add = 0.5),
+// so detail * 2 = 1 and the fragment branch skips the fetch.
 
 void main
 (
@@ -50,17 +57,27 @@ void main
 	uniform float3 L_sun_dir_w,
 	uniform float3 L_ambient,
 	uniform float4 fog_plane,
+	uniform float4 eye_position,
+	uniform float4 detail_params,
 
 	out float4 oPosition : POSITION,
 	out float2 oTexCoord : TEXCOORD0,
 	out float4 oColor : COLOR0,
-	out float oFog : TEXCOORD2
+	out float oFog : TEXCOORD2,
+	out float2 oDetailCoord : TEXCOORD3,
+	out float2 oDetail : TEXCOORD4
 )
 {
 	float4 world = mul(model, float4(vertexPosition, 1.0f));
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
 	oTexCoord = vertexTexCoord;
 	oFog = dot(world, fog_plane);
+
+	float dt_distance = length(world.xyz - eye_position.xyz) * detail_params.w;
+	float dtl = min(dt_distance * dt_distance, 1.0f);
+	oDetailCoord = vertexTexCoord * detail_params.xy;
+	oDetail.x = (1.0f - dtl) * detail_params.z;
+	oDetail.y = 0.5f * (1.0f + detail_params.z * (dtl - 1.0f));
 
 	float3 N = normalize(mul(model, float4(vertexNormal, 0.0f)).xyz);
 	float L_base = vertexHemi;

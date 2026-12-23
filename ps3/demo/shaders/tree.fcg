@@ -7,14 +7,21 @@
 // what the existing flora alpha test discards on, and it is passed through
 // exactly as vert.ps does. Fog is applied after the alpha test, as the engine's
 // fixed-function R1 fog is.
+//
+// Bark detail (R1 vert_dt.ps): final.rgb = (t_base * c0 * 2) * detail * 2,
+// with detail = tex2D(s_detail, tc * scale) * dt_mul + dt_add. Non-detail
+// trees arrive with dt_mul = 0, dt_add = 0.5 and skip the fetch.
 
 void main
 (
 	float2 texCoord : TEXCOORD0,
 	float4 vertexColor : COLOR0,
 	float vertexFog : TEXCOORD2,
+	float2 detailCoord : TEXCOORD3,
+	float2 detailFactors : TEXCOORD4,
 
 	uniform sampler2D diffuseMap,
+	uniform sampler2D detailMap,
 	uniform float4 alphaTest,
 	uniform float4 fog_color,
 
@@ -25,6 +32,12 @@ void main
 	if (alphaTest.x > 0.0f && base.a < alphaTest.x)
 		discard;
 
-	float3 colour = base.rgb * vertexColor.rgb * 2.0f;
+	float3 detail = float3(detailFactors.y, detailFactors.y, detailFactors.y);
+	if (detailFactors.x > 0.0f)
+	{
+		float3 detailSample = tex2D(detailMap, detailCoord).rgb;
+		detail = detailSample * detailFactors.x + detailFactors.y;
+	}
+	float3 colour = base.rgb * vertexColor.rgb * 2.0f * (detail * 2.0f);
 	oColor = float4(lerp(fog_color.rgb, colour, saturate(vertexFog)), base.a);
 }

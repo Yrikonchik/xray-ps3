@@ -733,10 +733,10 @@ distance in entry 19; the default 0.45 orbit's nearest terrain is ~863 m, so
 it stays neutral there. This is a demo scale of the engine formula.
 
 Cost: 22.16 MiB RSX memory for the 27 MT0/MT2 detail maps (net +18.2 MiB over
-the old single terrain map), one extra sampler unit, two vertex interpolants
-(`TEXCOORD3` UV and `TEXCOORD4` fade), shader blob growth (vpo 448 -> 736 B,
-fpo 640 -> 848 B) and extra detail-map binds when the material changes. Tree
-detail (`tree_wave_dt.vs`) is deferred to a later step. Hardware run (snapshot
+the old single terrain map; entry 25 adds the last tree map for a 22.66 MiB
+total), one extra sampler unit, two vertex interpolants (`TEXCOORD3` UV and
+`TEXCOORD4` fade), shader blob growth (vpo 448 -> 736 B, fpo 640 -> 848 B) and
+extra detail-map binds when the material changes. Hardware run (snapshot
 17:27:37) loaded 27/27 maps with 0 missing and no OOM, marked 494 of 751 draws
 with detail, and ran clean at close zoom: 17.7-33.9 fps (avg 29.1), 668-748
 texture binds per frame, screenshots intact. A clean 60 s untouched default
@@ -749,3 +749,36 @@ flip 13.34-28.39 ms); the CPU draw loop stayed well inside 16.7 ms.
 Replaced by: the engine's `.thm`/`texture_detail` association table,
 `CBlender_Compile`'s `bDetail` path and the full R1 shader set once
 `xrRender` is ported.
+
+
+## 25. Tree bark detail (R1 tree_wave_dt + vert_dt)
+
+`ps3/demo/shaders/tree.{vcg,fcg}` + `ps3/demo/main.cpp`: the instanced tree
+pass now applies the R1 detail step (`r1/tree_wave_dt.vs` + `r1/vert_dt.ps`)
+for the bark materials that `textures.ltx` associates with
+`trees\trees_det1` / `trees\trees_det2` (scale 2.0; 6 bark textures, all on
+the level's `flora\trunk_wave` entries; the leaf textures have no diffuse
+detail association).
+
+    dt_distance = length(world - eye_position) * detail_params.w
+    dtl = min(dt_distance^2, 1)
+    dt_mul = (1 - dtl) * enable; dt_add = 0.5 * (1 + enable * (dtl - 1))
+    detailCoord = baseUV * detail_params.xy
+    final.rgb = (base.rgb * COLOR0.rgb * 2) * (tex2D(detailMap, detailCoord) * dt_mul + dt_add) * 2
+
+The world position comes from the tree model matrix (wind displacement is
+still deferred), and the same per-frame `eye_position` and per-draw
+`detail_params` uniforms / demo fade range (0.2 x extent) are used. The tree
+fragment program has its own `detailMap` sampler: the compiler assigns it a
+separate unit (logged; distinct from the level pass's unit 3), bound alongside
+the tree diffuse texture and reset before the transparent level pass. Tree
+history: the 40-byte vertex layout, bark lighting constants and alpha test are
+unchanged; no new vertex data is needed because the detail UV is derived from
+the existing diffuse UV.
+
+Cost: the detail map set grows from 27 to **28 maps** (`trees_det2` is 0.5 MiB
+RSX; total 22.66 MiB / 23,201 KiB), tree shader blobs grow from vpo 1,184 B /
+fpo 528 B to **vpo 1,552 B / fpo 720 B**, and the draw loop does one extra
+detail-map state/bind when the bark material changes. Non-detail trees and
+leaf cards still evaluate to factor 1 and skip the fetch. Hardware result
+pending.

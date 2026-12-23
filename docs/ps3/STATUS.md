@@ -6026,3 +6026,40 @@ to re-check the default orbit with the generic detail set:
   detail binds/fetch, still far below the 16.7 ms frame; all 27/27 maps remain
   loaded with 0 missing and no OOM. Default-orbit screenshots (`frame_30`,
   `degree_90`, `degree_180`) fetched and intact.
+
+## 2026-12-23 - Milestone 6, step 67: tree bark detail from R1 tree_wave_dt
+
+The tree pass now implements the R1 detail step from `tree_wave_dt.vs` +
+`vert_dt.ps` for bark materials that `textures.ltx` maps to
+`trees\trees_det1/2` (scale 2.0):
+
+- `ps3/demo/shaders/tree.{vcg,fcg}`:
+  - vertex program takes `eye_position` and `detail_params`, computes the
+    same `calc_detail(world)` fade as the level pass from the model matrix
+    world position (wind still deferred), emits `TEXCOORD3` detail UV and
+    `TEXCOORD4` fade terms;
+  - fragment sampler `detailMap` multiplies the lit base
+    `(t_base * COLOR0 * 2)` by `detail * 2` after the alpha test, with the
+    same `dt_mul == 0` fetch-skip branch; non-detail trees arrive with
+    `(dt_mul, dt_add) = (0, 0.5)` (factor exactly 1).
+- `ps3/demo/main.cpp`: `upload_detail_textures()` now includes all
+  `is_drawn_type` shaders (MT0/MT2 + MT7/MT11), so the last bark map
+  `trees\trees_det2` is uploaded (28 maps total); `TreeDraw` carries
+  `detail_texture`/`detail_scale` from the shader association; the tree pass
+  sets `eye_position`, switches the tree vertex-program `detail_params` and
+  binds the tree detail sampler unit per material. `init_shaders()` resolves
+  `g_tree_eye_position_const`, `g_tree_detail_params_const` and
+  `g_tree_detail_unit` and logs them; the transparent level pass resets its
+  own detail state after the tree pass.
+- Tree material log: `trees: N of 4510 instances carry a diffuse detail
+  association` and the detail summary now expects `28/28` maps (`23,201 KiB`
+  RSX), 0 missing.
+- Shader blobs regenerated with `tools/ps3-shaders.sh`: `tree_vpo` 1,184 ->
+  **1,552 B**, `tree_fpo` 528 -> **720 B**; demo/sky blobs unchanged.
+- Debug package: `ps3_demo.gnpdrm.pkg` **762,672 B** (+576 B), `USRDIR/EBOOT.BIN`
+  **747,056 B** (+576 B); auto-uploaded to
+  `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`.
+- Host `geom-selftest` passes; hardware check pending (expect `trees: ...`
+  detail line, `units diffuse 0, detail 1` in the tree shader line,
+  `28/28 detail textures uploaded`, and bark detail visible close up on the
+  trunk models).

@@ -1300,6 +1300,9 @@ struct TreeDraw
     std::uint32_t sun_index;     // unused by the tree fragment program, kept for the sort
     std::uint32_t hemi_index;
     bool alpha_test; // PS3-DEMO: 13 - foliage cards
+    /* PS3-DEMO: 25 - bark detail association (tree_wave_dt / vert_dt). */
+    u32 detail_texture = kNoTexture;
+    float detail_scale = 0.0f;
     float c_scale[4]; // PS3-DEMO: 18 - R1 tree constants, see tree_lighting_constants
     float c_bias[4];
     float c_sun[2];
@@ -1502,6 +1505,10 @@ rsxProgramConst* g_tree_sun_colour_const = nullptr;
 rsxProgramConst* g_tree_sun_dir_const = nullptr;
 rsxProgramConst* g_tree_ambient_const = nullptr;
 rsxProgramConst* g_tree_fog_plane_const = nullptr;
+/* PS3-DEMO: 25 - tree-pass bark detail inputs and its own sampler unit. */
+rsxProgramConst* g_tree_eye_position_const = nullptr;
+rsxProgramConst* g_tree_detail_params_const = nullptr;
+u8 g_tree_detail_unit = 0;
 rsxProgramAttrib* g_tree_texcoord_attrib = nullptr;
 rsxProgramAttrib* g_tree_normal_attrib = nullptr;
 rsxProgramAttrib* g_tree_hemi_attrib = nullptr;
@@ -1666,6 +1673,8 @@ bool init_shaders()
     g_tree_sun_dir_const = rsxVertexProgramGetConst(g_tree_vpo, "L_sun_dir_w");
     g_tree_ambient_const = rsxVertexProgramGetConst(g_tree_vpo, "L_ambient");
     g_tree_fog_plane_const = rsxVertexProgramGetConst(g_tree_vpo, "fog_plane");
+    g_tree_eye_position_const = rsxVertexProgramGetConst(g_tree_vpo, "eye_position");
+    g_tree_detail_params_const = rsxVertexProgramGetConst(g_tree_vpo, "detail_params");
 
     g_tree_texcoord_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexTexCoord");
     g_tree_normal_attrib = rsxVertexProgramGetAttrib(g_tree_vpo, "vertexNormal");
@@ -1682,15 +1691,18 @@ bool init_shaders()
     if (g_tree_mvp_const == nullptr || g_tree_model_const == nullptr || g_tree_c_scale_const == nullptr ||
         g_tree_c_bias_const == nullptr || g_tree_c_sun_const == nullptr || g_tree_hemi_const == nullptr ||
         g_tree_sun_colour_const == nullptr || g_tree_sun_dir_const == nullptr || g_tree_ambient_const == nullptr ||
-        g_tree_fog_plane_const == nullptr)
+        g_tree_fog_plane_const == nullptr || g_tree_eye_position_const == nullptr ||
+        g_tree_detail_params_const == nullptr)
     {
         emit("[ps3] shaders: a tree vertex uniform is missing (mvp %d model %d c_scale %d c_bias %d c_sun %d "
-             "L_hemi_color %d L_sun_color %d L_sun_dir_w %d L_ambient %d fog_plane %d)\n",
+             "L_hemi_color %d L_sun_color %d L_sun_dir_w %d L_ambient %d fog_plane %d eye_position %d "
+             "detail_params %d)\n",
             g_tree_mvp_const != nullptr ? 1 : 0, g_tree_model_const != nullptr ? 1 : 0,
             g_tree_c_scale_const != nullptr ? 1 : 0, g_tree_c_bias_const != nullptr ? 1 : 0,
             g_tree_c_sun_const != nullptr ? 1 : 0, g_tree_hemi_const != nullptr ? 1 : 0,
             g_tree_sun_colour_const != nullptr ? 1 : 0, g_tree_sun_dir_const != nullptr ? 1 : 0,
-            g_tree_ambient_const != nullptr ? 1 : 0, g_tree_fog_plane_const != nullptr ? 1 : 0);
+            g_tree_ambient_const != nullptr ? 1 : 0, g_tree_fog_plane_const != nullptr ? 1 : 0,
+            g_tree_eye_position_const != nullptr ? 1 : 0, g_tree_detail_params_const != nullptr ? 1 : 0);
         return false;
     }
 
@@ -1698,12 +1710,15 @@ bool init_shaders()
     g_tree_alpha_test_const = rsxFragmentProgramGetConst(g_tree_fpo, "alphaTest");
     g_tree_fog_colour_const = rsxFragmentProgramGetConst(g_tree_fpo, "fog_color");
     const rsxProgramAttrib* const tree_sampler = rsxFragmentProgramGetAttrib(g_tree_fpo, "diffuseMap");
-    if (g_tree_alpha_test_const == nullptr || g_tree_fog_colour_const == nullptr || tree_sampler == nullptr)
+    const rsxProgramAttrib* const tree_detail_sampler = rsxFragmentProgramGetAttrib(g_tree_fpo, "detailMap");
+    if (g_tree_alpha_test_const == nullptr || g_tree_fog_colour_const == nullptr || tree_sampler == nullptr ||
+        tree_detail_sampler == nullptr)
     {
-        emit("[ps3] shaders: the tree fragment program is missing diffuseMap, alphaTest or fog_color\n");
+        emit("[ps3] shaders: the tree fragment program is missing diffuseMap, detailMap, alphaTest or fog_color\n");
         return false;
     }
     g_tree_texture_unit = (u8)tree_sampler->index;
+    g_tree_detail_unit = (u8)tree_detail_sampler->index;
     g_tree_fp_buffer = static_cast<u32*>(rsxMemalign(64, g_tree_fp_ucode_size));
     if (g_tree_fp_buffer == nullptr)
     {
@@ -1763,10 +1778,10 @@ bool init_shaders()
         (unsigned)g_sky_vp_ucode_size, (unsigned)g_sky_fp_ucode_size, (unsigned)g_sky_position_attrib,
         (unsigned)g_sky_texture_unit);
     emit("[ps3] shaders: tree vp microcode %u bytes, fp %u bytes; attribs position %u texcoord %u normal %u "
-         "hemi %u; unit diffuse %u\n",
+         "hemi %u; units diffuse %u, detail %u\n",
         (unsigned)g_tree_vp_ucode_size, (unsigned)g_tree_fp_ucode_size, (unsigned)g_tree_position_attrib,
         (unsigned)g_tree_texcoord_attrib->index, (unsigned)g_tree_normal_attrib->index,
-        (unsigned)g_tree_hemi_attrib->index, (unsigned)g_tree_texture_unit);
+        (unsigned)g_tree_hemi_attrib->index, (unsigned)g_tree_texture_unit, (unsigned)g_tree_detail_unit);
     emit("[ps3] shaders: tree environment ambient (%.4f %.4f %.4f), hemi (%.4f %.4f %.4f), "
          "sun (%.3f %.3f %.3f), sun_dir (%.4f %.4f %.4f)\n",
         kEnvAmbient[0], kEnvAmbient[1], kEnvAmbient[2], kEnvHemi[0], kEnvHemi[1], kEnvHemi[2],
@@ -2576,8 +2591,7 @@ bool load_detail_texture(const std::string& name, Texture& out, std::size_t& rsx
 }
 
 /* Uploads every detail map named by a diffuse association of a shader entry
- * the level pass uses (MT0/MT2). The tree pass uses its own shader pair and
- * does not sample detail yet, so tree detail maps stay unloaded (step 65). */
+ * the demo's level or tree pass uses (MT0/MT2 plus MT7/MT11 bark). */
 bool upload_detail_textures(const ps3geom::Level& level,
     const std::map<std::string, ps3geom::DetailAssociation>& associations,
     std::vector<u32>& shader_detail, std::vector<float>& shader_detail_scale)
@@ -2591,7 +2605,7 @@ bool upload_detail_textures(const ps3geom::Level& level,
     {
         if (!visual.has_container || visual.shader_id >= used.size())
             continue;
-        if (visual.type == kNormalType || visual.type == kProgressiveType)
+        if (is_drawn_type(visual.type))
             used[visual.shader_id] = true;
     }
 
@@ -3525,6 +3539,11 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         tree.alpha_test = by_name || by_texture;
         trees_by_name += by_name ? 1u : 0u;
         trees_by_texture += (by_texture && !by_name) ? 1u : 0u;
+        /* PS3-DEMO: 25 - bark detail association of this tree material. */
+        tree.detail_texture = tree.shader_id < shader_detail.size() ?
+            shader_detail[tree.shader_id] : kNoTexture;
+        tree.detail_scale = tree.shader_id < shader_detail_scale.size() ?
+            shader_detail_scale[tree.shader_id] : 0.0f;
     }
     std::sort(tree_plan.begin(), tree_plan.end(), [](const TreeDraw& a, const TreeDraw& b) {
         if (a.alpha_test != b.alpha_test)
@@ -3545,6 +3564,16 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             ++trees_without_texture;
     emit("[ps3] trees: %lu instances, %lu without a diffuse texture\n", (unsigned long)trees.size(),
         (unsigned long)trees_without_texture);
+
+    /* PS3-DEMO: 25 - how many tree instances carry a bark detail association. */
+    {
+        u32 trees_with_detail = 0;
+        for (const TreeDraw& tree : trees)
+            if (tree.detail_texture != kNoTexture)
+                ++trees_with_detail;
+        emit("[ps3] trees: %lu of %lu instances carry a diffuse detail association\n",
+            (unsigned long)trees_with_detail, (unsigned long)trees.size());
+    }
 
     /* PS3-DEMO: 13 - how many draws the alpha test covers (foliage and the
      * level's alpha-reference materials). 0 here would mean the shader-name rule
@@ -3793,23 +3822,24 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
 
     int detail_state_texture = -2;
     float detail_state_scale = 0.0f;
-    const auto set_detail_state = [&](u32 texture, float scale, int& state_texture, float& state_scale) {
+    const auto set_detail_state = [&](rsxVertexProgram* vpo, rsxProgramConst* param_const, u32 texture,
+                                      float scale, int& state_texture, float& state_scale) {
         if ((int)texture == state_texture && scale == state_scale)
             return;
         const bool enabled = texture != kNoTexture && texture < g_detail_textures.size();
         const float detail_scale = enabled ? scale : 1.0f;
         const float params[4] = {detail_scale, detail_scale, enabled ? 1.0f : 0.0f, g_detail_inv_range};
-        rsxSetVertexProgramParameter(g_context, g_vpo, g_detail_params_const, params);
+        rsxSetVertexProgramParameter(g_context, vpo, param_const, params);
         state_texture = (int)texture;
         state_scale = scale;
     };
-    const auto bind_detail_map = [&](u32 texture, u32& bound) {
+    const auto bind_detail_map = [&](u32 texture, u32& bound, u8 unit) {
         if (texture == bound)
             return;
         if (texture < g_detail_textures.size())
-            bind_texture_data(g_detail_textures[texture], g_detail_unit, GCM_TEXTURE_REPEAT);
+            bind_texture_data(g_detail_textures[texture], unit, GCM_TEXTURE_REPEAT);
         else
-            bind_texture(g_neutral_lightmap, g_detail_unit, GCM_TEXTURE_REPEAT);
+            bind_texture(g_neutral_lightmap, unit, GCM_TEXTURE_REPEAT);
         bound = texture;
         ++g_frame_binds;
     };
@@ -3893,9 +3923,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 }
             }
             /* PS3-DEMO: 24 - switch the material's detail map/scale. */
-            set_detail_state(draw.detail_texture, draw.detail_scale, detail_state_texture,
-                detail_state_scale);
-            bind_detail_map(draw.detail_texture, bound_detail);
+            set_detail_state(g_vpo, g_detail_params_const, draw.detail_texture, draw.detail_scale,
+                detail_state_texture, detail_state_scale);
+            bind_detail_map(draw.detail_texture, bound_detail, g_detail_unit);
             /* A shader entry with no resolved texture (DEMO.md 10) samples
              * texture 0 rather than leaving the unit disabled. */
             const u32 wanted = draw.texture_index == kNoTexture ? 0u : draw.texture_index;
@@ -4013,6 +4043,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_colour_const, kEnvSun);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_sun_dir_const, g_tree_sun_dir);
         rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_fog_plane_const, fog_plane);
+        rsxSetVertexProgramParameter(g_context, g_tree_vpo, g_tree_eye_position_const, eye_position);
 
         /* Its own fragment-constant buffer: fog_color once per frame, alphaTest
          * off until a flora material asks for it (the draws are sorted by flag). */
@@ -4023,6 +4054,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
     }
     u32 tree_bound_texture = g_tree_texture_unit == g_texture_unit ? bound_texture : kNoTexture;
+    u32 tree_bound_detail = 0xfffffffeu;
+    int tree_detail_state_texture = -2;
+    float tree_detail_state_scale = 0.0f;
     u32 tree_alpha_state = 0;
     for (const TreeDraw& tree : trees)
     {
@@ -4055,6 +4089,10 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             rsxLoadFragmentProgramLocation(g_context, g_tree_fpo, g_tree_fp_offset, GCM_LOCATION_RSX);
             tree_alpha_state = (u32)tree.alpha_test;
         }
+        /* PS3-DEMO: 25 - bark detail map/scale for this instance. */
+        set_detail_state(g_tree_vpo, g_tree_detail_params_const, tree.detail_texture, tree.detail_scale,
+            tree_detail_state_texture, tree_detail_state_scale);
+        bind_detail_map(tree.detail_texture, tree_bound_detail, g_tree_detail_unit);
 
         const u32 wanted = tree.texture_index == kNoTexture ? 0u : tree.texture_index;
         if (wanted != tree_bound_texture)
@@ -4211,9 +4249,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         for (const TransparentItem& item : transparent)
         {
             /* PS3-DEMO: 24 - detail map/scale for the transparent item. */
-            set_detail_state(item.detail_texture, item.detail_scale, detail_state_texture,
-                detail_state_scale);
-            bind_detail_map(item.detail_texture, bound_detail);
+            set_detail_state(g_vpo, g_detail_params_const, item.detail_texture, item.detail_scale,
+                detail_state_texture, detail_state_scale);
+            bind_detail_map(item.detail_texture, bound_detail, g_detail_unit);
             if (item.fog != current_fog)
             {
                 rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const,
