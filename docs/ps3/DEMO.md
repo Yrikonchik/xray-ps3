@@ -783,5 +783,7 @@ detail-map state/bind when the bark material changes. Non-detail trees and
 leaf cards still evaluate to factor 1 and skip the fetch. Default-orbit
 hardware run (snapshot 17:43:11): 28/28 maps uploaded (23,200 KiB RSX), 2,416
 of 4,510 tree instances detailed; 1,892 frames / 60 s, draw loop 4.55-5.04 ms
-(unchanged from step 66), flip/vsync FPS pattern, exit 0. Close-zoom check
-pending.
+(unchanged from step 66), flip/vsync FPS pattern, exit 0. Close-up orbit run
+(snapshot 17:51:57): 4,363 frames, exit 0, 12.8-29.2 fps (avg 21.8), 683-766
+texture binds, close-up tree screenshots intact; the bark detail is active in
+the tree pass.

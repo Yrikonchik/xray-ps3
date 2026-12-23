@@ -6080,3 +6080,22 @@ Untouched 60 s default-orbit run with the tree detail pass:
   adds no measurable CPU draw-loop cost at the default orbit (the frame-rate
   differences are the flip/vsync pattern). Exit 0; default-orbit screenshots
   intact. Close-zoom tree-detail check still pending.
+
+### Hardware verification (step 67 close-zoom orbit, 2026-12-23 snapshot 17:51:57)
+
+The user ran the requested close-up orbit (zoom to `0.08 x`, height `0.05`,
+manual orbit + Square auto-orbit; Start exit after 4,363 frames, exit 0):
+
+- `shaders: tree vp microcode 736 bytes, fp 416 bytes; ... units diffuse 0,
+  detail 1`; `detail: 28/28 detail textures uploaded ... 23,200 KiB RSX, 0
+  missing`; `trees: 2416 of 4510 instances carry a diffuse detail association`
+- 40 reports: **12.8-29.2 fps** (avg 21.8), 1,804-2,955 draws, 0.74-1.44 M
+  triangles, **683-766 texture binds** per frame, draw loop 12.76-43.04 ms,
+  flip 6.90-20.10 ms. With the generic detail pass alone (step 66 close-zoom
+  snapshot) the range was 17.7-33.9 fps avg 29.1, 668-748 binds; the tree pass
+  adds ~20 binds and the bark detail fetch, and this run's orbit spent more
+  time among the dense close trees (different path/duration, not a controlled
+  A/B).
+- Fetched `degree_90` and `degree_180` close-up screenshots: tree cards and
+  trunks render intact with no missing textures; `frame_30` default-orbit shot
+  intact as well.
