@@ -4084,3 +4084,42 @@ blocks fed, 3,197 ms vs 3,200 expected, `audio mix test passed`; user confirmed
 the tone sounds clean/right now (fuzz gone). The host-tested resampler + ring
 path is verified on hardware, and phase 3a/3b commits are ready for the next
 `xrSound` backend slice.
+
+## 2026-12-23 - Milestone 6, step 75: xrSound PS3 backend + build prerequisites (Option B)
+
+Turned the Option B plan into a buildable `xrSound` target:
+
+- **Submodule `ps3` branch `e35f90800` - xrCDB scalar FPU path**: the Cell PPU
+  has no SSE, but `ISpatial_q_ray.cpp` and `xrCDB_ray.cpp` pulled
+  `<xmmintrin.h>` for `XR_ARCHITECTURE_PPC64` and compiled SSE-only helpers.
+  Guarded the SSE include, intrinsics, `isect_sse`/`_box_sse` helpers and the
+  `_mm_prefetch` for `XR_PLATFORM_PS3`; the existing scalar `isect_fpu` path is
+  used (`CPU::HasSSE` is already false through the PS3 SDL stub). `xrCDB`
+  builds cleanly on the pinned toolchain.
+- **Ogg/Vorbis wiring** (`ps3/ps3-platform.cmake`): `Ogg::Ogg`,
+  `Vorbis::Vorbis` and `Vorbis::VorbisFile` now point at the installed
+  `$PS3DEV/portlibs/ppu` headers and `libogg.a`/`libvorbis.a`/`libvorbisfile.a`
+  (checked at configure time) instead of empty stubs; `OpenAL::OpenAL` and
+  `Theora::Theora` remain stubs.
+- **Submodule `ps3` branch `ec687dbe5` - xrSound PS3 backend**:
+  - `SoundRender_CorePS3.{h,cpp}`: owns the libaudio port/notify queue,
+    `PcmRing` and `PcmVoice` mixer; creates `psSoundTargets` (default 32)
+    `CSoundRender_TargetPS3` instances, prefills the 8 blocks with silence,
+    starts the port, and polls the notify queue during `render()` to mix all
+    active targets into 48 kHz stereo float blocks; `supports_float_pcm`
+    follows `ss_UseFloat32`; master volume scaling is applied in the mixer.
+  - `SoundRender_TargetPS3.{h,cpp}`: per-emitter `PcmVoice`, configures
+    float32/PCM16 source format, pulls `emitter->obtain_block()` on demand,
+    forwards gain/pitch (including time factor) and supports rewind/stop/restart.
+  - `Sound.cpp` selects `CSoundRender_CorePS3` on `XR_PLATFORM_PS3`;
+    `xrSound/CMakeLists.txt` excludes the OpenAL backend/EAX sources on PS3 and
+    links `ps3audio` instead of `OpenAL::OpenAL`.
+- Submodule pointer moves from `52056ded3` to `ec687dbe5` on both main
+  branches.
+
+Verification: clean PS3 configure with the Ogg/Vorbis portlibs succeeds;
+`xrCDB` and `xrSound` build cleanly on the pinned toolchain
+(`xrSound` static library, no hardware executable yet). No hardware run for
+`xrSound` itself yet: the next slice is a link/run path (e.g. a small
+`xrSound` + `xrCore` test that plays a bundled/generated Ogg file) and then
+hardware verification of real `xrSound` playback.

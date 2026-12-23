@@ -36,7 +36,7 @@ through `2a8e51405` (see the newest `STATUS.md` entries for measured details).
 | 3. Video + RSX init, clear, flip | Done |
 | 4. Filesystem and `.db` archive reading (LZO1X) | Done |
 | 5. One level's geometry parsed and drawn on RSX | Done (`l01_escape`, 60 fps at the demo camera) |
-| 6. Everything else | In progress: textured/lit demo, trees, fog, transparency, sky; no audio, input, physics, AI, or full gameplay yet |
+| 6. Everything else | In progress: textured/lit demo, trees, fog, transparency, sky, pad cameras, PS3 audio backend (`xrSound` compiles); no audio in the demo, physics, AI, or full gameplay yet |
 
 What the demo does today:
 
@@ -189,9 +189,10 @@ mono PCM16 source through `PcmVoice`/`PcmRing` into the 48 kHz stereo sink and
 logs to `/dev_hdd0/tmp/ps3_audio_mix_test.log`. Neither depends on xrCore or
 RSX.
 
-Building the entire OpenXRay game target is not expected to succeed yet:
-`xrEngine`/`xrSound` still depend on unported libraries and are not part of the
-current milestone.
+On PS3, `xrSound` now builds with its own libaudio backend (`ps3audio`) and the
+installed Ogg/Vorbis portlibs. Building the entire OpenXRay game target is not
+expected to succeed yet: `xrEngine` still depends on unported libraries and is
+not part of the current milestone.
 
 ### 4. Rebuilding shaders (optional)
 
