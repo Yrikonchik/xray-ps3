@@ -5393,3 +5393,61 @@ the weather fog to those glow cards.
 - Local `build/ps3-openxray5` keeps `XRAY_PS3_SCREENSHOTS=ON` and
   `XRAY_PS3_PKG_UPLOAD=ON`; CMake defaults remain OFF.
 - Committed on `ps3-demo` as `92e2ebd` (plus this log entry).
+
+## 2026-12-23 - Step 56: transparent pass matches R1 strict/non-strict sorting
+
+The transparent pass previously sorted every blended item together by distance
+(far to near). R1's `R_dsgraph` actually uses the shader `sorting(priority,
+strict)` flags, and l01_escape has both kinds of blended material.
+
+### Source of the order (host)
+
+- Compiled `shaders.xr` records for `def_shaders\def_trans`,
+  `def_shaders\def_trans_v`, `def_shaders\def_refl_trans` (and the `_tuchi`
+  variant): **Priority 2, Strict sorting 1**. Strict elements (`bStrictB2F`) go
+  to `mapSorted`, keyed by `distSQ` (squared camera-to-sphere distance) and
+  traversed right-to-left, i.e. **back-to-front by distance**, after the priority
+  groups.
+- Game/SDK r1 scripts `effects_lightplanes.s`,
+  `effects_wallmarkblend.s`, `effects_wallmarkmult.s`: **`sorting(2, false)`**.
+  Non-strict elements stay in priority group 1 (`iPriority / 2 = 1`), rendered
+  by `render_graph(1)` **before** `render_sorted()`; within a pass they are
+  ordered front-to-back by SSA (`CalcSSA = radius / distSQ`).
+- On l01_escape the affected materials are `def_trans*` (strict alpha),
+  `wallmarkblend` (non-strict alpha) and `lightplanes` (non-strict add);
+  `wallmarkmult` is absent.
+
+### Change
+
+- `ps3/demo/main.cpp`: `material_strict_sort()` classifies the names using those
+  flags; `Draw`/`TransparentItem` carry `strict_sort` and the item's SSA.
+- Sort order is now: non-strict items first, descending SSA, then strict items
+  descending `distance_sq`. Fog, blend, depth and texture state are unchanged.
+  The engine also groups non-strict items by `SPass` before sorting; this demo
+  sorts them globally by SSA (noted in DEMO.md).
+- Log adds `N non-strict items (M tris), K strict items (L tris)` to the `blend:`
+  line and marks each `blend material:` line with `strict` / `non-strict`
+  (`lightplanes` still `add, non-strict, fog off`).
+- `docs/ps3/DEMO.md` entry 20 updated; no shader blobs changed.
+
+### Verification
+
+- Hardware run of the debug package (`ps3_demo.gnpdrm.pkg` **748,336 B**,
+  EBOOT **732,720 B**, +576 B over step 55):
+  - `[ps3] blend: 163 alpha items (30776 tris), 5 add items (857 tris), 0
+    multiply items (0 tris), 5 unfogged items (857 tris), 26 non-strict items
+    (5463 tris), 142 strict items (26170 tris)`
+  - `effects\lightplanes/... -> add, non-strict, fog off`; all 11
+    `effects\wallmarkblend/...` entries `-> alpha, non-strict`; all
+    `def_shaders\def_trans*` entries `-> alpha, strict`.
+  - 2,247 frames / 60 s (step 55: 2,179); best reports 57.9/58.5 fps (step 55:
+    56.2/57.1); draw loop 4.09-4.23 ms (step 55: 4.12-4.28); flip at 60 fps
+    17.1-17.3 ms (step 55: 17.5-17.8). Texture binds observed 370-396 vs
+    388-410 in step 55. No regression.
+  - Screenshot triggers ran normally; fetched PNGs show the same scene with no
+    new glitches.
+- Logs/PNGs fetched with `tools/ps3-fetch.py`; history pruned to last 3
+  snapshots. Local `build/ps3-openxray5` keeps `XRAY_PS3_SCREENSHOTS=ON`
+  (`frame:30,degree:90,degree:180`) and `XRAY_PS3_PKG_UPLOAD=ON`; CMake
+  defaults remain OFF.
+- Committed on `ps3-demo` as `ab7d6a2` (plus this log entry).
