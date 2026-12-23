@@ -28,10 +28,14 @@
 #include <audio/audio.h>
 #include <sys/event_queue.h>
 
+#include "ps3_pcm.h"
+
 namespace ps3audio
 {
 constexpr u32 kBlockFrames = AUDIO_BLOCK_SAMPLES;
 constexpr u32 kDefaultSampleRate = 48000;
+
+static_assert(kBlockFrames == kPcmBlockFrames, "libaudio block size changed; update ps3_pcm.h");
 
 struct Port
 {
@@ -59,12 +63,6 @@ s32 detach_event_queue(const Port& port);
 s32 close_port(const Port& port);
 s32 destroy_event_queue(const Port& port);
 s32 quit();
-
-// Fill `frames` interleaved frames with a mono sine copied to every channel.
-// `phase` is in radians and is advanced across blocks to keep the waveform
-// continuous. No PSL1GHT symbols are touched here.
-void fill_sine(float* block, u32 frames, u32 channels, float frequency_hz, float sample_rate_hz,
-    float amplitude, float& phase);
 } // namespace ps3audio
 
 #endif // PS3_AUDIO_H

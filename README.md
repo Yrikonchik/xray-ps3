@@ -259,6 +259,11 @@ g++ -std=c++17 -O2 -Wall -Wextra \
 g++ -std=c++17 -O2 -Wall -Wextra -I ps3/demo \
   tools/screenshot-selftest.cpp ps3/demo/screenshot.cpp \
   -o /tmp/screenshot-selftest && /tmp/screenshot-selftest
+
+# Audio PCM block layout / ring writer contract
+g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
+  tools/audio-selftest.cpp ps3/audio/ps3_pcm.cpp \
+  -o /tmp/audio-selftest && /tmp/audio-selftest
 ```
 
 `tools/lzo-selftest.c` checks the LZO1X compressor/decompressor against the
