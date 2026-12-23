@@ -5451,3 +5451,26 @@ strict)` flags, and l01_escape has both kinds of blended material.
   (`frame:30,degree:90,degree:180`) and `XRAY_PS3_PKG_UPLOAD=ON`; CMake
   defaults remain OFF.
 - Committed on `ps3-demo` as `ab7d6a2` (plus this log entry).
+
+## 2026-12-23 - Step 57: refraction/distortion probe - not used by l01_escape
+
+The last item on the known visual-deviation list was "no refraction/
+distortion". Before writing a render-target/distortion pass, the host checked
+the actual level data (`<logs>/dump/level`, parsed with the shared
+`ps3/geom/level_format.cpp`):
+
+- all **396 shader entries** in `l01_escape`'s shader table were scanned for
+  `water`, `distort`, `refl`, `anomal`, `pautina`, `xglass`, `xlens` and
+  `xwindow`: **0 hits**;
+- all 11,538 visuals were grouped by shader: the only glass-like material is
+  `def_shaders\def_trans/glas\glas_dirt,lmap#5_1,lmap#5_2` (1 MT0 visual),
+  which is already handled as strict alpha in step 44/56; no water/anomaly/
+  distortion model or particle is part of the level geometry the demo loads.
+
+R1's refraction/distortion path (`CBlender_...` `distort` flag -> `mapDistort`
+-> `postprocess_d`/particle_distort) therefore has no input in this demo; it is
+closed as **not exercised by l01_escape**, not implemented. A different level
+or spawned anomaly/water object would need a separate render-to-texture +
+distortion pass. `docs/ps3/DEMO.md` entry 20 updated accordingly. No code or
+build change; default and debug packages unchanged (`748,336 B` / EBOOT
+`732,720 B`). Committed on `ps3-demo` as the following docs commit.

@@ -568,8 +568,11 @@ Cost: each blended MT0 range is its own draw instead of a coalesced run; the
 strict/non-strict split and distances are reproduced, but non-strict items are
 not grouped by engine `SPass`; the per-material fog flag is only the
 `effects\lightplanes` case (the rest keep fog); there is no refraction/
-distortion and no per-material depth-write/blend flag from a shader library.
-`wallmarkset`/`wallmarkmult` are not exercised by this level.
+distortion pass, although l01_escape has no distortion materials to exercise
+one (all 396 level shader entries checked on the host, STATUS step 57; its only
+glass is `def_trans/glas\glas_dirt`, strict alpha). There is no per-material
+depth-write/blend flag from a shader library. `wallmarkset`/`wallmarkmult` are
+not exercised by this level.
 
 Replaced by: `CBlender`/shader state from `xrRender` (per-material blend,
 depth-write, alpha-ref and fog flags) and the engine's R_dsgraph transparent
