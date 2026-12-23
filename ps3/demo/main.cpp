@@ -35,8 +35,10 @@
  *      near/far relation, with the demo's view distance; `effects\lightplanes`
  *      is unfogged per its SDK `fog(false)` (STATUS step 55).
  *   9. the level's blended materials (def_trans*, wallmarkblend, lightplanes)
- *      are drawn in a separate back-to-front pass with the R1 blend states
- *      (STATUS step 44); the level fragment program outputs the diffuse alpha.
+ *      are drawn in the transparent pass with the R1 blend states (STATUS
+ *      step 44); strict-sorted def_trans* items go back-to-front by distance,
+ *      non-strict wallmarkblend/lightplanes go first by SSA (STATUS step 56).
+ *      The level fragment program outputs the diffuse alpha.
  *  10. the camera orbits the level's own bounding box and the program exits
  *      after kDemoSeconds.
  *
@@ -231,6 +233,23 @@ bool material_fog(const std::string& name)
     if (name.compare(0, 19, "effects\\lightplanes") == 0)
         return false;
     return true;
+}
+
+/* PS3-DEMO: 20/24 - the shader `sorting(priority, strict)` flags, from the
+ * runtime sources: the compiled shaders.xr records for def_trans* have
+ * Priority 2, Strict sorting 1; the r1 scripts effects_lightplanes.s,
+ * effects_wallmarkblend.s and effects_wallmarkmult.s have sorting(2, false).
+ * Strict elements go into R_dsgraph's mapSorted, drawn back-to-front by
+ * distance after the non-strict priority groups; non-strict blended elements
+ * stay in priority group 1 (render_graph) and are ordered front-to-back by
+ * SSA within their pass. */
+bool material_strict_sort(const std::string& name)
+{
+    if (name.compare(0, 21, "def_shaders\\def_trans") == 0)
+        return true;
+    if (name.compare(0, 26, "def_shaders\\def_refl_trans") == 0)
+        return true;
+    return false;
 }
 
 /* Defined below; set_blend_mode is only called from the draw loop. */
@@ -1141,6 +1160,7 @@ struct Draw
     bool alpha_test;             // PS3-DEMO: 13 - discard texels below kAlphaTestRef
     BlendMode blend = BlendMode::opaque; // PS3-DEMO: 20 - R1 blend mode of the material
     bool fog = true;             // PS3-DEMO: 23 - false for effects_lightplanes (SDK fog(false))
+    bool strict_sort = false;    // PS3-DEMO: 24 - mapSorted back-to-front vs non-strict group
 };
 
 /* PS3-DEMO: 20 - one transparent item in the per-frame back-to-front pass. MT0
@@ -1157,7 +1177,9 @@ struct TransparentItem
     std::uint32_t hemi_index;
     BlendMode blend;
     bool fog;
+    bool strict_sort;
     float distance_sq;
+    float ssa; // PS3-DEMO: 24 - engine's radius / distSQ, for non-strict ordering
 };
 
 /* PS3-DEMO: 11/20 - pick the MT2 LOD window for one draw, shared by the opaque
@@ -3059,6 +3081,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                         material_alpha_test(level.shaders[source.shader_id]);
                     draw.fog = source.shader_id < level.shaders.size() ?
                         material_fog(level.shaders[source.shader_id]) : true;
+                    draw.strict_sort = source.shader_id < level.shaders.size() &&
+                        material_strict_sort(level.shaders[source.shader_id]);
                     groups[group].draws.push_back(draw);
                     /* At full detail; the frame's actual count is logged per frame. */
                     groups[group].triangle_count += range.i_count / 3;
@@ -3087,6 +3111,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 material_alpha_test(level.shaders[source.shader_id]);
             draw.fog = source.shader_id < level.shaders.size() ?
                 material_fog(level.shaders[source.shader_id]) : true;
+            draw.strict_sort = source.shader_id < level.shaders.size() &&
+                material_strict_sort(level.shaders[source.shader_id]);
             /* PS3-DEMO: 14 - the group's ranges, for the per-visual SSA test. They
              * are appended in the order the merge built them (dst_index order), so
              * consecutive survivors coalesce into one draw. */
@@ -3226,7 +3252,9 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
      * classified shader entries, so a missing material is visible in the log. */
     {
         u32 alpha_items = 0, add_items = 0, multiply_items = 0, unfogged_items = 0;
+        u32 strict_items = 0, non_strict_items = 0;
         unsigned long long alpha_tris = 0, add_tris = 0, multiply_tris = 0, unfogged_tris = 0;
+        unsigned long long strict_tris = 0, non_strict_tris = 0;
         for (const Group& group : groups)
             for (const Draw& draw : group.draws)
             {
@@ -3251,6 +3279,16 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                     unfogged_items += items;
                     unfogged_tris += tris;
                 }
+                if (draw.strict_sort)
+                {
+                    strict_items += items;
+                    strict_tris += tris;
+                }
+                else
+                {
+                    non_strict_items += items;
+                    non_strict_tris += tris;
+                }
                 switch (draw.blend)
                 {
                 case BlendMode::alpha:
@@ -3269,16 +3307,19 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 }
             }
         emit("[ps3] blend: %lu alpha items (%llu tris), %lu add items (%llu tris), "
-             "%lu multiply items (%llu tris), %lu unfogged items (%llu tris)\n",
+             "%lu multiply items (%llu tris), %lu unfogged items (%llu tris), "
+             "%lu non-strict items (%llu tris), %lu strict items (%llu tris)\n",
             (unsigned long)alpha_items, alpha_tris, (unsigned long)add_items, add_tris,
-            (unsigned long)multiply_items, multiply_tris, (unsigned long)unfogged_items, unfogged_tris);
+            (unsigned long)multiply_items, multiply_tris, (unsigned long)unfogged_items, unfogged_tris,
+            (unsigned long)non_strict_items, non_strict_tris, (unsigned long)strict_items, strict_tris);
         for (const std::string& name : level.shaders)
         {
             const BlendMode mode = material_blend(name);
             if (mode != BlendMode::opaque)
-                emit("[ps3] blend material: %s -> %s%s\n", name.c_str(),
+                emit("[ps3] blend material: %s -> %s, %s%s\n", name.c_str(),
                     mode == BlendMode::alpha ? "alpha" : mode == BlendMode::add ? "add" : "multiply",
-                    material_fog(name) ? "" : " (fog off)");
+                    material_strict_sort(name) ? "strict" : "non-strict",
+                    material_fog(name) ? "" : ", fog off");
         }
     }
 
@@ -3707,7 +3748,9 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 item.hemi_index = draw.hemi_index;
                 item.blend = draw.blend;
                 item.fog = draw.fog;
+                item.strict_sort = draw.strict_sort;
                 item.distance_sq = distance_sq;
+                item.ssa = radius / (distance_sq + 1.0e-6f);
                 transparent.push_back(item);
             };
 
@@ -3733,8 +3776,15 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
             }
         }
     }
+    /* PS3-DEMO: 20/24 - R_dsgraph order: non-strict blended elements first
+     * (priority group 1, front-to-back by SSA within the pass) and then the
+     * strict B2F map, back-to-front by squared distance to the visual center. */
     std::sort(transparent.begin(), transparent.end(), [](const TransparentItem& a, const TransparentItem& b) {
-        return a.distance_sq > b.distance_sq;
+        if (a.strict_sort != b.strict_sort)
+            return !a.strict_sort;
+        if (a.strict_sort)
+            return a.distance_sq > b.distance_sq;
+        return a.ssa > b.ssa;
     });
 
     if (!transparent.empty())
