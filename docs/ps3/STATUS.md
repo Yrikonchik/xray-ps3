@@ -6697,3 +6697,38 @@ released in `_destroy()`. Cost is up to 2 x one 100 ms source block per active
 target in main RAM (about 35 KiB for the mono 44.1 kHz test; worst-case stereo
 48 kHz float is ~77 KiB per active target). Rebuilt package **843,440 B**,
 `USRDIR/EBOOT.BIN` **827,824 B**; hardware retest is pending.
+
+## 2026-12-23 - Step 76b: xrSound buzz root-cause narrowing + PS3 ordering/start fixes
+
+After the copy fix, one hardware run still reported a buzzy "trurururu"; the
+next diagnostic build (logging only) sounded clean to the user, so the fault
+was timing/nondeterministic rather than decoded data. Diagnostic evidence
+(snapshot 21:45:41):
+
+- engine log: voice format=2 (float32), ch=1, rate=44100, block=17640 B;
+  obtained 16 source blocks, 0 failures; 86 renders, 287 emptied laudio blocks,
+  0 empty renders, max 9 blocks/render, 0 ring underruns; all block-start
+  samples matched the decoded Ogg tone (`0.00104, 0.00886` ...);
+- raw mixed-output dump (`/dev_hdd0/tmp/ps3_sound_mix.raw`, 295 blocks,
+  604,160 B, fetched and analyzed on the host): channels identical, 440.004 Hz
+  zero-crossing estimate, max sample-to-sample step 0.0094, no spikes, 8 initial
+  silence blocks then the clean 1.5 s tone. The host-decoded source and mixed
+  output were therefore correct in the clean run.
+
+Two nondeterministic PS3 hazards were fixed while removing the temporary
+diagnostic dump/logs:
+
+- **xrCore task completion ordering** (`177e351b0`): `Task::IsFinished()` used
+  a relaxed load of `jobs`; on the weakly ordered PPU a waiter (the sound
+  prefill `wait_prefill()`) could observe completion before the task's writes
+  to `temp_buf`/counters were visible. It now uses `memory_order_acquire`,
+  pairing with the existing `acq_rel` fetch_sub.
+- **audio port start timing** (`17db6d914`): the libaudio port was started in
+  `_initialize()` before any voice existed. A gap between `Create()` and the
+  first `render()` longer than the 8-block (42.7 ms) silence prefill could let
+  the port underrun/desync its event/ring order. The port now starts in
+  `pump_audio()` only when the first active target is mixed; prefilled silence
+  blocks stay queued until then.
+
+Rebuilt package **844,016 B**, `USRDIR/EBOOT.BIN` **828,400 B**; final hardware
+retest pending. (Submodule `ps3` branch now `17db6d914`.)
