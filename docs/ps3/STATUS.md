@@ -5926,3 +5926,31 @@ zero detail because its nearest visible terrain was 60 m away.
   "mish-mashed" in places: it is still the single 2048x2048
   `terrain\terrain_escape` albedo plus one lightmap, not the engine's layered
   terrain materials; the detail fade range is no longer the blocker.
+
+## 2026-12-23 - Milestone 6, step 65: textures.ltx detail-association parser (host)
+
+The R1 detail pass (step 63/64) was hardcoded to terrain. The engine's generic
+association table is `gamedata/textures/textures.ltx` `[association]` (the
+text form `CTextureDescrMngr::LoadLTX` reads); the SDK copy has 970 entries
+with `usage[diffuse]` / `usage[diffuse_or_bump]`. Added the shared,
+xrCore-free parser:
+
+- `ps3/geom/level_textures.{h,cpp}`:
+  - `normalize_texture_name()` (case, `\` separators, `.dds` suffix);
+  - `parse_detail_associations()` keeps only entries whose usage contains
+    `diffuse` (bump-only skipped), parses the scale, normalizes keys/detail
+    names, tolerates comments/CRLF/BOM and skips malformed lines; returns an
+    error only when no `[association]` section / no usable entries.
+- `tools/geom-selftest.cpp` checks both diffuse usages, bump-only skipping,
+  bad lines, BOM/CRLF, other sections and the no-section failure.
+
+Host measurement against the SDK table and the demo's 303 used textures:
+- 207 diffuse-detail associations (201 MT0/MT2 + 6 tree textures); 28 distinct
+  detail maps (26 level-pass maps + `trees\trees_det1/2`).
+- 26 level-pass detail maps: **14.67 MiB** DDS data / **14.67 MiB** RSX linear
+  layout; 28 including tree maps: 15.04 MiB. Scales used: 1, 2, 3, 4, 6, 8,
+  12, 144.
+- The tree shader has its own R1 detail variant (`tree_wave_dt.vs`); the demo
+  tree pass does not sample detail yet, so step 66 uploads only the 26
+  level-pass maps and leaves tree detail for a later step.
+- `geom-selftest`: all checks pass.

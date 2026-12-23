@@ -702,6 +702,41 @@ void test_level_textures()
 
     check(ps3geom::starts_with_ci("TEXTURES\\sunmask.dds", "textures\\"), "the prefix test folds case");
     check(!ps3geom::starts_with_ci("texture", "textures\\"), "a shorter name does not match a longer prefix");
+
+    check(ps3geom::normalize_texture_name("Concrete/Wall.DDS") == "concrete\\wall",
+        "texture names normalize case, separators and .dds");
+    check(ps3geom::normalize_texture_name("  Detail\\Brick_DET1  ") == "detail\\brick_det1",
+        "texture normalization trims spaces");
+
+    // textures.ltx [association]: both diffuse usages are kept, bump-only is
+    // not, malformed lines and other sections are ignored.
+    const std::string ltx =
+        "\xEF\xBB\xBF; comment\r\n"
+        "[association]\r\n"
+        "  Concrete/Wall.DDS = Detail/Brick_DET1, 4.5, usage[diffuse_or_bump]\r\n"
+        "  wood\\plank = detail\\wood_det2, 6, usage[diffuse]\r\n"
+        "  bump\\only = detail\\bump_det, 2, usage[bump]\r\n"
+        "  bad line without equals\r\n"
+        "  bad\\scale = detail\\x, nope, usage[diffuse]\r\n"
+        "[specification]\r\n"
+        "  ignored\\key = detail\\ignored, 1, usage[diffuse]\r\n";
+    std::map<std::string, ps3geom::DetailAssociation> associations;
+    std::string parse_error;
+    check(ps3geom::parse_detail_associations(ltx.data(), ltx.size(), associations, &parse_error),
+        "a synthetic [association] table parses");
+    check(associations.size() == 2, "two diffuse associations are kept");
+    const auto concrete = associations.find("concrete\\wall");
+    check(concrete != associations.end() && concrete->second.detail == "detail\\brick_det1" &&
+            std::fabs(concrete->second.scale - 4.5f) < 1.0e-5f,
+        "a diffuse_or_bump association is normalized and keeps its scale");
+    const auto wood = associations.find("wood\\plank");
+    check(wood != associations.end() && wood->second.detail == "detail\\wood_det2" &&
+            std::fabs(wood->second.scale - 6.0f) < 1.0e-5f,
+        "a diffuse association is kept");
+    check(associations.find("bump\\only") == associations.end(), "a bump-only association is skipped");
+    const std::string no_assoc = "[specification]\nx = y, 1\n";
+    check(ps3geom::parse_detail_associations(no_assoc.data(), no_assoc.size(), associations, &parse_error) == false,
+        "a file without an [association] section is rejected");
 }
 // The demo's float vertex layout: position + the engine's 24-bit diffuse UV,
 // read from a big-endian (RSX order) payload.
