@@ -349,10 +349,21 @@ constexpr float kAlphaTestRef = 0.5f;
  * (detail * 2 = 1). The detail UV is the unpacked base UV times the scale;
  * the vertex program computes the distance/fade terms per vertex, like
  * lmap_dt.vs. Only terrain\terrain_escape gets the detail map here; the rest
- * of the level's 207 detail-associated textures wait for the .thm parser. */
+ * of the level's 207 detail-associated textures wait for the .thm parser.
+ *
+ * The engine range 50 m is tuned for a ~1.7 m player eye. The demo orbit's
+ * closest eye is ~10-35 m above the terrain and the visible ground is mostly
+ * 60-1000 m away (host terrain-vertex probe, STATUS step 64), so with 50 m
+ * the detail was invisible on the pad camera. Like the fog distance (DEMO.md 19)
+ * the demo scales it: 0.2 x the level extent (~484 m for l01_escape), which
+ * leaves the 0.45 orbit (nearest terrain ~863 m) completely neutral. */
 constexpr const char* kDetailTextureName = "detail\\detail_grnd_grass";
 constexpr float kDetailScale = 144.0f;
-constexpr float kDetailInvRange = 1.0f / 50.0f;
+constexpr float kDetailEngineRange = 50.0f;
+constexpr float kDetailRangeFactor = 0.2f;
+
+/* PS3-DEMO: 24 - 1 / detail fade range, set after the demo extent is known. */
+float g_detail_inv_range = 1.0f / kDetailEngineRange;
 
 /* PS3-DEMO: 18 - the flora lighting environment (STATUS step 39).
  *
@@ -2534,10 +2545,10 @@ bool upload_detail_texture()
     g_detail_ready = true;
     rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
     emit("[ps3] detail: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, RSX offset %u, "
-         "scale %.0f, range %.0f m (%s)\n",
+         "scale %.0f, engine range %.0f m (%s)\n",
         path.c_str(), (unsigned)header.width, (unsigned)header.height, ps3tex::format_name(header.format),
         (unsigned)detail.mip_count, (unsigned long)layout.total, (unsigned long)layout.dds_total,
-        (unsigned long)layout.pitch, (unsigned)detail.offset, kDetailScale, 1.0f / kDetailInvRange,
+        (unsigned long)layout.pitch, (unsigned)detail.offset, kDetailScale, kDetailEngineRange,
         alias.c_str());
     return true;
 }
@@ -3517,6 +3528,20 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         }
     }
 
+    /* PS3-DEMO: 24 - how many level draws carry the terrain detail flag. */
+    {
+        u32 detail_draws = 0;
+        u32 all_draws = 0;
+        for (const Group& group : groups)
+            for (const Draw& draw : group.draws)
+            {
+                ++all_draws;
+                detail_draws += draw.detail ? 1u : 0u;
+            }
+        emit("[ps3] detail: %lu of %lu level draws use the terrain detail pass\n",
+            (unsigned long)detail_draws, (unsigned long)all_draws);
+    }
+
     /* PS3-DEMO: 12 - before the first frame: every tree draw must point inside its
      * own buffers. A wrong offset would make the RSX fetch whatever follows, so the
      * arithmetic is checked once here the same way the merge checks its ranges. */
@@ -3636,8 +3661,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
      * scale, enabled, 1 / r__dtex_range; the vertex program computes the R1
      * calc_detail fade from eye_position and the world position. */
     const float eye_position[4] = {eye[0], eye[1], eye[2], 1.0f};
-    const float detail_off[4] = {kDetailScale, kDetailScale, 0.0f, kDetailInvRange};
-    const float detail_on[4] = {kDetailScale, kDetailScale, 1.0f, kDetailInvRange};
+    const float detail_off[4] = {kDetailScale, kDetailScale, 0.0f, g_detail_inv_range};
+    const float detail_on[4] = {kDetailScale, kDetailScale, 1.0f, g_detail_inv_range};
     rsxSetVertexProgramParameter(g_context, g_vpo, g_eye_position_const, eye_position);
 
     u32 bound_texture = kNoTexture;
@@ -4294,8 +4319,12 @@ int main()
         extent = std::max(extent, bbox_max[axis] - bbox_min[axis]);
     const float initial_orbit_radius = extent * kOrbitFactor;
 
+    const float detail_range = extent * kDetailRangeFactor;
+    g_detail_inv_range = 1.0f / detail_range;
     emit("[ps3] camera: centre (%.1f %.1f %.1f), extent %.1f, orbit %.1f\n", center[0], center[1], center[2],
         extent, initial_orbit_radius);
+    emit("[ps3] detail: demo fade range %.1f m (%.1f x extent; engine r__dtex_range %.0f m)\n",
+        detail_range, kDetailRangeFactor, kDetailEngineRange);
     emit("[ps3] camera: pad controls: left stick/d-pad rotate+height, right stick Y zoom, "
          "L1/L2 zoom out, R1/R2 zoom in, Cross reset, Square auto-orbit, Start exit\n");
 

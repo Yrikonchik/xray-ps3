@@ -5859,3 +5859,52 @@ Run the uploaded package, zoom in with the pad (detail fades to neutral past
 expect `shaders: ... units diffuse 0, sun 1, hemi 2, detail 3`, a `detail:`
 line with the texture's RSX offset and `scale 144, range 50 m`, per-window
 `draw loop`/`timing` ms, and visible high-frequency ground texture close up.
+
+## 2026-12-23 - Milestone 6, step 64: terrain detail was loaded but invisible; demo fade range
+
+Fetched the step-63 run (snapshot 16:45:19). Both step-62 and the detail upload
+worked on hardware:
+
+- `shaders: vp microcode 352 bytes, fp microcode 496 bytes`
+- `shaders: attributes ... units diffuse 0, sun 1, hemi 2, detail 3`
+- `detail: detail\detail_grnd_grass.dds 2048x2048 DXT1, 12 mips, 4198400 bytes
+  (2796216 stored), pitch 4096, RSX offset 71635968, scale 144, range 50 m
+  ($game_textures$)`
+- Per-window timing now resets: first report 36.8 fps / 4.78 ms draw / 14.42 ms
+  flip, later close-zoom windows 22-30 fps / 24-28 ms draw (step 62 verified).
+- The user reported the terrain did not look changed.
+
+### Why it was invisible
+
+The shader path was active, but the engine's `r__dtex_range = 50 m` is tuned
+for a ~1.7 m player eye. The pad-orbit camera is much higher and looks at the
+level centre; a host probe over the real terrain vertices (48,731 terrain
+vertices) shows the visible ground distances at the close-zoom camera states:
+
+| camera | visible terrain verts | <50 m | <100 m | <250 m | <500 m | nearest |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.08 x, az 0, h 0.05 | 20,365 | 104 | 638 | 6,115 | 15,041 | 14.7 m |
+| 0.08 x, az 90, h 0.05 | 28,272 | 45 | 455 | 4,671 | 16,386 | 35.7 m |
+| 0.08 x, az 180, h 0.05 | 19,943 | 99 | 573 | 4,605 | 15,886 | 5.8 m |
+| 0.08 x, az 229, h 0.05 | 24,840 | 10 | 542 | 5,339 | 15,275 | 46.4 m |
+| 0.08 x, az 180, h 0.18 (step-63 `degree_180`) | 19,858 | 0 | 296 | 4,434 | 15,821 | 60.0 m |
+| 0.45 x default orbit | 48,721 | 0 | 0 | 0 | 0 | 862.8 m |
+
+So with the 50 m engine range almost every visible terrain pixel was already
+at or past the fade-out, and the screenshot at the `degree_180` trigger had
+zero detail because its nearest visible terrain was 60 m away.
+
+### Fix (step 64)
+
+- `ps3/demo/main.cpp`: cumulative `detail_params.w` is now
+  `1 / (extent * kDetailRangeFactor)` with `kDetailRangeFactor = 0.2` (~484 m
+  for `l01_escape`), documented as a demo scale of the engine's `r__dtex_range`
+  like the entry-19 fog distance. Default 0.45 orbit (nearest terrain ~863 m)
+  stays completely neutral; close zoom now covers ~80 % of the visible terrain
+  within the detail range.
+- Added load-time logs: `detail: N of M level draws use the terrain detail
+  pass` and `detail: demo fade range 483.5 m (0.2 x extent; engine
+  r__dtex_range 50 m)`.
+- Build: debug package `ps3_demo.gnpdrm.pkg` **751,024 B** (+128 B),
+  `USRDIR/EBOOT.BIN` **735,408 B** (+128 B); auto-uploaded to
+  `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`; hardware visual check pending.

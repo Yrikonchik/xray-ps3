@@ -722,8 +722,18 @@ Cost: 4.0 MiB RSX memory, one extra sampler unit, two vertex interpolants
 fpo 640 -> 848 B). Only `terrain\terrain_escape` is detailed; the SDK maps 207
 of the level's 303 textures to detail textures via `.thm` files (28 distinct
 detail maps), and the other 206 associations need a `.thm` parser/table and
-their own uploads. The detail fades to neutral past 50 m, so the default orbit
-is visually unchanged; the effect is for the close-zoom pad camera.
+their own uploads.
+
+The detail fade range is **demo-scaled**: the engine's `r__dtex_range` is 50 m
+for a player-height eye, but the orbit camera's closest eye is ~10-35 m above
+the terrain and the visible ground is mostly 60-1000 m away (host terrain
+probe: at close zoom only 10-104 of 20-28 k visible terrain vertices are within
+50 m, while 15-16 k are within 500 m). With 50 m the first hardware run loaded
+and bound the detail texture correctly but showed no visible change. The demo
+therefore uses `0.2 x the level extent` (~484 m for `l01_escape`), like the
+fog distance in entry 19; the default 0.45 orbit's nearest terrain is ~863 m,
+so it stays neutral there. This is a demo scale of the engine formula, not
+engine behaviour.
 
 Replaced by: the engine's `.thm`/`texture_detail` association table,
 `CBlender_Compile`'s `bDetail` path and the full R1 shader set once
