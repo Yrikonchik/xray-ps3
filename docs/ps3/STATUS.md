@@ -4076,4 +4076,11 @@ Fix: double-buffer the source blocks (`source_pcm[2]`) in `mix_main.cpp` and
 document the ownership rule in `ps3_mix.h` (the old block must remain valid
 until `set_block()` returns). Rebuilt package **88,816 B**,
 `USRDIR/EBOOT.BIN` **73,200 B**; host `audio-selftest` all checks passed.
-Hardware retest is pending.
+
+Hardware retest verified (snapshot 20:52:08, log
+`/dev_hdd0/tmp/ps3_audio_mix_test.log`): all libaudio calls returned 0, 600
+event blocks, **0 empty waits / 0 write failures / 0 underruns**, 153 source
+blocks fed, 3,197 ms vs 3,200 expected, `audio mix test passed`; user confirmed
+the tone sounds clean/right now (fuzz gone). The host-tested resampler + ring
+path is verified on hardware, and phase 3a/3b commits are ready for the next
+`xrSound` backend slice.
