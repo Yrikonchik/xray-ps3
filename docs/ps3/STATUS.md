@@ -5261,3 +5261,34 @@ does not affect normal/public builds; a public build still uses the default
 - Landed on `master` first (`41d6a1e`), then merged into `ps3-demo`
   (`1e8bac0`), per the branch rules. Usage is documented in README section 7;
   run `tools/ps3-fetch.py` after a console test when asked.
+
+## 2026-12-23 - Step 53: automatic FTP upload of ps3_demo.gnpdrm.pkg after build
+
+Added an opt-in debug build hook that uploads the finalized
+`ps3_demo.gnpdrm.pkg` to `/dev_hdd0/packages/` over the PS3's FTP server after
+a successful `ps3_demo` build, replacing the previous package there.
+
+- `tools/ps3-upload-pkg.py` (host-only helper, same anonymous FTP defaults as
+  `tools/ps3-fetch.py`: `192.168.0.103:21`, passive) uploads one package with
+  `STOR` and verifies the remote size afterwards. Supports `--dry-run`,
+  `--remote-dir`, `--remote-name`, host/port/user/password/timeout overrides and
+  `--self-test`. A wrong or missing remote dir fails clearly.
+- `ps3/ps3-platform.cmake` on `ps3-demo` adds `XRAY_PS3_PKG_UPLOAD` (default
+  **OFF**), plus `XRAY_PS3_PKG_UPLOAD_HOST=192.168.0.103`,
+  `XRAY_PS3_PKG_UPLOAD_PORT=21`, `XRAY_PS3_PKG_UPLOAD_DIR=/dev_hdd0/packages`.
+  When ON, a POST_BUILD command appended after `package_finalize` invokes the
+  uploader for `ps3_demo.gnpdrm.pkg`. It runs only when `ps3_demo` actually
+  links/packages; an FTP failure fails the build. Default builds and public
+  builds keep it OFF (as with `XRAY_PS3_SCREENSHOTS`).
+- Local `build/ps3-openxray5` was reconfigured with
+  `-DXRAY_PS3_PKG_UPLOAD=ON` and left ON for our testing; screenshots stay OFF
+  in this cache for now.
+- Verified: uploader self-test passed; a probe upload of the 740,144 B package
+  to `/dev_hdd0/tmp` downloaded back with matching SHA-256 and was removed.
+  End-to-end `cmake --build ... --target ps3_demo` rebuilt, packaged
+  (`ps3_demo.gnpdrm.pkg` 740,144 B, EBOOT 724,528 B) and uploaded to
+  `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`, replacing the old 740,016 B file;
+  remote size and SHA-256 match the local package. A second build reported
+  `ninja: no work to do` and did not re-upload.
+- Shared uploader script and docs landed on `master` (`9806ee5`), then merged
+  into `ps3-demo` (`d3a4fbb`); the CMake hook is `ps3-demo` commit `4b65728`.
