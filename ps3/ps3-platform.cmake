@@ -511,6 +511,50 @@ function(ps3_add_audio_mix_test)
     ps3_package_executable(ps3_audio_mix_test "xrAudio mix test" "AUDIOMIX1")
 endfunction()
 
+# --- xrSound playback test (milestone 6, audio phase 5) --------------------
+# Links the real xrCore + xrSound + PS3 libaudio backend and plays an embedded
+# synthetic Ogg Vorbis tone through the locator.
+function(ps3_add_sound_test)
+    if (NOT TARGET xrCore OR NOT TARGET xrSound)
+        return()
+    endif()
+
+    add_executable(ps3_sound_test "${PS3_PLATFORM_DIR}/audiotest/sound_main.cpp")
+
+    target_include_directories(ps3_sound_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src/xrSound"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_sound_test PRIVATE
+        xrSound
+        xrMaterialSystem
+        xrCDB
+        xrAPI
+        xrMiscMath
+        xrCore
+        ps3audio
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    target_compile_options(ps3_sound_test PRIVATE -Wall -Wextra)
+
+    ps3_package_executable(ps3_sound_test "xrSound test" "SOUNDTST1")
+endfunction()
+
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
@@ -518,4 +562,5 @@ cmake_language(DEFER CALL ps3_add_geom_test)
 cmake_language(DEFER CALL ps3_add_tex_test)
 cmake_language(DEFER CALL ps3_add_audio_test)
 cmake_language(DEFER CALL ps3_add_audio_mix_test)
+cmake_language(DEFER CALL ps3_add_sound_test)
 cmake_language(DEFER CALL ps3_add_demo)
