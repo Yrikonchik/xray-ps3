@@ -59,8 +59,11 @@ public:
     float gain() const { return m_gain; }
 
     // Feed the next contiguous source block. The block stays caller-owned and
-    // must remain valid until mix() has consumed it. Returns false if the
-    // current block still has usable frames or the stream is not configured.
+    // must remain valid until set_block() has returned: the old block's last
+    // frame is read during set_block() to bridge interpolation into the new
+    // block, so do not overwrite the old buffer before this call. Returns false
+    // if the current block still has usable frames or the stream is not
+    // configured.
     bool set_block(const void* data, std::size_t frames);
 
     // True when the current block is missing or cannot produce the next sample
