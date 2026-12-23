@@ -256,6 +256,44 @@ directory log fallback). A 1280x720 PNG is about 2.8 MB; taking a screenshot
 stalls that frame briefly, so leave the option off for normal runs. The log
 prints `[ps3] screenshot: enabled, ...` and `[ps3] screenshot: <path> ...`.
 
+### 7. Fetching logs and screenshots over FTP (debug helper)
+
+`tools/ps3-fetch.py` is an optional **host-side** helper that pulls the console
+logs and screenshot PNGs from the PS3's FTP server (webMANftpd or any anonymous
+FTP server; the same connection FileZilla uses). It is not compiled into the
+game and has no effect on normal/public builds. It needs only Python's standard
+library:
+
+```sh
+# Defaults: host 192.168.0.103, port 21, anonymous login,
+# output <XDG download dir>/xray-ps3-logs
+tools/ps3-fetch.py
+
+# List what would be fetched without writing anything
+tools/ps3-fetch.py --dry-run
+
+# Override the PS3 address / output folder
+tools/ps3-fetch.py --host 192.168.0.103 --out ~/some-folder
+
+# Custom scan: any remote directory and filename globs
+tools/ps3-fetch.py --remote /dev_hdd0/tmp --match '*.log' --match 'ps3_demo_*.png'
+```
+
+By default it fetches `ps3_*.log` and `ps3_demo_*.png` from
+`/dev_hdd0/tmp` (plus the `/dev_usb000` and `/dev_usb001` log/screenshot
+fallbacks) and `*.log` from `/dev_hdd0/tmp/xrtest/_appdata_/logs`. Each run is
+saved as `out/history/<timestamp>/` with a `manifest.json` (remote paths, sizes,
+SHA-256, remote mtimes), and only the newest `--keep` snapshots are retained
+(default **3**). The newest logs are also copied to the output root and PNGs to
+`out/screenshots/` for convenient working paths; a state file ensures stale
+files placed by the script are replaced without touching manual files.
+
+Host self-test (no console needed): `python3 tools/ps3-fetch.py --self-test`.
+Options `--port`, `--user`, `--password`, `--active`, `--timeout`, `--keep` and
+environment variables `PS3_FTP_HOST`, `PS3_FTP_PORT`, `PS3_FTP_USER`,
+`PS3_FTP_PASSWORD` and `PS3_FETCH_OUT` cover non-default setups. Do not commit
+fetched logs, screenshots or credentials.
+
 ## Running on a PS3
 
 The demo and test programs use these paths on the console:

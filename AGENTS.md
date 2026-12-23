@@ -115,6 +115,10 @@ this repository, and never commit game data anywhere.
    `-DXRAY_PS3_SCREENSHOTS=ON -DXRAY_PS3_SCREENSHOT_TRIGGER="frame:30"` (or
    `time:S`, `degree:D`; comma-separated) to save PNGs beside the PS3 log.
    Leave it off otherwise; do not commit screenshots or game images.
+   To pull logs/PNGs to the PC, run `tools/ps3-fetch.py` (default PS3 FTP
+   `192.168.0.103:21`, keeps the last 3 snapshots under the XDG download dir;
+   host-only debug helper, not compiled into the game). Keep public builds
+   without the debug screenshot option.
 9. If a task is too large for one pass, propose a split instead of a large
    speculative patch.
 10. **Context hygiene.** Search first (grep/glob), then read only the needed
