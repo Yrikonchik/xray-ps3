@@ -6063,3 +6063,20 @@ The tree pass now implements the R1 detail step from `tree_wave_dt.vs` +
   detail line, `units diffuse 0, detail 1` in the tree shader line,
   `28/28 detail textures uploaded`, and bark detail visible close up on the
   trunk models).
+
+### Hardware verification (step 67 default orbit, 2026-12-23 snapshot 17:43:11)
+
+Untouched 60 s default-orbit run with the tree detail pass:
+
+- `shaders: tree vp microcode 736 bytes, fp 416 bytes; ... units diffuse 0,
+  detail 1`
+- `detail: 28/28 detail textures uploaded for 292 of 396 level shader entries
+  (23200 KiB RSX), 0 missing` (`trees_det2.dds` 525,312 B / 0.5 MiB added)
+- `trees: 2416 of 4510 instances carry a diffuse detail association`
+- 1,892 frames / 60 s (31.5 avg), 11 reports 19.7-46.2 fps, pre-existing
+  flip/vsync pattern (flip 17.01-28.48 ms); 1,085-1,415 draws, 0.65-0.98 M
+  triangles, 631-667 texture binds.
+- Draw loop **4.55-5.04 ms** vs step 66's 4.68-5.15 ms: the tree detail path
+  adds no measurable CPU draw-loop cost at the default orbit (the frame-rate
+  differences are the flip/vsync pattern). Exit 0; default-orbit screenshots
+  intact. Close-zoom tree-detail check still pending.
