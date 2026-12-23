@@ -6216,3 +6216,118 @@ Start exit after 2,186 frames, exit 0):
   including rebuilding the original tree buffers for unbaked models (~0.75 MiB
   with this selection, up to 11.7 MiB if all models are baked), compacting the
   baked vertex format, lazy detail/texture residency and render-target budgets.
+
+## 2026-12-23 - Handoff after step 69 (next session)
+
+State for a fresh session. Work on `ps3-demo`; `master` and the `openxray`
+submodule pointer remain as handed over below.
+
+### Current state
+
+- Public repo: https://github.com/Yrikonchik/xray-ps3 (default branch
+  `ps3-demo`; `master` is the proper-port branch).
+- Fork: https://github.com/Yrikonchik/xray-16, `ps3` branch at **`52056ded3`**
+  (unchanged).
+- Branches:
+  - `ps3-demo` **`a9c3953`** (pushed; this handoff commit is on top of it),
+  - `master` **`624ac74`** (matches `origin/master`; note it does not contain
+    the newer shared `ps3/geom`/`tools` work accumulated on `ps3-demo` in
+    steps 60-69 - see consolidation item below),
+  - `ps3-rsx-cgc` **`e38ae1c`** (stub branch, untouched).
+- Working tree clean; submodule pointer unchanged.
+- Local `build/ps3-openxray5` is the debug cache:
+  `XRAY_PS3_SCREENSHOTS=ON` (`frame:30,degree:90,degree:180`) and
+  `XRAY_PS3_PKG_UPLOAD=ON` (`192.168.0.103:/dev_hdd0/packages`). CMake
+  defaults remain OFF; a public/off build needs re-measuring.
+- Current debug package: `ps3_demo.gnpdrm.pkg` **779,120 B**,
+  `USRDIR/EBOOT.BIN` **763,504 B**.
+- Hardware last runs: default orbit snapshot 18:29:51 and close-up orbit
+  18:41:50, both exit 0 and fetched. Default orbit: 1,923 frames/60 s (avg
+  32.3 fps, pre-existing vblank/flip pattern), 1,106-1,393 draws, 0.69-0.95 M
+  tris, 634-663 binds, **draw loop 4.21-4.69 ms**. Close-up: 2,186 frames,
+  13.6-28.1 fps (avg 21.8), 2,012-2,872 draws, 0.85-1.38 M tris, 692-778 binds,
+  **draw loop 4.97-14.44 ms** (down from 12.76-43.04 ms before the tree bake).
+- RSX ledger after step 69: **~203 MiB used / ~53 MiB free of 256** (level
+  geometry 50.5, level textures 100.2, detail maps 22.7, sky 0.75, display
+  10.5, tree bake 16,348 KiB vertices + 2,086 KiB indices = ~18 MiB).
+  `docs/ps3/IDEAS.md` is the memory-reclaim/performance ideas portfolio
+  (tree-buffer rebuild for unbaked models, 24 B baked vertex, lazy
+  detail/texture residency, render-target budgets, etc.). Do not implement
+  those speculatively.
+
+### Done (steps 60-69)
+
+- **60-61:** shared frustum plane/sphere math (`ps3/geom/level_format.*`),
+  geom-selftest, level-verify close-zoom budget; demo per-draw sphere frustum
+  culling (MT2/MT0 ranges/trees/transparent), `off frustum` log field.
+- **62:** fixed per-report-window timing reset (`draw_us`/`flip_us`/
+  `draw_frames` now reset with the 5 s report).
+- **63-64:** R1 `lmap_dt` terrain diffuse detail (`detail\detail_grnd_grass`,
+  scale 144, engine r__dtex_range 50); demo fade range scaled to
+  0.2 x extent (~484 m) so orbit camera sees it; default orbit neutral.
+- **65-66:** shared `textures.ltx` `[association]` parser
+  (`parse_detail_associations`, `normalize_texture_name`, geom-selftest);
+  generic diffuse detail for MT0/MT2 (28/28 maps, 23,200 KiB RSX, 494 of 751
+  draws); terrain fallback if ltx missing; ppu fix uses `strtod` not `strtof`.
+- **67:** tree bark detail from R1 `tree_wave_dt`/`vert_dt` (`trees_det1/2`,
+  scale 2.0, tree shader own `detailMap` unit 1, 2,416/4,510 instances).
+- **68-69:** host-measured static tree bake; 16 MiB vertex budget (32 MiB
+  rejected as too much memory): 79 model groups / 3,022 baked + 1,488 unbaked
+  instances, 16,348 KiB vertices + 2,086 KiB indices; Morton-ordered
+  contiguous visible runs with per-instance SSA/frustum culling preserved;
+  new `tree_baked.vcg` (368 B microcode / 752 B blob) reusing `tree.fcg`;
+  default-orbit and close-zoom hardware runs recorded; `docs/ps3/IDEAS.md`
+  portfolio written; README layout row updated.
+
+### Next chosen: player camera
+
+The user chose a **player/free cartridge camera** as the next feature (after
+the visual/detail/tree-perf work). Suggested split to keep steps small:
+1. Host/design small: define camera modes and input map; keep the untouched
+   default orbit exactly as-is (screenshots/auto-exit unchanged). Add a
+   toggleable free/player camera driven by the existing pad code, camera
+   position/yaw/pitch, movement speed, height clamp/ground inspection, and a
+   clean mode/position log. Preserve `Cross` reset / `Start` exit behavior.
+2. Hardware verification: test default orbit (untouched), free/player camera
+   near the level (ground/bark/terrain detail inspection), and exit; record
+   before/after no visual regression in default orbit. Avoid full collision/
+   physics; keep the camera a documented `// PS3-DEMO:` shortcut in DEMO.md
+   unless shared camera math belongs on master first.
+
+Other options still open: milestone-6 subsystem split plan (audio/A-Life/game
+loop), consolidation of shared `ps3/geom`+`tools` work onto `master` (currently
+`master` is behind `ps3-demo` in shared code even though `BRANCHES.md` says
+shared work lands there first), and the memory reclaim portfolio in IDEAS.md.
+
+### Useful commands
+
+```sh
+export PS3DEV=/usr/local/ps3dev PSL1GHT=/usr/local/ps3dev
+export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
+cmake --build build/ps3-openxray5 --target ps3_demo -j 8
+pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
+tools/ps3-fetch.py
+tools/ps3-upload-pkg.py openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg
+```
+
+Host tests: `geom-selftest` (build line in README), `dds-selftest`,
+`screenshot-selftest`, `tools/ps3-fetch.py --self-test`,
+`tools/ps3-upload-pkg.py --self-test`. Rebuild shaders with
+`CG_LIB=<SteamLinuxRuntime>/usr/lib/x86_64-linux-gnu tools/ps3-shaders.sh`
+(now also emits `tree_baked_vpo.vpo`).
+
+### Settled, do not re-open
+
+- Per-draw sphere frustum culling (steps 60-61), shared `level_format`
+  frustum math.
+- Terrain/detail fade is 0.2 x extent (~484 m); engine range 50 m is too short
+  for the orbit camera; default orbit is neutral.
+- Detail associations come from `$game_textures$/textures.ltx`; all 28 detail
+  maps (22.66 MiB) are resident; tree detail uses tree shader unit 1.
+- Tree static bake budget is **16 MiB** (32 MiB was rejected for RSX
+  headroom); per-instance culling stays; close-zoom draw loop is no longer
+  the dominant limit - the old vblank/GPU frame pattern is (step 19/48).
+- Flip order / GPU-vs-flip investigation (steps 17-19): do not re-open as a
+  quick fix.
+- `docs/ps3/IDEAS.md` ideas are portfolio only; do not implement without a
+  new measured step.
