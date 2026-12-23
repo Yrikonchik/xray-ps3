@@ -648,25 +648,50 @@ void log_free_camera(const char* what, const FreeCamera& free)
         free.pitch * 180.0f / 3.14159265f);
 }
 
+/* PS3-DEMO: 70a - PSL1GHT's PAD_CTRL_* constants are two 8-bit per-byte
+ * masks (digital1 and digital2), so ORing both into one u32 aliases buttons:
+ * kPadStart and kPadR1 are both 1<<3, UP/TRIANGLE both 1<<4, and
+ * so on. Pressing R1 was therefore read as Start + ascend and exited the demo.
+ * The demo uses its own unique bit per physical button in this edge mask. */
+enum PadButtonBit : u32
+{
+    kPadLeft = 1u << 0,
+    kPadDown = 1u << 1,
+    kPadRight = 1u << 2,
+    kPadUp = 1u << 3,
+    kPadStart = 1u << 4,
+    kPadR3 = 1u << 5,
+    kPadL3 = 1u << 6,
+    kPadSelect = 1u << 7,
+    kPadSquare = 1u << 8,
+    kPadCross = 1u << 9,
+    kPadCircle = 1u << 10,
+    kPadTriangle = 1u << 11,
+    kPadR1 = 1u << 12,
+    kPadL1 = 1u << 13,
+    kPadR2 = 1u << 14,
+    kPadL2 = 1u << 15
+};
+
 u32 pad_button_mask(const padData& pad)
 {
     u32 mask = 0;
-    if (pad.BTN_LEFT) mask |= PAD_CTRL_LEFT;
-    if (pad.BTN_DOWN) mask |= PAD_CTRL_DOWN;
-    if (pad.BTN_RIGHT) mask |= PAD_CTRL_RIGHT;
-    if (pad.BTN_UP) mask |= PAD_CTRL_UP;
-    if (pad.BTN_START) mask |= PAD_CTRL_START;
-    if (pad.BTN_R3) mask |= PAD_CTRL_R3;
-    if (pad.BTN_L3) mask |= PAD_CTRL_L3;
-    if (pad.BTN_SELECT) mask |= PAD_CTRL_SELECT;
-    if (pad.BTN_SQUARE) mask |= PAD_CTRL_SQUARE;
-    if (pad.BTN_CROSS) mask |= PAD_CTRL_CROSS;
-    if (pad.BTN_CIRCLE) mask |= PAD_CTRL_CIRCLE;
-    if (pad.BTN_TRIANGLE) mask |= PAD_CTRL_TRIANGLE;
-    if (pad.BTN_R1) mask |= PAD_CTRL_R1;
-    if (pad.BTN_L1) mask |= PAD_CTRL_L1;
-    if (pad.BTN_R2) mask |= PAD_CTRL_R2;
-    if (pad.BTN_L2) mask |= PAD_CTRL_L2;
+    if (pad.BTN_LEFT) mask |= kPadLeft;
+    if (pad.BTN_DOWN) mask |= kPadDown;
+    if (pad.BTN_RIGHT) mask |= kPadRight;
+    if (pad.BTN_UP) mask |= kPadUp;
+    if (pad.BTN_START) mask |= kPadStart;
+    if (pad.BTN_R3) mask |= kPadR3;
+    if (pad.BTN_L3) mask |= kPadL3;
+    if (pad.BTN_SELECT) mask |= kPadSelect;
+    if (pad.BTN_SQUARE) mask |= kPadSquare;
+    if (pad.BTN_CROSS) mask |= kPadCross;
+    if (pad.BTN_CIRCLE) mask |= kPadCircle;
+    if (pad.BTN_TRIANGLE) mask |= kPadTriangle;
+    if (pad.BTN_R1) mask |= kPadR1;
+    if (pad.BTN_L1) mask |= kPadL1;
+    if (pad.BTN_R2) mask |= kPadR2;
+    if (pad.BTN_L2) mask |= kPadL2;
     return mask;
 }
 
@@ -777,7 +802,7 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
         const u32 pressed = g_pad_buttons & ~g_pad_prev_buttons;
         g_pad_prev_buttons = g_pad_buttons;
 
-        if (pressed & PAD_CTRL_TRIANGLE)
+        if (pressed & kPadTriangle)
         {
             orbit.interactive = true;
             if (mode == CameraMode::orbit)
@@ -808,12 +833,12 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
             height = ly;
             zoom = ry;
 
-            if (g_pad_buttons & PAD_CTRL_RIGHT) yaw += 1.0f;
-            if (g_pad_buttons & PAD_CTRL_LEFT) yaw -= 1.0f;
-            if (g_pad_buttons & PAD_CTRL_UP) height += 1.0f;
-            if (g_pad_buttons & PAD_CTRL_DOWN) height -= 1.0f;
-            if (g_pad_buttons & (PAD_CTRL_R1 | PAD_CTRL_R2)) zoom += 1.0f;
-            if (g_pad_buttons & (PAD_CTRL_L1 | PAD_CTRL_L2)) zoom -= 1.0f;
+            if (g_pad_buttons & kPadRight) yaw += 1.0f;
+            if (g_pad_buttons & kPadLeft) yaw -= 1.0f;
+            if (g_pad_buttons & kPadUp) height += 1.0f;
+            if (g_pad_buttons & kPadDown) height -= 1.0f;
+            if (g_pad_buttons & (kPadR1 | kPadR2)) zoom += 1.0f;
+            if (g_pad_buttons & (kPadL1 | kPadL2)) zoom -= 1.0f;
 
             yaw = std::max(-1.0f, std::min(1.0f, yaw));
             height = std::max(-1.0f, std::min(1.0f, height));
@@ -829,13 +854,13 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
                 orbit.interactive = true;
             }
 
-            if (pressed & PAD_CTRL_SQUARE)
+            if (pressed & kPadSquare)
             {
                 orbit.auto_orbit = !orbit.auto_orbit;
                 orbit.interactive = true;
                 emit("[ps3] pad: auto-orbit %s\n", orbit.auto_orbit ? "on" : "off");
             }
-            if (pressed & PAD_CTRL_CROSS)
+            if (pressed & kPadCross)
             {
                 orbit.angle = 0.0f;
                 orbit.radius_factor = kOrbitFactor;
@@ -844,7 +869,7 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
                 orbit.interactive = true;
                 emit("[ps3] pad: camera reset\n");
             }
-            if (pressed & PAD_CTRL_START)
+            if (pressed & kPadStart)
             {
                 emit("[ps3] pad: Start pressed, exiting\n");
                 quit = true;
@@ -872,14 +897,14 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
             free_look_yaw = rx;
             free_look_pitch = ry;
 
-            if (g_pad_buttons & PAD_CTRL_UP) free_forward += 1.0f;
-            if (g_pad_buttons & PAD_CTRL_DOWN) free_forward -= 1.0f;
-            if (g_pad_buttons & PAD_CTRL_RIGHT) free_strafe += 1.0f;
-            if (g_pad_buttons & PAD_CTRL_LEFT) free_strafe -= 1.0f;
-            if (g_pad_buttons & PAD_CTRL_R1) free_vertical += 1.0f;
-            if (g_pad_buttons & PAD_CTRL_L1) free_vertical -= 1.0f;
-            free_fast = (g_pad_buttons & PAD_CTRL_R2) != 0;
-            free_slow = (g_pad_buttons & PAD_CTRL_L2) != 0;
+            if (g_pad_buttons & kPadUp) free_forward += 1.0f;
+            if (g_pad_buttons & kPadDown) free_forward -= 1.0f;
+            if (g_pad_buttons & kPadRight) free_strafe += 1.0f;
+            if (g_pad_buttons & kPadLeft) free_strafe -= 1.0f;
+            if (g_pad_buttons & kPadR1) free_vertical += 1.0f;
+            if (g_pad_buttons & kPadL1) free_vertical -= 1.0f;
+            free_fast = (g_pad_buttons & kPadR2) != 0;
+            free_slow = (g_pad_buttons & kPadL2) != 0;
 
             free_forward = std::max(-1.0f, std::min(1.0f, free_forward));
             free_strafe = std::max(-1.0f, std::min(1.0f, free_strafe));
@@ -892,14 +917,14 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
             if (moving)
                 orbit.interactive = true;
 
-            if (pressed & PAD_CTRL_CROSS)
+            if (pressed & kPadCross)
             {
                 reset_free_camera(free);
                 orbit.interactive = true;
                 emit("[ps3] pad: camera reset (free/player)\n");
                 log_free_camera("free camera", free);
             }
-            if (pressed & PAD_CTRL_START)
+            if (pressed & kPadStart)
             {
                 emit("[ps3] pad: Start pressed, exiting\n");
                 quit = true;

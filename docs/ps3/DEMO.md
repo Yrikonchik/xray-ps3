@@ -862,7 +862,10 @@ Cost: no collision, gravity, terrain-height query or eye-height sample - the
 camera can pass through props/trees/terrain and the spawn is a fixed coordinate
 for `l01_escape`. The free pass still uses the existing level/tree draw paths
 with the same SSA, cap and frustum culling. It uses no new RSX memory (only
-camera state on the PPU).
+camera state on the PPU). The pad edge mask uses its own unique button bits
+(`PadButtonBit`, step 70a): PSL1GHT's `PAD_CTRL_*` values are per-byte masks, so
+`PAD_CTRL_START` and `PAD_CTRL_R1` (and the other digital1/digital2 pairs)
+cannot be ORed into one mask.
 
 Replaced by: the ported engine player/camera controller, input bindings,
 terrain/actor eye height and collision (`CLevel`/`CCameraManager`) once those

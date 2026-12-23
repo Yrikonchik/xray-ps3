@@ -6388,3 +6388,21 @@ Blocked / not done (as designed): no collision, gravity, terrain-height eye
 sample or level start point; spawn is a fixed `l01_escape` coordinate. No
 new shortcuts beyond `DEMO.md` 27; `IDEAS.md` and the settled list above are
 untouched.
+
+## 2026-12-23 - Step 70a: fix pad button bit aliasing (R1 was read as Start/exit)
+
+The retest run (snapshot 19:22:49) appeared to crash when R1 was pressed; the
+log actually ended normally with `demo finished after 197 frames`,
+`Core._destroy()` and `demo exiting with 0`. The cause was the step-59
+`pad_button_mask()`: PSL1GHT's `PAD_CTRL_*` constants are two separate 8-bit
+per-byte masks (`digital1` and `digital2`), so ORing both into one u32 aliased
+buttons. `PAD_CTRL_START` and `PAD_CTRL_R1` are both `1<<3`; the log showed
+`Start pressed, exiting` and `up 1.00` in the same frame, and the same aliasing
+also paired UP/TRIANGLE, DOWN/CROSS, LEFT/SQUARE, R3/L1, L3/R2 and
+SELECT/L2 (which is why Triangle used to add a movement/height pulse too).
+
+Fixed with the demo's own unique `PadButtonBit` mask (`kPadLeft`..`kPadL2`),
+keeping the controls unchanged; `pad_button_mask()` and `update_camera()` now
+use it. Rebuilt debug package **782,320 B**, `USRDIR/EBOOT.BIN` **766,704 B**,
+uploaded to `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`. R1/L1/R2/L2 retest on
+hardware is pending.
