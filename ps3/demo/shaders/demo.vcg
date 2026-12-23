@@ -14,6 +14,14 @@
 // dot(float4(world, 1), fog_plane). The PPU builds fog_plane from the camera
 // forward and the engine's near/far relation; the fragment pass does the actual
 // lerp. Interpolating the factor is what D3D's vertex fog does.
+//
+// Terrain detail (STATUS step 63 / DEMO.md 24): r1/lmap_dt.vs computes
+// calc_detail(v.P) per vertex from the world position and eye_position, and
+// passes the detail UV (base UV * dt_params.xy) and the two fade terms
+// (c0.a = dt_mul, c1.a = dt_add) to the pixel pass. detail_params.x/y is the
+// .thm detail scale (144 for terrain\terrain_escape), .z is 1 for a detailed
+// material and 0 for every other draw, and .w is 1 / r__dtex_range (1/50).
+// With .z = 0 the fade terms are (0, 0.5), so detail * 2 is exactly 1.
 
 void main
 (
@@ -23,15 +31,25 @@ void main
 
 	uniform float4x4 mvp,
 	uniform float4 fog_plane,
+	uniform float4 eye_position,
+	uniform float4 detail_params,
 
 	out float4 oPosition : POSITION,
 	out float2 oTexCoord : TEXCOORD0,
 	out float2 oLightmap : TEXCOORD1,
-	out float oFog : TEXCOORD2
+	out float oFog : TEXCOORD2,
+	out float2 oDetailCoord : TEXCOORD3,
+	out float2 oDetail : TEXCOORD4
 )
 {
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
 	oTexCoord = vertexTexCoord;
 	oLightmap = vertexLightmap;
 	oFog = dot(float4(vertexPosition, 1.0f), fog_plane);
+
+	float dt_distance = length(vertexPosition - eye_position.xyz) * detail_params.w;
+	float dtl = min(dt_distance * dt_distance, 1.0f);
+	oDetailCoord = vertexTexCoord * detail_params.xy;
+	oDetail.x = (1.0f - dtl) * detail_params.z;
+	oDetail.y = 0.5f * (1.0f + detail_params.z * (dtl - 1.0f));
 }

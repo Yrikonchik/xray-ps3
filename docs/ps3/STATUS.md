@@ -5803,3 +5803,59 @@ frame report. The user reports the framerate feels solid.
   window and is the number to use here; the first report (before zooming)
   was 6.44 ms draw / 15.02 ms flip at 36.6 fps. A one-line reset there would
   make future timing lines per-window.
+
+## 2026-12-23 - Milestone 6, step 62: per-report-window timing reset
+
+The step-59 varied-camera run exposed that only `frames`/`last_report` reset
+in the 5 s report block; `draw_us`, `flip_us` and `draw_frames` accumulated over
+the whole run, so the `draw loop`/`timing` milliseconds drifted toward a
+cumulative average. They now reset with the window, matching the FPS numbers.
+Included in the step-63 package; hardware verification pending with that run.
+
+## 2026-12-23 - Milestone 6, step 63: terrain diffuse detail from the R1 lmap_dt pass
+
+The terrain is one 2048x2048 albedo plus lightmap; the SDK's texture
+description for `terrain\terrain_escape` (`rawdata/textures/terrain/
+terrain_escape.thm`) carries `ttTerrain`, `flDiffuseDetail`,
+`detail_name detail\detail_grnd_grass` and `detail_scale 144.0`. R1's
+`lmap_dt.vs`/`lmap_dt.ps` implements the detail layer as:
+
+    dt_params = (scale, scale, scale, 1 / r__dtex_range), r__dtex_range = 50
+    d = distance(world, eye) * dt_params.w; dtl = min(d*d, 1)
+    dt_mul = 1 - dtl; dt_add = 0.5 * dtl
+    detail = tex2D(s_detail, tc * dt_params.xy) * dt_mul + dt_add
+    final = (light * base * 2) * detail * 2
+
+### What changed
+
+- `ps3/demo/main.cpp`: terrain entries (`terrain\terrain_escape`, the four
+  `levels\escape_*` shader entries) set `Draw::detail`; the level vertex
+  program gets per-frame `eye_position` and per-draw `detail_params`
+  (scale 144, enabled flag, 1/50 range). `detailMap` is bound to sampler unit 3
+  once per frame; `upload_detail_texture()` loads
+  `detail\detail_grnd_grass.dds` through `$game_textures$` (2048x2048 DXT1,
+  12 mips, 2,796,216 B stored / 4,198,400 B RSX layout = 4,004 KiB) outside
+  `g_textures`, falling back to the neutral grey page if missing. Non-detail
+  draws get `dt_mul = 0, dt_add = 0.5` (`detail * 2 = 1`), and the fragment
+  branch skips the detail fetch entirely when `dt_mul == 0`, so the 60 fps
+  default orbit should not pay a sample.
+- `ps3/demo/shaders/demo.vcg` / `demo.fcg`: per-vertex distance/fade terms
+  from `eye_position` and `detail_params`, `TEXCOORD3` detail UV and
+  `TEXCOORD4` fade; fragment multiplies by `detail * 2` after the alpha test,
+  before fog. Blobs regenerated with `tools/ps3-shaders.sh` (Steam Runtime
+  libCg): `demo_vpo` 448 -> **736 B**, `demo_fpo` 640 -> **848 B**.
+- `docs/ps3/DEMO.md` entry 24 records the shortcut (one material, fixed
+  derived `.thm` values; 207 of 303 level textures have detail associations
+  in the SDK, 28 distinct detail maps, not loaded yet).
+- Host tests: `geom-selftest`, `dds-selftest` pass.
+- Debug package: `ps3_demo.gnpdrm.pkg` **750,896 B** (+1,728 B), `USRDIR/EBOOT.BIN`
+  **735,280 B** (+1,728 B); auto-uploaded to
+  `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`.
+
+### Hardware check pending
+
+Run the uploaded package, zoom in with the pad (detail fades to neutral past
+50 m, so the default orbit should look unchanged), then fetch the log/PNGs:
+expect `shaders: ... units diffuse 0, sun 1, hemi 2, detail 3`, a `detail:`
+line with the texture's RSX offset and `scale 144, range 50 m`, per-window
+`draw loop`/`timing` ms, and visible high-frequency ground texture close up.

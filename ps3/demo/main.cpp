@@ -254,6 +254,15 @@ bool material_strict_sort(const std::string& name)
     return false;
 }
 
+/* PS3-DEMO: 24 - the one terrain texture description the demo applies. Every
+ * terrain shader entry (levels\escape_grass / escape_asfalt / escape_sand /
+ * escape_asfalt_noblend) names the same base texture terrain\terrain_escape,
+ * whose .thm carries the diffuse detail association above. */
+bool material_detail(const std::string& entry)
+{
+    return ps3geom::base_texture_name(entry) == "terrain\\terrain_escape";
+}
+
 /* Defined below; set_blend_mode is only called from the draw loop. */
 extern gcmContextData* g_context;
 
@@ -320,6 +329,30 @@ constexpr float kTreeMaxDistance = 2000.0f;
  * cards, alpha-reference surfaces). The engine gets the flag from the shader /
  * blender; without a shader library the demo reads the level's shader name. */
 constexpr float kAlphaTestRef = 0.5f;
+
+/* PS3-DEMO: 24 - terrain diffuse detail. Derived from the SDK texture
+ * description for terrain\terrain_escape (rawdata/textures/terrain/
+ * terrain_escape.thm): ttTerrain, flDiffuseDetail set, detail_name
+ * detail\detail_grnd_grass, detail_scale 144.0. The R1 detail pass
+ * (r1/lmap_dt.vs + lmap_dt.ps + r1/common.h:calc_detail) is:
+ *
+ *   dt_params = (scale, scale, scale, 1 / r__dtex_range)
+ *   r__dtex_range = 50       (xrRender/TextureDescrManager.cpp:11)
+ *   d      = distance(world, eye) * dt_params.w
+ *   dtl    = min(d * d, 1)
+ *   dt_mul = 1 - dtl
+ *   dt_add = 0.5 * dtl
+ *   detail = tex2D(s_detail, tc * dt_params.xy) * dt_mul + dt_add
+ *   final  = (light * base * 2) * detail * 2
+ *
+ * The non-detail lmap.ps path is the same with dt_mul = 0 and dt_add = 0.5
+ * (detail * 2 = 1). The detail UV is the unpacked base UV times the scale;
+ * the vertex program computes the distance/fade terms per vertex, like
+ * lmap_dt.vs. Only terrain\terrain_escape gets the detail map here; the rest
+ * of the level's 207 detail-associated textures wait for the .thm parser. */
+constexpr const char* kDetailTextureName = "detail\\detail_grnd_grass";
+constexpr float kDetailScale = 144.0f;
+constexpr float kDetailInvRange = 1.0f / 50.0f;
 
 /* PS3-DEMO: 18 - the flora lighting environment (STATUS step 39).
  *
@@ -1298,7 +1331,8 @@ struct Draw
     bool alpha_test;             // PS3-DEMO: 13 - discard texels below kAlphaTestRef
     BlendMode blend = BlendMode::opaque; // PS3-DEMO: 20 - R1 blend mode of the material
     bool fog = true;             // PS3-DEMO: 23 - false for effects_lightplanes (SDK fog(false))
-    bool strict_sort = false;    // PS3-DEMO: 24 - mapSorted back-to-front vs non-strict group
+    bool strict_sort = false;    // PS3-DEMO: 20 - mapSorted back-to-front vs non-strict group
+    bool detail = false;         // PS3-DEMO: 24 - terrain detail pass (entry 24)
 };
 
 /* PS3-DEMO: 20 - one transparent item in the per-frame back-to-front pass. MT0
@@ -1316,8 +1350,9 @@ struct TransparentItem
     BlendMode blend;
     bool fog;
     bool strict_sort;
+    bool detail; // PS3-DEMO: 24 - terrain detail pass (entry 24)
     float distance_sq;
-    float ssa; // PS3-DEMO: 24 - engine's radius / distSQ, for non-strict ordering
+    float ssa; // PS3-DEMO: 20 - engine's radius / distSQ, for non-strict ordering
 };
 
 /* PS3-DEMO: 11/20 - pick the MT2 LOD window for one draw, shared by the opaque
@@ -1386,6 +1421,12 @@ Texture g_sky_texture;
 bool g_sky_ready = false;
 u32 g_sky_vertex_offset = 0;
 
+/* PS3-DEMO: 24 - the terrain detail map (2048x2048 DXT1, 12 mips). Like the
+ * sky it is outside g_textures so the level's texture budget line stays
+ * comparable; it is bound to the shader's detailMap unit every frame. */
+Texture g_detail_texture;
+bool g_detail_ready = false;
+
 /* A 128-grey page for draws whose material has no lightmap. */
 u32 g_neutral_lightmap = kNoTexture;
 
@@ -1437,6 +1478,10 @@ u32 g_fp_ucode_size = 0;
 void* g_fp_ucode = nullptr;
 rsxProgramConst* g_alpha_test_const = nullptr;
 rsxProgramConst* g_fog_colour_const = nullptr;
+/* PS3-DEMO: 24 - level-pass terrain detail inputs and the 4th sampler unit. */
+rsxProgramConst* g_eye_position_const = nullptr;
+rsxProgramConst* g_detail_params_const = nullptr;
+u8 g_detail_unit = 0;
 
 /* PS3-DEMO: 18 - the tree pass's own pair. It needs the model matrix as well as
  * the MVP (the lighting normal is in world space but the vertices are model
@@ -1523,6 +1568,8 @@ bool init_shaders()
     rsxVertexProgramGetUCode(g_vpo, &g_vp_ucode, &g_vp_ucode_size);
     g_mvp_const = rsxVertexProgramGetConst(g_vpo, "mvp");
     g_fog_plane_const = rsxVertexProgramGetConst(g_vpo, "fog_plane");
+    g_eye_position_const = rsxVertexProgramGetConst(g_vpo, "eye_position");
+    g_detail_params_const = rsxVertexProgramGetConst(g_vpo, "detail_params");
 
     g_texcoord_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexTexCoord");
     g_lightmap_attrib = rsxVertexProgramGetAttrib(g_vpo, "vertexLightmap");
@@ -1544,31 +1591,37 @@ bool init_shaders()
     rsxProgramAttrib* const sampler = rsxFragmentProgramGetAttrib(g_fpo, "diffuseMap");
     rsxProgramAttrib* const sun_sampler = rsxFragmentProgramGetAttrib(g_fpo, "sunMap");
     rsxProgramAttrib* const hemi_sampler = rsxFragmentProgramGetAttrib(g_fpo, "hemiMap");
-    if (sampler == nullptr || sun_sampler == nullptr || hemi_sampler == nullptr)
+    rsxProgramAttrib* const detail_sampler = rsxFragmentProgramGetAttrib(g_fpo, "detailMap");
+    if (sampler == nullptr || sun_sampler == nullptr || hemi_sampler == nullptr || detail_sampler == nullptr)
     {
-        emit("[ps3] shaders: a sampler is missing (diffuseMap %d, sunMap %d, hemiMap %d)\n",
-            sampler != nullptr ? 1 : 0, sun_sampler != nullptr ? 1 : 0, hemi_sampler != nullptr ? 1 : 0);
+        emit("[ps3] shaders: a sampler is missing (diffuseMap %d, sunMap %d, hemiMap %d, detailMap %d)\n",
+            sampler != nullptr ? 1 : 0, sun_sampler != nullptr ? 1 : 0, hemi_sampler != nullptr ? 1 : 0,
+            detail_sampler != nullptr ? 1 : 0);
         return false;
     }
     g_texture_unit = (u8)sampler->index;
     g_lightmap_unit = (u8)sun_sampler->index;
     g_hemi_unit = (u8)hemi_sampler->index;
+    g_detail_unit = (u8)detail_sampler->index;
 
     /* Microcode lengths, not the blob sizes: the vpo and fpo carry the header
      * and the constant/attribute tables in front of the code, so these numbers
      * are always smaller (and are not a build mismatch). */
     emit("[ps3] shaders: vp microcode %u bytes, fp microcode %u bytes\n", (unsigned)g_vp_ucode_size,
         (unsigned)g_fp_ucode_size);
-    emit("[ps3] shaders: attributes position %u, texcoord %u, lightmap %u; units diffuse %u, sun %u, hemi %u\n",
+    emit("[ps3] shaders: attributes position %u, texcoord %u, lightmap %u; units diffuse %u, sun %u, "
+         "hemi %u, detail %u\n",
         (unsigned)g_position_attrib, (unsigned)g_texcoord_attrib->index, (unsigned)g_lightmap_attrib->index,
-        (unsigned)g_texture_unit, (unsigned)g_lightmap_unit, (unsigned)g_hemi_unit);
+        (unsigned)g_texture_unit, (unsigned)g_lightmap_unit, (unsigned)g_hemi_unit, (unsigned)g_detail_unit);
 
     if (g_mvp_const == nullptr || g_fog_plane_const == nullptr || g_alpha_test_const == nullptr ||
-        g_fog_colour_const == nullptr)
+        g_fog_colour_const == nullptr || g_eye_position_const == nullptr || g_detail_params_const == nullptr)
     {
-        emit("[ps3] shaders: a uniform is missing (mvp %d fog_plane %d alphaTest %d fog_color %d)\n",
+        emit("[ps3] shaders: a uniform is missing (mvp %d fog_plane %d alphaTest %d fog_color %d "
+             "eye_position %d detail_params %d)\n",
             g_mvp_const != nullptr ? 1 : 0, g_fog_plane_const != nullptr ? 1 : 0,
-            g_alpha_test_const != nullptr ? 1 : 0, g_fog_colour_const != nullptr ? 1 : 0);
+            g_alpha_test_const != nullptr ? 1 : 0, g_fog_colour_const != nullptr ? 1 : 0,
+            g_eye_position_const != nullptr ? 1 : 0, g_detail_params_const != nullptr ? 1 : 0);
         return false;
     }
 
@@ -2353,6 +2406,142 @@ bool upload_sky()
     return true;
 }
 
+/* PS3-DEMO: 24 - terrain detail map. The terrain .thm names
+ * detail\detail_grnd_grass (2048x2048 DXT1, 12 mips); it is loaded through the
+ * same game filesystem as the sky cube and kept outside g_textures so the
+ * level's texture budget stays comparable. A missing file leaves
+ * g_detail_ready false and the draw path binds the neutral grey page (which
+ * makes the detail factor exactly 1, the non-detail lmap.ps result). */
+bool upload_detail_texture()
+{
+    std::string alias;
+    std::string path;
+    ps3geom::texture_path_for(kDetailTextureName, kLevelDirName, alias, path);
+    CStreamReader* stream = FS.rs_open(alias.c_str(), path.c_str());
+    if (stream == nullptr)
+    {
+        emit("[ps3] detail: %s is missing (tried %s)\n", kDetailTextureName, path.c_str());
+        return false;
+    }
+
+    std::uint8_t header_bytes[128];
+    if (stream->length() < static_cast<int>(sizeof(header_bytes)))
+    {
+        emit("[ps3] detail: %s is shorter than a DDS header\n", path.c_str());
+        FS.r_close(stream);
+        return false;
+    }
+    stream->seek(0);
+    stream->r(header_bytes, sizeof(header_bytes));
+
+    ps3tex::Header header;
+    const char* error = nullptr;
+    if (!ps3tex::parse_header(header_bytes, sizeof(header_bytes), header, &error))
+    {
+        emit("[ps3] detail: unreadable (%s): %s\n", error, path.c_str());
+        FS.r_close(stream);
+        return false;
+    }
+    if (header.cubemap)
+    {
+        emit("[ps3] detail: %s is a cubemap, expected a 2D detail texture\n", path.c_str());
+        FS.r_close(stream);
+        return false;
+    }
+
+    ps3tex::ChainLayout layout;
+    const char* layout_error = nullptr;
+    if (!ps3tex::chain_layout(header, layout, &layout_error) ||
+        std::uint64_t(header.data_offset) + layout.dds_total > std::uint64_t(stream->length()) ||
+        layout.total > kTextureImageBytes || layout.dds_total > kTextureStagingBytes)
+    {
+        emit("[ps3] detail: bad layout (%s): %s, file %ld bytes, needs %lu + %lu\n", path.c_str(),
+            layout_error != nullptr ? layout_error : "file or buffer too small",
+            (long)stream->length(), (unsigned long)header.data_offset, (unsigned long)layout.dds_total);
+        FS.r_close(stream);
+        return false;
+    }
+
+    const u8 gcm_format = gcm_texture_format(ps3tex::rsx_format(header.format));
+    if (gcm_format == 0)
+    {
+        emit("[ps3] detail: %s has no RSX format (%s)\n", path.c_str(), ps3tex::format_name(header.format));
+        FS.r_close(stream);
+        return false;
+    }
+
+    void* staging = memalign(128, layout.dds_total);
+    void* image = memalign(128, layout.total);
+    if (staging == nullptr || image == nullptr)
+    {
+        emit("[ps3] detail: out of host memory for %lu + %lu bytes\n", (unsigned long)layout.dds_total,
+            (unsigned long)layout.total);
+        free(staging);
+        free(image);
+        FS.r_close(stream);
+        return false;
+    }
+
+    stream->seek(static_cast<int>(header.data_offset));
+    stream->r(staging, layout.dds_total);
+    FS.r_close(stream);
+
+    const u32 swap_unit = ps3tex::rsx_swap_unit(header.format);
+    if (swap_unit != 0 && ps3tex::swap_payload(staging, layout.dds_total, swap_unit) != layout.dds_total)
+    {
+        emit("[ps3] detail: payload is not a whole number of %u-byte units: %s\n", (unsigned)swap_unit,
+            path.c_str());
+        free(staging);
+        free(image);
+        return false;
+    }
+    if (!ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging),
+            static_cast<std::uint8_t*>(image), &layout_error))
+    {
+        emit("[ps3] detail: chain does not repack (%s): %s\n",
+            layout_error != nullptr ? layout_error : "unknown", path.c_str());
+        free(staging);
+        free(image);
+        return false;
+    }
+
+    void* memory = gpu_alloc(layout.total, "terrain detail");
+    if (memory == nullptr)
+    {
+        free(staging);
+        free(image);
+        return false;
+    }
+    std::memcpy(memory, image, layout.total);
+    free(staging);
+    free(image);
+
+    Texture detail;
+    if (rsxAddressToOffset(memory, &detail.offset) != 0)
+    {
+        emit("[ps3] detail: rsxAddressToOffset failed\n");
+        return false;
+    }
+    detail.pitch = layout.pitch;
+    detail.format = gcm_format;
+    detail.width = (u16)header.width;
+    detail.height = (u16)header.height;
+    detail.mip_count = (u16)layout.level_count;
+    detail.max_lod = (u16)(layout.level_count - 1);
+    detail.alias = alias;
+    detail.path = path;
+    g_detail_texture = detail;
+    g_detail_ready = true;
+    rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
+    emit("[ps3] detail: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, RSX offset %u, "
+         "scale %.0f, range %.0f m (%s)\n",
+        path.c_str(), (unsigned)header.width, (unsigned)header.height, ps3tex::format_name(header.format),
+        (unsigned)detail.mip_count, (unsigned long)layout.total, (unsigned long)layout.dds_total,
+        (unsigned long)layout.pitch, (unsigned)detail.offset, kDetailScale, 1.0f / kDetailInvRange,
+        alias.c_str());
+    return true;
+}
+
 /* Describes and binds one texture to a fragment program sampler unit. Split
  * from bind_texture() so the sky cube, which is not in g_textures, uses exactly
  * the same descriptor path (including the cubemap flag). */
@@ -3009,6 +3198,13 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         return false;
     report_memory("after textures");
 
+    /* PS3-DEMO: 24 - the terrain detail map is optional like the sky: if it is
+     * missing the neutral page makes the detail factor exactly 1. */
+    trace("detail: uploading the terrain detail texture");
+    if (!upload_detail_texture())
+        emit("[ps3] detail: not drawn, terrain keeps the non-detail level pass\n");
+    report_memory("after detail");
+
     /* PS3-DEMO: 22 - the sky is an addition, not a dependency: if the cube is
      * missing the level still draws and the old clear colour remains. */
     trace("sky: uploading the R1 sky cube");
@@ -3077,6 +3273,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                         material_fog(level.shaders[source.shader_id]) : true;
                     draw.strict_sort = source.shader_id < level.shaders.size() &&
                         material_strict_sort(level.shaders[source.shader_id]);
+                    draw.detail = source.shader_id < level.shaders.size() &&
+                        material_detail(level.shaders[source.shader_id]);
                     groups[group].draws.push_back(draw);
                     /* At full detail; the frame's actual count is logged per frame. */
                     groups[group].triangle_count += range.i_count / 3;
@@ -3107,6 +3305,8 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 material_fog(level.shaders[source.shader_id]) : true;
             draw.strict_sort = source.shader_id < level.shaders.size() &&
                 material_strict_sort(level.shaders[source.shader_id]);
+            draw.detail = source.shader_id < level.shaders.size() &&
+                material_detail(level.shaders[source.shader_id]);
             /* PS3-DEMO: 14 - the group's ranges, for the per-visual SSA test. They
              * are appended in the order the merge built them (dst_index order), so
              * consecutive survivors coalesce into one draw. */
@@ -3432,6 +3632,13 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
     rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
     const float fog_colour[4] = {kFogColour[0], kFogColour[1], kFogColour[2], 1.0f};
+    /* PS3-DEMO: 24 - terrain detail constants (entry 24). detail_params = scale,
+     * scale, enabled, 1 / r__dtex_range; the vertex program computes the R1
+     * calc_detail fade from eye_position and the world position. */
+    const float eye_position[4] = {eye[0], eye[1], eye[2], 1.0f};
+    const float detail_off[4] = {kDetailScale, kDetailScale, 0.0f, kDetailInvRange};
+    const float detail_on[4] = {kDetailScale, kDetailScale, 1.0f, kDetailInvRange};
+    rsxSetVertexProgramParameter(g_context, g_vpo, g_eye_position_const, eye_position);
 
     u32 bound_texture = kNoTexture;
     u32 bound_sun = kNoTexture;
@@ -3443,6 +3650,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     g_frame_discarded = 0;
     g_frame_frustum_culled = 0;
     g_frame_cut = 0;
+    /* Bind the detail map once per frame: a missing detail texture falls back to
+     * the neutral grey page, whose 0.5 sample makes the detail factor exactly 1
+     * (the non-detail lmap.ps result). */
+    bind_texture_data(g_detail_ready ? g_detail_texture : g_textures[g_neutral_lightmap], g_detail_unit,
+        GCM_TEXTURE_REPEAT);
+    ++g_frame_binds;
 
     /* PS3-DEMO: 22 - the sky is one draw before the level. It loads its own
      * vertex program, so the level's program and its per-frame constants are
@@ -3453,6 +3666,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
         rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
         rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_eye_position_const, eye_position);
     }
 
     /* PS3-DEMO: 12 - g_fSCREEN for the engine's "too small to draw" rule, once per
@@ -3467,6 +3681,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     const auto outside_view = [&frustum](const float center[3], float radius) {
         return ps3geom::frustum_sphere_outside(frustum, center, radius);
     };
+    int detail_state = -1;
     for (u32 group = 0; group < groups.size(); ++group)
     {
         const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -3516,6 +3731,13 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                     ++g_frame_frustum_culled;
                     continue;
                 }
+            }
+            /* PS3-DEMO: 24 - switch the terrain detail pass (entry 24). */
+            if ((int)draw.detail != detail_state)
+            {
+                rsxSetVertexProgramParameter(g_context, g_vpo, g_detail_params_const,
+                    draw.detail ? detail_on : detail_off);
+                detail_state = draw.detail ? 1 : 0;
             }
             /* A shader entry with no resolved texture (DEMO.md 10) samples
              * texture 0 rather than leaving the unit disabled. */
@@ -3766,6 +3988,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 item.blend = draw.blend;
                 item.fog = draw.fog;
                 item.strict_sort = draw.strict_sort;
+                item.detail = draw.detail;
                 item.distance_sq = distance_sq;
                 item.ssa = radius / (distance_sq + 1.0e-6f);
                 transparent.push_back(item);
@@ -3809,6 +4032,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         rsxLoadVertexProgram(g_context, g_vpo, g_vp_ucode);
         rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
         rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_eye_position_const, eye_position);
         rsxSetBlendEquation(g_context, GCM_FUNC_ADD, GCM_FUNC_ADD);
         set_blend_mode(BlendMode::opaque);
         rsxSetDepthWriteEnable(g_context, 0);
@@ -3820,9 +4044,17 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         BlendMode current_blend = BlendMode::opaque;
         bool current_fog = true;
         const float no_fog_plane[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        int item_detail_state = -1;
 
         for (const TransparentItem& item : transparent)
         {
+            /* PS3-DEMO: 24 - terrain detail state for the transparent item. */
+            if ((int)item.detail != item_detail_state)
+            {
+                rsxSetVertexProgramParameter(g_context, g_vpo, g_detail_params_const,
+                    item.detail ? detail_on : detail_off);
+                item_detail_state = item.detail ? 1 : 0;
+            }
             if (item.fog != current_fog)
             {
                 rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const,
@@ -4176,6 +4408,12 @@ int main()
                 draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
                 draw_frames != 0 ? (float)flip_us / (float)draw_frames / 1000.0f : 0.0f);
             frames = 0;
+            /* The timing averages are per report window too; resetting only
+             * frames/last_report made these values drift to a cumulative
+             * average after a varied-camera run (STATUS step 62). */
+            draw_us = 0;
+            flip_us = 0;
+            draw_frames = 0;
             last_report = now;
         }
     }

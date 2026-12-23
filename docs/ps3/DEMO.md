@@ -687,3 +687,44 @@ show no missing geometry and the user reports the framerate feels solid.
 
 Replaced by: the engine's `CLevel` sector/portal traversal and `R_dsgraph`
 view culling (`CFrustum`) once `xrEngine`/`xrRender` are ported.
+
+## 24. Terrain diffuse detail (one material, fixed SDK values)
+
+`ps3/demo/shaders/demo.{vcg,fcg}` + `ps3/demo/main.cpp`: the level pass now
+does the R1 `lmap_dt` detail step for the terrain material. The association is
+read from the SDK's `rawdata/textures/terrain/terrain_escape.thm`: type
+`ttTerrain`, `flDiffuseDetail`, `detail_name detail\detail_grnd_grass`,
+`detail_scale 144.0`. The R1 formula (`r1/lmap_dt.vs`, `lmap_dt.ps`,
+`common.h:calc_detail`) is:
+
+    dt_params = (scale, scale, scale, 1 / r__dtex_range), r__dtex_range = 50
+    d      = distance(world, eye) * dt_params.w
+    dtl    = min(d * d, 1)
+    dt_mul = 1 - dtl
+    dt_add = 0.5 * dtl
+    detail = tex2D(s_detail, tc * dt_params.xy) * dt_mul + dt_add
+    final  = (light * base * 2) * detail * 2
+
+The vertex program computes `dt_mul`/`dt_add` per vertex from the world
+position and `eye_position`, exactly like `lmap_dt.vs`; the fragment program
+samples `detailMap` (texture unit 3) and multiplies by `detail * 2`. Materials
+without detail receive `dt_mul = 0, dt_add = 0.5`, so `detail * 2 = 1` (the
+`lmap.ps` result) and the shader skips the detail fetch.
+
+The detail map `detail\detail_grnd_grass` (2048x2048 DXT1, 12 mips, 2,796,216 B
+stored / 4,198,400 B RSX layout, 4.0 MiB) is loaded through `$game_textures$`
+like the sky cube and kept outside `g_textures` so the level texture budget
+line stays comparable. If the file is missing the unit binds the neutral grey
+page, whose 0.5 sample makes the detail factor exactly 1.
+
+Cost: 4.0 MiB RSX memory, one extra sampler unit, two vertex interpolants
+(`TEXCOORD3` UV and `TEXCOORD4` fade) and shader blob growth (vpo 448 -> 736 B,
+fpo 640 -> 848 B). Only `terrain\terrain_escape` is detailed; the SDK maps 207
+of the level's 303 textures to detail textures via `.thm` files (28 distinct
+detail maps), and the other 206 associations need a `.thm` parser/table and
+their own uploads. The detail fades to neutral past 50 m, so the default orbit
+is visually unchanged; the effect is for the close-zoom pad camera.
+
+Replaced by: the engine's `.thm`/`texture_detail` association table,
+`CBlender_Compile`'s `bDetail` path and the full R1 shader set once
+`xrRender` is ported.
