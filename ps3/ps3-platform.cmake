@@ -23,6 +23,17 @@ option(XRAY_PS3_SCREENSHOTS "Enable optional in-demo PNG screenshots on the PS3"
 set(XRAY_PS3_SCREENSHOT_TRIGGER "frame:30" CACHE STRING
     "Comma-separated ps3_demo screenshot triggers: frame:N, time:seconds, degree:degrees")
 
+# Optional debug package upload for ps3_demo (default OFF). When ON, the
+# finalized ps3_demo.gnpdrm.pkg is uploaded over FTP after a successful build
+# and overwrites the package in the PS3's packages folder. See README.md.
+option(XRAY_PS3_PKG_UPLOAD "Upload ps3_demo.gnpdrm.pkg to the PS3 over FTP after building" OFF)
+set(XRAY_PS3_PKG_UPLOAD_HOST "192.168.0.103" CACHE STRING
+    "PS3 FTP host for ps3_demo package upload")
+set(XRAY_PS3_PKG_UPLOAD_PORT "21" CACHE STRING
+    "PS3 FTP port for ps3_demo package upload")
+set(XRAY_PS3_PKG_UPLOAD_DIR "/dev_hdd0/packages" CACHE STRING
+    "PS3 FTP directory for ps3_demo package upload")
+
 # The ppu newlib only declares the POSIX timer API (clock_gettime,
 # CLOCK_MONOTONIC, ...) when the application asks for it - unlike Cygwin/RTEMS
 # nothing is defined by default - so xrCore's Threading/Event.cpp has no
@@ -403,6 +414,27 @@ function(ps3_add_demo)
     endif()
 
     ps3_package_executable(ps3_demo "xrDemo" "DEMO00001")
+
+    if (XRAY_PS3_PKG_UPLOAD)
+        find_program(PS3_UPLOAD_PYTHON NAMES python3)
+        if (NOT PS3_UPLOAD_PYTHON)
+            message(FATAL_ERROR "XRAY_PS3_PKG_UPLOAD=ON requires python3 on the host")
+        endif()
+        get_filename_component(_ps3_repo_root "${PS3_PLATFORM_DIR}/.." ABSOLUTE)
+        set(_ps3_upload_script "${_ps3_repo_root}/tools/ps3-upload-pkg.py")
+        if (NOT EXISTS "${_ps3_upload_script}")
+            message(FATAL_ERROR "ps3 package upload helper not found: ${_ps3_upload_script}")
+        endif()
+        add_custom_command(TARGET ps3_demo POST_BUILD
+            COMMAND "${PS3_UPLOAD_PYTHON}" "${_ps3_upload_script}"
+                    "$<TARGET_FILE_DIR:ps3_demo>/ps3_demo.gnpdrm.pkg"
+                    --host "${XRAY_PS3_PKG_UPLOAD_HOST}"
+                    --port "${XRAY_PS3_PKG_UPLOAD_PORT}"
+                    --remote-dir "${XRAY_PS3_PKG_UPLOAD_DIR}"
+            COMMENT "Uploading ps3_demo.gnpdrm.pkg to ${XRAY_PS3_PKG_UPLOAD_HOST}:${XRAY_PS3_PKG_UPLOAD_DIR} over FTP"
+            VERBATIM
+        )
+    endif()
 endfunction()
 
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
