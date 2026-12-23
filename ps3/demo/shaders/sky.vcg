@@ -8,10 +8,10 @@
 //
 // The PPU folds tan(fov/2) and the aspect ratio into sky_right/sky_up, so the
 // program is one multiply-add. No depth is needed: the caller draws the sky
-// with the depth test and write off, before the level. This is the demo's
-// substitute for the engine's sky box (dxEnvironmentRender.cpp, hbox_verts):
-// the box UVs are also world directions, so sampling the cube with `dir` gives
-// the same lookup.
+// with the depth test and write off, before the level. This replaces the
+// engine's sky box (dxEnvironmentRender.cpp, hbox_verts), but the half-box's
+// UV warp is applied in sky.fcg: a plain cube lookup of this direction would
+// stretch the sky vertically.
 
 void main
 (

@@ -616,29 +616,34 @@ it (or the engine's own LOD/GPU budget allows it).
 ## 22. One R1 sky cube, pinned to `default_weather_09`
 
 `weather_default_09` names `sky\sky_19_cube` (512x512 DXT1, six faces, no mips,
-768 KiB). The demo uploads it as an RSX linear cubemap and draws it first, as
-one full-screen triangle whose vertex program reconstructs the world ray from
-the camera basis and the projection's 60-degree vertical FOV. The fragment
-program is the R1 `sky2` rule for one cube:
+768 KiB; `sky_rotation = 0`). The demo uploads it as an RSX linear cubemap and
+draws it first, as one full-screen triangle whose vertex program reconstructs
+the world ray from the camera basis and the projection's 60-degree vertical FOV.
+The fragment program is the R1 `sky2` rule for one cube, with the engine's
+half-box sky projection:
 
-    sky = sky_color * texCUBE(s_sky0, worldDirection) * 2
+    sky = sky_color * texCUBE(s_sky0, skyDirection) * 2
 
 The file's `sky_color` is `1,1,1`, but `weather_default.ltx` is ShoC-style and
 `CEnvDescriptor::load()` halves it (`Environment_misc.cpp:297-299`), so the
 engine shader sees `0.5,0.5,0.5`; the `*2` then cancels and the sky is exactly
-one cube texture. The direction is taken from the cube lookup the engine's sky
-box would do. Depth test/write are off and the sky is
-not fogged; the level then draws over it. Because a sky now exists, the step-42
-fog workaround (weather colour mixed 50/50 with the dark clear colour and
-reduced to grey) is gone: the level and trees use the weather's real
-`fog_color * 1.1` again.
+one cube texture. `skyDirection` is **not** the raw world ray: OpenXRay's sky
+box (`dxEnvironmentRender.cpp`, `hbox_verts`) is a half box with side-wall
+geometry y `-0.01..+1` carrying cube UV y `-1..+1` and the lower wall y
+`-1..-0.01` carrying UV y `-1.01..-1` (upstream commits `b166e1714` "Sky box
+stretch fix" and `ad6544bca`). The fragment shader intersects the world ray
+with that unit half box and applies the same piecewise-linear UV remap, because
+a plain cube lookup stretches the sky vertically by about 2x. Depth test/write
+are off and the sky is not fogged; the level then draws over it. Because a sky
+now exists, the step-42 fog workaround (weather colour mixed 50/50 with the
+dark clear colour and reduced to grey) is gone: the level and trees use the
+weather's real `fog_color * 1.1` again.
 
 Cost: 768 KiB of RSX memory, one draw and one triangle more than step 49, and
-one cube sample per pixel not covered by the level. The cube is an identity
-upload of the DDS faces (`+X,-X,+Y,-Y,+Z,-Z`); `gcm_sys.h` does not document
-the RSX face order, so the first hardware frame is also the orientation check.
-If it is mirrored, the fix belongs in the sky upload and is a separate
-one-variable run.
+one cube sample plus the half-box remap per pixel not covered by the level
+(the fragment shader grew from 7 to 23 instructions, 112 to 368 bytes of
+microcode). The cube is an identity upload of the DDS faces
+(`+X,-X,+Y,-Y,+Z,-Z`), now confirmed by the hardware corner/region matches.
 
 Faked: one cube and one fixed preset (no second sky texture, no cloud layer,
 no sun/flare, no sky rotation, no HDR/tonemap). The level still uses the demo's

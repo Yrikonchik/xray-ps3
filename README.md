@@ -47,8 +47,8 @@ What the demo does today:
 - Draws MT0/MT2 level visuals and MT7/MT11 trees with the R1 lighting/fog
   formulas derived from the X-Ray SDK, plus alpha-tested foliage and a separate
   transparent pass.
-- Draws the real R1 `sky_19_cube` cubemap with the `sky2` rule, and uses the
-  weather's real fog colour.
+- Draws the real R1 `sky_19_cube` cubemap with the `sky2` rule and the engine's
+  half-box sky UV projection, and uses the weather's real fog colour.
 - Stubs: minimal SDL2, LZO1X-1 compressor/decompressor (LZO 999 is a stub),
   empty OpenAL/Ogg/Vorbis/Theora targets, and the unported engine subsystems.
 

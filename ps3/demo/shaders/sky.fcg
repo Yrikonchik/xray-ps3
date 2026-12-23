@@ -14,9 +14,16 @@
 // The *2 is the R1 sky's own scale, not an exposure control. For a ShoC-style
 // weather section the engine halves the file's sky_color on load
 // (Environment_misc.cpp:297-299), so default_weather_09's 1,1,1 arrives here as
-// 0.5,0.5,0.5 and the *2 cancels: the sky is exactly the cube texture. The
-// direction comes from the full-screen triangle (sky.vcg), which reconstructs
-// the same world ray the engine's sky box would.
+// 0.5,0.5,0.5 and the *2 cancels: the sky is exactly the cube texture.
+//
+// The direction comes from the full-screen triangle (sky.vcg), but X-Ray's
+// sky box is not a plain cube lookup. dxEnvironmentRender.cpp keeps a
+// "half box" (hbox_verts): the side wall above the seam at y = -0.01 spans
+// geometry y -0.01..+1 and carries cube UV y -1..+1; the lower wall y -1..-0.01
+// maps to UV y -1.01..-1. Putting the full cube-face vertical range on the
+// 0..45 degree upper wall is the engine's sky projection; a direct lookup
+// stretches the sky vertically by about 2x. The code below intersects this
+// world ray with the same unit half box and reproduces that UV remap.
 
 void main
 (
@@ -28,6 +35,14 @@ void main
 	out float4 oColor
 )
 {
-	float3 sky = texCUBE(skyMap, direction) * sky_color * 2.0f;
+	float3 d = direction;
+	float ma = max(abs(d.x), max(abs(d.y), abs(d.z)));
+	float3 p = d / ma;
+	float gy = p.y;
+	float mapY = (gy < -0.01f)
+		? -1.01f + (gy + 1.0f) * (0.01f / 0.99f)
+		: -1.0f + (gy + 0.01f) * (2.0f / 1.01f);
+	float3 skyDirection = float3(p.x, mapY, p.z);
+	float3 sky = texCUBE(skyMap, skyDirection) * sky_color * 2.0f;
 	oColor = float4(sky, 1.0f);
 }

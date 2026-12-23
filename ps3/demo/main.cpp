@@ -1533,8 +1533,9 @@ bool init_shaders()
     }
 
     /* PS3-DEMO: 22 - the sky pair. Its vertex program takes only the clip-space
-     * triangle and three camera-basis uniforms; the fragment program samples the
-     * cube with the reconstructed world direction. */
+     * triangle and three camera-basis uniforms; the fragment program intersects
+     * that world ray with the engine's half box and applies its UV warp before
+     * sampling the cube (step 54). */
     g_sky_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(sky_vpo));
     g_sky_fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(sky_fpo));
     rsxVertexProgramGetUCode(g_sky_vpo, &g_sky_vp_ucode, &g_sky_vp_ucode_size);
