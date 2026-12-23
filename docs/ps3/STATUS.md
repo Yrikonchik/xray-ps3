@@ -3973,3 +3973,31 @@ fetched with `tools/ps3-fetch.py`; user confirmed the 440 Hz tone was audible):
 - 600 event blocks written with **0 empty waits**, elapsed **3,195 ms** vs
   expected **3,200 ms** at 48 kHz (confirms the 48 kHz block rate);
 - `audio test passed`, clean exit. No RSX memory used.
+
+## 2026-12-23 - Milestone 6, step 72: host-testable PCM block/ring contract (audio phase 2)
+
+Split the PSL1GHT-free PCM rules out of the libaudio wrapper so the block
+layout, waveform filling and ring/writer behavior can be checked on the host:
+
+- `ps3/audio/ps3_pcm.{h,cpp}`: `PcmLayout` (channels, block count, fixed 256
+  frames), size/offset helpers, `fill_silence`, `scale_block`, `fill_sine`, and
+  `PcmRing` (libaudio-style in-order block writer with wraparound, start/stop,
+  reset counters, and underrun-to-silence counting via a caller filler).
+- `ps3/audio/ps3_audio.h/.cpp`: now `static_assert`s libaudio's
+  `AUDIO_BLOCK_SAMPLES` == `kPcmBlockFrames` and uses `pcm_block_ptr()` for
+  `block_ptr()`; lifecycle wrappers unchanged. `ps3audio` CMake library builds
+  both sources.
+- `tools/audio-selftest.cpp`: host checks for layout sizes (2ch/8 blocks =
+  16,384 B; 8ch/16 blocks = 128 KiB), rejected layouts, interleaved L/R sine
+  layout/continuity/amplitude scaling, block-level `scale_block`, ring write
+  order and wraparound, underrun silence/count, stop refusal and reset
+  behavior. Added to the README host test list and the GitHub host-selftest
+  workflow.
+
+Host verification (`g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio ...`):
+**all checks passed**. PS3 rebuild of `ps3_audio_test` with the split module
+still succeeds: `ps3_audio_test.gnpdrm.pkg` **85,744 B**, `USRDIR/EBOOT.BIN`
+**70,128 B** (the phase-1 hardware-verified package was 84,144 B / 68,528 B;
+no audio behavior changed, only the pure contract moved into its own file).
+Next audio step: choose the `xrSound` integration path after inventorying the
+OpenAL subset used by `SoundRender_CoreA.cpp`/`SoundRender_TargetA.cpp`.

@@ -1,6 +1,5 @@
 #include "ps3_audio.h"
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -62,11 +61,13 @@ s32 wait_event(const Port& port, u32 timeout_us, bool& received)
 
 float* block_ptr(const Port& port, u32 index)
 {
-    if (port.data == nullptr || port.config.channelCount == 0 || port.config.numBlocks == 0)
+    PcmLayout layout;
+    layout.channels = static_cast<u32>(port.config.channelCount);
+    layout.block_count = static_cast<u32>(port.config.numBlocks);
+    layout.block_frames = kBlockFrames;
+    if (port.data == nullptr || !pcm_layout_valid(layout))
         return nullptr;
-    if (index >= port.config.numBlocks)
-        return nullptr;
-    return port.data + static_cast<std::size_t>(index) * port.config.channelCount * kBlockFrames;
+    return pcm_block_ptr(port.data, layout, index);
 }
 
 s32 stop_port(const Port& port)
@@ -92,23 +93,5 @@ s32 destroy_event_queue(const Port& port)
 s32 quit()
 {
     return audioQuit();
-}
-
-void fill_sine(float* block, u32 frames, u32 channels, float frequency_hz, float sample_rate_hz,
-    float amplitude, float& phase)
-{
-    if (block == nullptr || channels == 0 || sample_rate_hz <= 0.0f)
-        return;
-    constexpr float kTwoPi = 2.0f * 3.14159265f;
-    const float step = kTwoPi * frequency_hz / sample_rate_hz;
-    for (u32 frame = 0; frame < frames; ++frame)
-    {
-        const float value = std::sin(phase) * amplitude;
-        for (u32 channel = 0; channel < channels; ++channel)
-            block[frame * channels + channel] = value;
-        phase += step;
-        if (phase >= kTwoPi)
-            phase -= kTwoPi;
-    }
 }
 } // namespace ps3audio
