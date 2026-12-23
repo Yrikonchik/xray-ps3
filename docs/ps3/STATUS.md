@@ -5569,3 +5569,134 @@ automatic orbit for untouched/automated runs.
   `XRAY_PS3_SCREENSHOTS=ON` and `XRAY_PS3_PKG_UPLOAD=ON`; CMake defaults remain
   OFF.
 - Committed on `ps3-demo` as the following code commit (plus this log entry).
+
+## 2026-12-23 - Handoff after step 59 (next session)
+
+State for a fresh session. Work on `ps3-demo`; keep `master` and the `openxray`
+submodule pointer in sync as before.
+
+### Current state
+
+- Public repo: https://github.com/Yrikonchik/xray-ps3 (default branch
+  `ps3-demo`; `master` is the proper-port branch).
+- Fork: https://github.com/Yrikonchik/xray-16, `ps3` branch at **`52056ded3`**
+  (upstream `dev` `2a8e51405` merged in).
+- Branches at this handoff:
+  - `ps3-demo` **`6f8ab6c`** (pushed; this handoff commit is on top of it),
+  - `master` **`624ac74`** (matches `origin/master`),
+  - `ps3-rsx-cgc` **`e38ae1c`** (stub branch for the deferred rsx-cgc migration,
+    matches `origin/ps3-rsx-cgc`; intentionally untouched until migration).
+- All commits use `Yrikonchik <81816814+Yrikonchik@users.noreply.github.com>`.
+- Working tree clean before the handoff commit.
+- Local `build/ps3-openxray5` has the debug options **ON**:
+  - `XRAY_PS3_SCREENSHOTS=ON`, trigger `frame:30,degree:90,degree:180`,
+  - `XRAY_PS3_PKG_UPLOAD=ON` to `192.168.0.103:/dev_hdd0/packages`.
+  - CMake defaults remain OFF; for a public/normal build configure both OFF
+    separately. Current debug package: `ps3_demo.gnpdrm.pkg` **747,952 B**,
+    `USRDIR/EBOOT.BIN` **732,336 B**. (Last default-OFF measurement predates
+    steps 54-59; re-measure for a public package.)
+- Hardware last run (step 59, pad camera): pad init/connected port 0, controls
+  tested and user confirmed directions; debug package above was auto-uploaded.
+  At the closest zoom (radius 0.08 x extent) the whole level/tree set submits
+  ~4,700 draws / 2.19 M triangles and runs 13-20 fps (draw loop 17-32 ms) — no
+  culling/portal traversal yet. Default auto-orbit is unchanged. Step 58 clean
+  run: 2,256 frames / 60 s, best 58.9/59.5 fps, draw loop 3.91-4.06 ms.
+
+### Done (steps 52-59)
+
+- **Step 52:** `tools/ps3-fetch.py` — host FTP log/PNG fetcher from
+  `192.168.0.103:21` (anonymous webMANftpd), default output
+  `<XDG download dir>/xray-ps3-logs` with `history/<timestamp>/` snapshots and
+  `--keep 3` rotation; `--dry-run`, `--self-test`, custom `--remote/--match`.
+  Self-test in `.github/workflows/host-selftests.yml`.
+- **Step 53:** `tools/ps3-upload-pkg.py` — FTP package uploader (`STOR`,
+  verifies remote size) + CMake debug option `XRAY_PS3_PKG_UPLOAD` (default
+  OFF) with `XRAY_PS3_PKG_UPLOAD_HOST/PORT/DIR`; when ON, a POST_BUILD step
+  after `package_finalize` uploads `ps3_demo.gnpdrm.pkg` to
+  `/dev_hdd0/packages`, replacing the old one. Helper self-test in workflow.
+- **Step 54:** sky vertical stretch fixed. `sky.fcg` now applies the R1
+  half-box UV warp from `dxEnvironmentRender.cpp` (`hbox_verts`: upper wall
+  y -0.01..+1 -> UV y -1..+1, lower wall y -1..-0.01 -> UV -1.01..-1; upstream
+  `b166e1714`/`ad6544bca`). Host render matched hardware to 0.33/255. Sky
+  fragment microcode now 368 B (23 instr); tests/PNGs in local history.
+- **Step 55:** `effects\lightplanes` honors SDK `fog(false)` by switching the
+  transparent pass fog plane to `(0,0,0,1)` for those items; log shows
+  `5 unfogged items (857 tris)` and `-> add, non-strict, fog off`.
+- **Step 56:** transparent sorting matches R1 `R_dsgraph`: strict B2F
+  `def_trans*` (shaders.xr Priority 2, Strict sorting 1) back-to-front by
+  distance; non-strict `wallmarkblend`/`lightplanes` (r1 `.s` sorting(2,false))
+  first by SSA (`radius/distSQ`). Log shows 26 non-strict / 142 strict items.
+- **Step 57:** refraction/distortion closed as not exercised by `l01_escape`:
+  all 396 shader entries checked on host, 0 water/distort/refl/anomaly/etc.;
+  only glass is `def_trans/glas_dirt` (strict alpha).
+- **Step 58:** removed bring-up aids: magenta clip-space marker, frame-30
+  framebuffer readback + frustum count, dead cull-probe source/globals, and
+  `flatColour`/`tint` shader uniforms (level fp 544->368 B). `report_framebuffer`
+  is gone; optional screenshots still read `g_color_buffer` directly.
+- **Step 59:** PS3 pad input (`<io/pad.h>`, linked `io`) + controllable orbit
+  camera:
+  - untouched run = old auto-orbit 0.25 rad/s, radius 0.45 x extent, height
+    0.45 x radius, 60 s auto-exit (screenshot/automated runs unchanged);
+  - left stick/D-pad = rotate + height; right stick Y = zoom; L1/L2 out,
+    R1/R2 in; Square toggles auto-orbit; Cross resets; Start exits;
+  - first manual input stops auto-orbit and marks the run interactive (skips
+    60 s timeout); radius clamped 0.08..0.90 x extent, height 0.05..1.50 x
+    radius; pad deadzone 0.18. `ioPadGetData` state kept when `len == 0`;
+    connect/disconnect and 1 Hz axis/camera lines logged.
+- **Tools/state:** local `xray-ps3-logs` folder is default fetch output; history
+  holds the last 3 snapshots. Never commit logs/PNGs or game data. FTP host is
+  `192.168.0.103:21` (webMANftpd; anonymous; FileZilla settings already exist
+  on the PC). PS3 logs/PNGs live in `/dev_hdd0/tmp/` (screenshots named
+  `ps3_demo_<tag>.png`); user runs builds from `/dev_hdd0/packages`.
+- **Toolchain:** still pinned ps3dev `nightly-2026-06-16`, ppu-g++ 7.2.0,
+  PSL1GHT `f649a08`, ps3libraries `b2efde5`. `rsx-cgc` migration deferred to
+  branch `ps3-rsx-cgc`; current cgcomp needs `libCg.so` from Steam runtime via
+  `tools/ps3-shaders.sh`. Never modify `$PS3DEV`.
+
+### Next, in order (suggested)
+
+1. If continuing demo polish, the obvious remaining issue is close-zoom
+   performance: ~4,700 draws / 2.19 M triangles because there is no
+   sector/portal traversal or per-visual MT0 culling (the clamp at 0.08 x
+   extent exposes this). Measure host draw/triangle budget before changing.
+2. Other possible next steps: a real free/player camera (pad input already
+   present), detail/terrain visual work, next milestone subsystems (audio,
+   A-Life, game loop — needs a split plan), or the deferred `ps3-rsx-cgc`
+   toolchain migration on its stub branch.
+3. For visual changes: leave debug screenshots ON locally, build with the
+   upload hook ON, run on PS3, then `tools/ps3-fetch.py`; copy/verify the log
+   and PNGs. Keep public builds with `XRAY_PS3_SCREENSHOTS=OFF` and
+   `XRAY_PS3_PKG_UPLOAD=OFF`.
+
+### Useful commands
+
+```sh
+export PS3DEV=/usr/local/ps3dev PSL1GHT=/usr/local/ps3dev
+
+# Build/package (current local debug cache: screenshots+upload ON)
+cmake --build build/ps3-openxray5 --target ps3_demo -j 8
+pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
+
+# Fetch logs/PNGs from the PS3 (last 3 snapshots kept)
+tools/ps3-fetch.py
+# Manual package upload
+tools/ps3-upload-pkg.py openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg
+
+# Normal/public configure: leave XRAY_PS3_SCREENSHOTS and
+# XRAY_PS3_PKG_UPLOAD OFF (CMake defaults).
+```
+
+### Settled, do not re-open
+
+- Culling: off by step 38 (winding test showed culling buys nothing for the
+  current scene); cull probe removed in step 58.
+- MT11 multi-window LOD is 100 % coarsest at the old orbit; deferred until a
+  closer camera makes it measurable.
+- Tree wind displacement deferred after step-48 A/B; need >=1 px motion.
+- Leaf colour, poplar mip clamp, sky cube orientation and engine half-box sky
+  warp are settled (steps 30-34, 36, 50-54).
+- `lightplanes` fog and strict/non-strict transparent order are settled
+  (steps 55-56); refraction has no input in `l01_escape` (step 57).
+- Host tests: `dds-selftest` 111/0, `geom-selftest` all pass,
+  `screenshot-selftest` all pass, `ps3-fetch.py --self-test` pass,
+  `ps3-upload-pkg.py --self-test` pass.
