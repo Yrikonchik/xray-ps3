@@ -5521,3 +5521,51 @@ were deleted, along with the shader constants that existed for the marker.
 - Committed on `ps3-demo` as `470fc46` (plus this log entry). A local stub
   branch `ps3-rsx-cgc` was created at this head for the later rsx-cgc toolchain
   migration and is intentionally left untouched until that migration starts.
+
+## 2026-12-23 - Step 59: PS3 pad input and a controllable orbit camera
+
+The demo can now be inspected with a PS3 controller while keeping the old
+automatic orbit for untouched/automated runs.
+
+### API and binding (from the installed PSL1GHT headers)
+
+- `<io/pad.h>` (`/usr/local/ps3dev/ppu/include/io/pad.h`):
+  `ioPadInit(7)`, `ioPadGetInfo`, `ioPadGetData`, `ioPadClearBuf`, `ioPadEnd`;
+  `padInfo::status[]`, `padData::len`, `ANA_L_H/ANA_L_V/ANA_R_H/ANA_R_V`
+  (0..255, 128 centred, 0 = up/left), `BTN_*`/`PAD_CTRL_*`.
+- `ioPadGetData` fills `padData` only on a change, so the demo keeps the last
+  report with `len != 0` and clears state on connect/disconnect; the first
+  connected port is used. `-lio` was added to `ps3_demo` in
+  `ps3/ps3-platform.cmake`; pad init failure is non-fatal (old behaviour).
+- Controls: left stick / D-pad = rotate + height; right stick Y / R1,R2 / L1,L2
+  = zoom in/out; Square toggles auto-orbit; Cross resets; Start exits. Deadzone
+  0.18; height factor clamped 0.05..1.50 of orbit radius; radius factor clamped
+  0.08..0.90 of level extent.
+- Default state is unchanged: angle 0, radius 0.45 x extent, height 0.45 x
+  radius, auto-orbit 0.25 rad/s, 60 s auto-exit when the user never touches the
+  controls. Any camera input stops auto-orbit and marks the run interactive
+  (no 60 s timeout); Start exits; Cross resets and re-enables auto-orbit.
+
+### Verification
+
+- Hardware debug run (`ps3_demo.gnpdrm.pkg` **747,952 B**, EBOOT **732,336 B**;
+  uploaded to `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`):
+  - `[ps3] pad: ioPadInit(7) ok, waiting for a controller`
+  - `[ps3] pad: controller connected on port 0`
+  - `[ps3] pad: manual camera control, auto-orbit off`
+  - axis/state lines show Y-up raising height (e.g. `L(129,24) ... height 0.78`),
+    right-stick zoom reaching radius 0.16/0.11/0.08 x extent, left-stick yaw
+    changing angle, height clamped at 0.05, and `Start pressed, exiting`
+    (635 frames). User confirmed the controls feel fine and directions are not
+    reversed.
+  - While inspecting the zoomed-in view, the draw count rose to ~4,700 draws /
+    2.19 M triangles (13-20 fps, draw loop 17-32 ms) because there is still no
+    sector/portal or per-visual MT0 culling; this is an inspection view, not a
+    new default-orbit cost.
+  - The unchanged `frame:30` screenshot still fired during auto-orbit; PNGs
+    fetched with `tools/ps3-fetch.py` show the clean scene (no marker).
+- `docs/ps3/DEMO.md` entry 5 updated from fixed orbit to the controllable
+  auto-orbit camera. Local `build/ps3-openxray5` keeps
+  `XRAY_PS3_SCREENSHOTS=ON` and `XRAY_PS3_PKG_UPLOAD=ON`; CMake defaults remain
+  OFF.
+- Committed on `ps3-demo` as the following code commit (plus this log entry).
