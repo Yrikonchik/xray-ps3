@@ -9,9 +9,11 @@
 #   SDL2::SDL2  - ps3/sdl  (PS3-STUB, the subset xrCore compiles against)
 #   LZO::LZO    - ps3/lzo  (PS3-STUB, always fails)
 #   ps3audio    - ps3/audio (raw PCM sink over PSL1GHT libaudio)
+#   Ogg::Ogg, Vorbis::Vorbis, Vorbis::VorbisFile - ps3libraries portlibs
+#     under $PS3DEV/portlibs/ppu
 #
 # Still missing (configure fails on them today):
-#   OpenAL::OpenAL          - needed by xrEngine and xrSound
+#   OpenAL::OpenAL          - needed by xrEngine; xrSound uses the PS3 backend
 #
 # Every stub is marked "PS3-STUB:" in its source.
 
@@ -128,25 +130,42 @@ target_compile_options(ps3audio PRIVATE -Wall -Wextra)
 target_link_libraries(ps3audio PUBLIC audio lv2 m)
 
 # --- OpenAL / Ogg / Vorbis / Theora ---------------------------------------
-# PS3-STUB: declared only so CMake can generate. xrSound and xrEngine will not
-# compile (let alone link) until these have real backends; nothing that depends
-# on them is part of the xrCore milestone.
+# OpenAL::OpenAL is still a PS3-STUB; Option B will use a PS3 xrSound backend
+# over ps3audio instead of implementing these symbols. Ogg/Vorbis are the real
+# ps3libraries portlibs already installed under $PS3DEV/portlibs/ppu.
 add_library(ps3openal INTERFACE)
 add_library(OpenAL::OpenAL ALIAS ps3openal)
 
+set(PS3_PORTLIBS_DIR "${PS3DEV}/portlibs/ppu" CACHE PATH "PS3 portlibs prefix (Ogg/Vorbis)")
+foreach(_ps3_library ogg vorbis vorbisfile)
+    if (NOT EXISTS "${PS3_PORTLIBS_DIR}/lib/lib${_ps3_library}.a")
+        message(FATAL_ERROR "PS3 portlibs library missing: ${PS3_PORTLIBS_DIR}/lib/lib${_ps3_library}.a")
+    endif()
+endforeach()
+foreach(_ps3_header ogg/ogg.h vorbis/vorbisfile.h)
+    if (NOT EXISTS "${PS3_PORTLIBS_DIR}/include/${_ps3_header}")
+        message(FATAL_ERROR "PS3 portlibs header missing: ${PS3_PORTLIBS_DIR}/include/${_ps3_header}")
+    endif()
+endforeach()
+
 add_library(ps3ogg INTERFACE)
+target_include_directories(ps3ogg INTERFACE "${PS3_PORTLIBS_DIR}/include")
+target_link_libraries(ps3ogg INTERFACE "${PS3_PORTLIBS_DIR}/lib/libogg.a")
 add_library(Ogg::Ogg ALIAS ps3ogg)
 
 add_library(ps3vorbis INTERFACE)
+target_link_libraries(ps3vorbis INTERFACE "${PS3_PORTLIBS_DIR}/lib/libvorbis.a" ps3ogg)
 add_library(Vorbis::Vorbis ALIAS ps3vorbis)
-add_library(Vorbis::VorbisFile ALIAS ps3vorbis)
 
+add_library(ps3vorbisfile INTERFACE)
+target_link_libraries(ps3vorbisfile INTERFACE "${PS3_PORTLIBS_DIR}/lib/libvorbisfile.a" ps3vorbis)
+add_library(Vorbis::VorbisFile ALIAS ps3vorbisfile)
 
 add_library(ps3theora INTERFACE)
 add_library(Theora::Theora ALIAS ps3theora)
 
-message(STATUS "PS3 platform libraries: SDL2::SDL2, LZO::LZO (PS3-STUB); "
-               "OpenAL::OpenAL, Ogg::Ogg, Vorbis::Vorbis, Theora::Theora (empty stubs)")
+message(STATUS "PS3 platform libraries: SDL2::SDL2, LZO::LZO, OpenAL::OpenAL (PS3-STUB); "
+               "Ogg/Vorbis from ${PS3_PORTLIBS_DIR}; Theora::Theora (empty stub)")
 
 # --- PS3 packaging ---------------------------------------------------------
 # Packages a PS3 executable the way PSL1GHT's ppu_rules does:
