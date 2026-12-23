@@ -112,7 +112,11 @@ struct MixContext
 {
     ps3audio::PcmVoice* voice = nullptr;
     float source_float[kSourceFrames] = {};
-    std::uint8_t source_pcm[kSourceFrames * 2] = {};
+    // Two blocks: PcmVoice reads the last frame of the old block in set_block()
+    // to carry interpolation into the new block, so the old buffer must not be
+    // overwritten before set_block() returns.
+    std::uint8_t source_pcm[2][kSourceFrames * 2] = {};
+    u32 source_buffer = 0;
     float phase = 0.0f;
     u32 source_blocks_fed = 0;
 };
@@ -129,11 +133,13 @@ bool mix_filler(float* block, const ps3audio::PcmLayout& layout, void* user)
     {
         if (context.voice->needs_input())
         {
+            const u32 next_buffer = context.source_buffer ^ 1u;
             ps3audio::fill_sine(context.source_float, kSourceFrames, 1, kFrequencyHz, kSourceRate,
                 kSourceAmplitude, context.phase);
-            pack_pcm16_le(context.source_float, kSourceFrames, context.source_pcm);
-            if (!context.voice->set_block(context.source_pcm, kSourceFrames))
+            pack_pcm16_le(context.source_float, kSourceFrames, context.source_pcm[next_buffer]);
+            if (!context.voice->set_block(context.source_pcm[next_buffer], kSourceFrames))
                 return false;
+            context.source_buffer = next_buffer;
             ++context.source_blocks_fed;
         }
         const std::size_t mixed = context.voice->mix(block + produced * ps3audio::kSinkChannels,

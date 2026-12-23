@@ -6582,3 +6582,24 @@ Build check on `master`: `ps3_audio_mix_test` builds and packages;
 `ps3_audio_mix_test.gnpdrm.pkg` **88,752 B**, `USRDIR/EBOOT.BIN` **73,136 B**.
 Hardware run is pending (upload/run, confirm tone and log event/underrun
 counters).
+
+## 2026-12-23 - Step 74a: fix mixer-test fuzz (source buffer reused before set_block)
+
+First hardware run (snapshot 20:46:57): all libaudio calls returned 0, 600 event
+blocks, **0 empty waits, 0 write failures, 0 underruns**, 153 source blocks fed,
+3,196 ms vs expected 3,200 ms; the tone was audible but the user reported a
+slight fuzz/buzz that the phase-1 48 kHz test did not have.
+
+Cause: `mix_main.cpp` reused one `source_pcm` buffer for every generated source
+block. It wrote the next block's bytes **before** calling `PcmVoice::set_block`,
+and `set_block` reads the old block's last frame to carry interpolation into the
+new block; it therefore read the new block's last frame instead, producing a
+discontinuity at every 512-frame source block boundary (~21 ms). The host
+selftest used two distinct block arrays, so it did not catch the caller-side
+buffer reuse.
+
+Fix: double-buffer the source blocks (`source_pcm[2]`) in `mix_main.cpp` and
+document the ownership rule in `ps3_mix.h` (the old block must remain valid
+until `set_block()` returns). Rebuilt package **88,816 B**,
+`USRDIR/EBOOT.BIN` **73,200 B**; host `audio-selftest` all checks passed.
+Hardware retest is pending.
