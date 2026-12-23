@@ -5954,3 +5954,34 @@ Host measurement against the SDK table and the demo's 303 used textures:
   tree pass does not sample detail yet, so step 66 uploads only the 26
   level-pass maps and leaves tree detail for a later step.
 - `geom-selftest`: all checks pass.
+
+## 2026-12-23 - Milestone 6, step 66: generic diffuse detail from textures.ltx
+
+`ps3/demo/main.cpp` now reads `$game_textures$/textures.ltx` at level load
+(`load_detail_associations`), builds the per-shader `detail_texture`/scale
+arrays from the shared parser, and uploads the detail maps for the MT0/MT2
+shader entries that carry a diffuse association. `Draw` and `TransparentItem`
+carry `detail_texture` + `detail_scale` instead of the terrain boolean; the
+draw loop binds the unit-3 map and updates `detail_params` when the material
+changes. If `textures.ltx` is missing the built-in terrain association
+(`terrain\terrain_escape` -> `detail\detail_grnd_grass`, scale 144) is seeded
+so the terrain detail path still works; a missing detail texture binds the
+neutral page (factor exactly 1). Tree detail (`trees_det1/2`, 6 associations)
+is deliberately left for later because the tree pass has its own shader pair.
+
+- Host/selftest fix: ppu-g++ 7.2.0's libstdc++ lacks `std::strtof`; the parser
+  uses `std::strtod` instead (host `geom-selftest` still passes).
+- Debug package: `ps3_demo.gnpdrm.pkg` **762,096 B** (+11,072 B over step 64),
+  `USRDIR/EBOOT.BIN` **746,480 B** (+11,072 B); auto-uploaded to
+  `/dev_hdd0/packages/ps3_demo.gnpdrm.pkg`.
+- New logs to check on the next run:
+  - `detail: textures.ltx parsed, N diffuse associations`
+  - one `detail: <path> ... RSX offset ...` line per uploaded detail map
+  - `detail: 26/26 detail textures uploaded for N of 396 level shader entries
+    (15018 KiB RSX), 0 missing`
+  - `detail: N of 751 level draws carry a diffuse detail association`
+  - `detail: demo fade range 483.5 m ...`
+- Hardware check pending: default orbit should stay 59.9 fps, close zoom should
+  show detail on concrete/metal/wood/brick/stucco/props as well as terrain, and
+  memory should stay within the 256 MiB RSX budget (existing ~166 MiB + ~10.7
+  MiB new detail maps).

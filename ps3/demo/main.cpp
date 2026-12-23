@@ -254,15 +254,6 @@ bool material_strict_sort(const std::string& name)
     return false;
 }
 
-/* PS3-DEMO: 24 - the one terrain texture description the demo applies. Every
- * terrain shader entry (levels\escape_grass / escape_asfalt / escape_sand /
- * escape_asfalt_noblend) names the same base texture terrain\terrain_escape,
- * whose .thm carries the diffuse detail association above. */
-bool material_detail(const std::string& entry)
-{
-    return ps3geom::base_texture_name(entry) == "terrain\\terrain_escape";
-}
-
 /* Defined below; set_blend_mode is only called from the draw loop. */
 extern gcmContextData* g_context;
 
@@ -330,10 +321,7 @@ constexpr float kTreeMaxDistance = 2000.0f;
  * blender; without a shader library the demo reads the level's shader name. */
 constexpr float kAlphaTestRef = 0.5f;
 
-/* PS3-DEMO: 24 - terrain diffuse detail. Derived from the SDK texture
- * description for terrain\terrain_escape (rawdata/textures/terrain/
- * terrain_escape.thm): ttTerrain, flDiffuseDetail set, detail_name
- * detail\detail_grnd_grass, detail_scale 144.0. The R1 detail pass
+/* PS3-DEMO: 24 - diffuse detail (DEMO.md 24). The R1 detail pass
  * (r1/lmap_dt.vs + lmap_dt.ps + r1/common.h:calc_detail) is:
  *
  *   dt_params = (scale, scale, scale, 1 / r__dtex_range)
@@ -346,24 +334,25 @@ constexpr float kAlphaTestRef = 0.5f;
  *   final  = (light * base * 2) * detail * 2
  *
  * The non-detail lmap.ps path is the same with dt_mul = 0 and dt_add = 0.5
- * (detail * 2 = 1). The detail UV is the unpacked base UV times the scale;
- * the vertex program computes the distance/fade terms per vertex, like
- * lmap_dt.vs. Only terrain\terrain_escape gets the detail map here; the rest
- * of the level's 207 detail-associated textures wait for the .thm parser.
+ * (detail * 2 = 1). The scale and detail map come from the texture's
+ * textures.ltx association (step 65/66; the SDK `.thm` files carry the same
+ * data). The terrain fallback is used only if textures.ltx is missing:
+ * terrain\terrain_escape -> detail\detail_grnd_grass, scale 144 (step 63).
  *
- * The engine range 50 m is tuned for a ~1.7 m player eye. The demo orbit's
- * closest eye is ~10-35 m above the terrain and the visible ground is mostly
- * 60-1000 m away (host terrain-vertex probe, STATUS step 64), so with 50 m
- * the detail was invisible on the pad camera. Like the fog distance (DEMO.md 19)
- * the demo scales it: 0.2 x the level extent (~484 m for l01_escape), which
- * leaves the 0.45 orbit (nearest terrain ~863 m) completely neutral. */
-constexpr const char* kDetailTextureName = "detail\\detail_grnd_grass";
-constexpr float kDetailScale = 144.0f;
+ * The engine range 50 m is tuned for a ~1.7 m player eye; the demo scales it
+ * to 0.2 x the level extent (~484 m for l01_escape), like the fog distance
+ * (DEMO.md 19), so the orbit camera sees detail while the default orbit
+ * stays neutral. */
+constexpr const char* kTerrainDetailBase = "terrain\\terrain_escape";
+constexpr const char* kTerrainDetailTexture = "detail\\detail_grnd_grass";
+constexpr float kTerrainDetailScale = 144.0f;
 constexpr float kDetailEngineRange = 50.0f;
 constexpr float kDetailRangeFactor = 0.2f;
 
 /* PS3-DEMO: 24 - 1 / detail fade range, set after the demo extent is known. */
 float g_detail_inv_range = 1.0f / kDetailEngineRange;
+
+constexpr u32 kNoTexture = 0xffffffffu;
 
 /* PS3-DEMO: 18 - the flora lighting environment (STATUS step 39).
  *
@@ -1343,7 +1332,10 @@ struct Draw
     BlendMode blend = BlendMode::opaque; // PS3-DEMO: 20 - R1 blend mode of the material
     bool fog = true;             // PS3-DEMO: 23 - false for effects_lightplanes (SDK fog(false))
     bool strict_sort = false;    // PS3-DEMO: 20 - mapSorted back-to-front vs non-strict group
-    bool detail = false;         // PS3-DEMO: 24 - terrain detail pass (entry 24)
+    /* PS3-DEMO: 24 - diffuse detail association (entry 24): index into
+     * g_detail_textures, or kNoTexture; scale is dt_params.xy. */
+    u32 detail_texture = kNoTexture;
+    float detail_scale = 0.0f;
 };
 
 /* PS3-DEMO: 20 - one transparent item in the per-frame back-to-front pass. MT0
@@ -1361,7 +1353,8 @@ struct TransparentItem
     BlendMode blend;
     bool fog;
     bool strict_sort;
-    bool detail; // PS3-DEMO: 24 - terrain detail pass (entry 24)
+    u32 detail_texture; // PS3-DEMO: 24 - detail association of the material
+    float detail_scale;
     float distance_sq;
     float ssa; // PS3-DEMO: 20 - engine's radius / distSQ, for non-strict ordering
 };
@@ -1399,8 +1392,6 @@ void apply_lod_window(const Draw& draw, const float eye[3],
 
 /* --- textures ----------------------------------------------------------- */
 
-constexpr u32 kNoTexture = 0xffffffffu;
-
 struct Texture
 {
     u32 offset = 0;   // RSX memory offset of level 0
@@ -1432,11 +1423,11 @@ Texture g_sky_texture;
 bool g_sky_ready = false;
 u32 g_sky_vertex_offset = 0;
 
-/* PS3-DEMO: 24 - the terrain detail map (2048x2048 DXT1, 12 mips). Like the
- * sky it is outside g_textures so the level's texture budget line stays
- * comparable; it is bound to the shader's detailMap unit every frame. */
-Texture g_detail_texture;
-bool g_detail_ready = false;
+/* PS3-DEMO: 24 - the diffuse detail maps (textures.ltx associations). Like
+ * the sky they live outside g_textures so the level's texture budget line
+ * stays comparable; Draw::detail_texture indexes this vector and the draw loop
+ * binds the one the current material needs to the shader's detailMap unit. */
+std::vector<Texture> g_detail_textures;
 
 /* A 128-grey page for draws whose material has no lightmap. */
 u32 g_neutral_lightmap = kNoTexture;
@@ -1489,7 +1480,7 @@ u32 g_fp_ucode_size = 0;
 void* g_fp_ucode = nullptr;
 rsxProgramConst* g_alpha_test_const = nullptr;
 rsxProgramConst* g_fog_colour_const = nullptr;
-/* PS3-DEMO: 24 - level-pass terrain detail inputs and the 4th sampler unit. */
+/* PS3-DEMO: 24 - level-pass diffuse detail inputs and the 4th sampler unit. */
 rsxProgramConst* g_eye_position_const = nullptr;
 rsxProgramConst* g_detail_params_const = nullptr;
 u8 g_detail_unit = 0;
@@ -2417,21 +2408,55 @@ bool upload_sky()
     return true;
 }
 
-/* PS3-DEMO: 24 - terrain detail map. The terrain .thm names
- * detail\detail_grnd_grass (2048x2048 DXT1, 12 mips); it is loaded through the
- * same game filesystem as the sky cube and kept outside g_textures so the
- * level's texture budget stays comparable. A missing file leaves
- * g_detail_ready false and the draw path binds the neutral grey page (which
- * makes the detail factor exactly 1, the non-detail lmap.ps result). */
-bool upload_detail_texture()
+/* PS3-DEMO: 24 - reads the engine's textures.ltx [association] table from
+ * $game_textures$ through the same filesystem as the textures. The terrain
+ * association is always seeded as a fallback so a missing textures.ltx leaves
+ * the step-63/64 terrain detail working and disables the rest cleanly. */
+bool load_detail_associations(std::map<std::string, ps3geom::DetailAssociation>& out)
+{
+    bool parsed = false;
+    IReader* reader = FS.r_open("$game_textures$", "textures.ltx");
+    if (reader == nullptr)
+    {
+        emit("[ps3] detail: $game_textures$/textures.ltx is missing; only the built-in terrain detail is used\n");
+    }
+    else
+    {
+        std::string error;
+        parsed = ps3geom::parse_detail_associations(
+            static_cast<const char*>(reader->pointer()), static_cast<std::size_t>(reader->length()), out, &error);
+        FS.r_close(reader);
+        if (parsed)
+            emit("[ps3] detail: textures.ltx parsed, %lu diffuse associations\n", (unsigned long)out.size());
+        else
+            emit("[ps3] detail: textures.ltx parse failed (%s); only the built-in terrain detail is used\n",
+                error.c_str());
+    }
+
+    const std::string terrain_key = ps3geom::normalize_texture_name(kTerrainDetailBase);
+    if (out.find(terrain_key) == out.end())
+    {
+        ps3geom::DetailAssociation fallback;
+        fallback.detail = ps3geom::normalize_texture_name(kTerrainDetailTexture);
+        fallback.scale = kTerrainDetailScale;
+        out[terrain_key] = fallback;
+        emit("[ps3] detail: added the built-in terrain detail fallback\n");
+    }
+    return parsed;
+}
+
+/* Loads one detail DDS into g_detail_textures' style Texture record. The same
+ * PSL1GHT-free DDS parser/chain layout as the level textures is used; a
+ * missing or malformed map only skips that detail texture. */
+bool load_detail_texture(const std::string& name, Texture& out, std::size_t& rsx_bytes)
 {
     std::string alias;
     std::string path;
-    ps3geom::texture_path_for(kDetailTextureName, kLevelDirName, alias, path);
+    ps3geom::texture_path_for(name, kLevelDirName, alias, path);
     CStreamReader* stream = FS.rs_open(alias.c_str(), path.c_str());
     if (stream == nullptr)
     {
-        emit("[ps3] detail: %s is missing (tried %s)\n", kDetailTextureName, path.c_str());
+        emit("[ps3] detail: %s is missing (tried %s)\n", name.c_str(), path.c_str());
         return false;
     }
 
@@ -2516,7 +2541,7 @@ bool upload_detail_texture()
         return false;
     }
 
-    void* memory = gpu_alloc(layout.total, "terrain detail");
+    void* memory = gpu_alloc(layout.total, "detail texture");
     if (memory == nullptr)
     {
         free(staging);
@@ -2541,16 +2566,98 @@ bool upload_detail_texture()
     detail.max_lod = (u16)(layout.level_count - 1);
     detail.alias = alias;
     detail.path = path;
-    g_detail_texture = detail;
-    g_detail_ready = true;
-    rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
-    emit("[ps3] detail: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, RSX offset %u, "
-         "scale %.0f, engine range %.0f m (%s)\n",
+    out = detail;
+    rsx_bytes = layout.total;
+    emit("[ps3] detail: %s %ux%u %s, %u mips, %lu bytes (%lu stored), pitch %lu, RSX offset %u (%s)\n",
         path.c_str(), (unsigned)header.width, (unsigned)header.height, ps3tex::format_name(header.format),
         (unsigned)detail.mip_count, (unsigned long)layout.total, (unsigned long)layout.dds_total,
-        (unsigned long)layout.pitch, (unsigned)detail.offset, kDetailScale, kDetailEngineRange,
-        alias.c_str());
+        (unsigned long)layout.pitch, (unsigned)detail.offset, alias.c_str());
     return true;
+}
+
+/* Uploads every detail map named by a diffuse association of a shader entry
+ * the level pass uses (MT0/MT2). The tree pass uses its own shader pair and
+ * does not sample detail yet, so tree detail maps stay unloaded (step 65). */
+bool upload_detail_textures(const ps3geom::Level& level,
+    const std::map<std::string, ps3geom::DetailAssociation>& associations,
+    std::vector<u32>& shader_detail, std::vector<float>& shader_detail_scale)
+{
+    shader_detail.assign(level.shaders.size(), kNoTexture);
+    shader_detail_scale.assign(level.shaders.size(), 0.0f);
+    g_detail_textures.clear();
+
+    std::vector<bool> used(level.shaders.size(), false);
+    for (const ps3geom::Visual& visual : level.visuals)
+    {
+        if (!visual.has_container || visual.shader_id >= used.size())
+            continue;
+        if (visual.type == kNormalType || visual.type == kProgressiveType)
+            used[visual.shader_id] = true;
+    }
+
+    std::vector<std::string> shader_detail_name(level.shaders.size());
+    for (std::size_t shader = 0; shader < level.shaders.size(); ++shader)
+    {
+        if (!used[shader])
+            continue;
+        const std::string base =
+            ps3geom::normalize_texture_name(ps3geom::base_texture_name(level.shaders[shader]));
+        if (base.empty())
+            continue;
+        const auto found = associations.find(base);
+        if (found == associations.end())
+            continue;
+        shader_detail_name[shader] = found->second.detail;
+        shader_detail_scale[shader] = found->second.scale;
+    }
+
+    std::vector<std::string> detail_names;
+    for (const std::string& name : shader_detail_name)
+        if (!name.empty() && std::find(detail_names.begin(), detail_names.end(), name) == detail_names.end())
+            detail_names.push_back(name);
+    std::sort(detail_names.begin(), detail_names.end());
+
+    std::map<std::string, u32> detail_slots;
+    std::size_t total_bytes = 0;
+    unsigned missing = 0;
+    for (std::size_t i = 0; i < detail_names.size(); ++i)
+    {
+        Texture texture;
+        std::size_t bytes = 0;
+        if (!load_detail_texture(detail_names[i], texture, bytes))
+        {
+            ++missing;
+            continue;
+        }
+        const u32 index = (u32)g_detail_textures.size();
+        g_detail_textures.push_back(texture);
+        detail_slots[detail_names[i]] = index;
+        total_bytes += bytes;
+    }
+    if (!g_detail_textures.empty())
+        rsxInvalidateTextureCache(g_context, GCM_INVALIDATE_TEXTURE);
+
+    std::size_t detailed_shaders = 0;
+    for (std::size_t shader = 0; shader < level.shaders.size(); ++shader)
+    {
+        if (shader_detail_name[shader].empty())
+            continue;
+        const auto slot = detail_slots.find(shader_detail_name[shader]);
+        if (slot == detail_slots.end())
+        {
+            shader_detail_scale[shader] = 0.0f;
+            continue;
+        }
+        shader_detail[shader] = slot->second;
+        ++detailed_shaders;
+    }
+
+    emit("[ps3] detail: %lu/%lu detail textures uploaded for %lu of %lu level shader entries "
+         "(%lu KiB RSX), %u missing\n",
+        (unsigned long)g_detail_textures.size(), (unsigned long)detail_names.size(),
+        (unsigned long)detailed_shaders, (unsigned long)level.shaders.size(),
+        (unsigned long)(total_bytes / 1024), missing);
+    return !g_detail_textures.empty();
 }
 
 /* Describes and binds one texture to a fragment program sampler unit. Split
@@ -3209,11 +3316,16 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         return false;
     report_memory("after textures");
 
-    /* PS3-DEMO: 24 - the terrain detail map is optional like the sky: if it is
-     * missing the neutral page makes the detail factor exactly 1. */
-    trace("detail: uploading the terrain detail texture");
-    if (!upload_detail_texture())
-        emit("[ps3] detail: not drawn, terrain keeps the non-detail level pass\n");
+    /* PS3-DEMO: 24 - texture associations and their detail maps (optional like
+     * the sky: a missing map leaves the neutral page, whose 0.5 sample makes
+     * the detail factor exactly 1, the non-detail lmap.ps result). */
+    trace("detail: loading textures.ltx associations and uploading detail maps");
+    std::map<std::string, ps3geom::DetailAssociation> detail_associations;
+    load_detail_associations(detail_associations);
+    std::vector<u32> shader_detail;
+    std::vector<float> shader_detail_scale;
+    if (!upload_detail_textures(level, detail_associations, shader_detail, shader_detail_scale))
+        emit("[ps3] detail: no detail map uploaded, level keeps the non-detail pass\n");
     report_memory("after detail");
 
     /* PS3-DEMO: 22 - the sky is an addition, not a dependency: if the cube is
@@ -3284,8 +3396,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                         material_fog(level.shaders[source.shader_id]) : true;
                     draw.strict_sort = source.shader_id < level.shaders.size() &&
                         material_strict_sort(level.shaders[source.shader_id]);
-                    draw.detail = source.shader_id < level.shaders.size() &&
-                        material_detail(level.shaders[source.shader_id]);
+                    draw.detail_texture = source.shader_id < shader_detail.size() ?
+                        shader_detail[source.shader_id] : kNoTexture;
+                    draw.detail_scale = source.shader_id < shader_detail_scale.size() ?
+                        shader_detail_scale[source.shader_id] : 0.0f;
                     groups[group].draws.push_back(draw);
                     /* At full detail; the frame's actual count is logged per frame. */
                     groups[group].triangle_count += range.i_count / 3;
@@ -3316,8 +3430,10 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
                 material_fog(level.shaders[source.shader_id]) : true;
             draw.strict_sort = source.shader_id < level.shaders.size() &&
                 material_strict_sort(level.shaders[source.shader_id]);
-            draw.detail = source.shader_id < level.shaders.size() &&
-                material_detail(level.shaders[source.shader_id]);
+            draw.detail_texture = source.shader_id < shader_detail.size() ?
+                shader_detail[source.shader_id] : kNoTexture;
+            draw.detail_scale = source.shader_id < shader_detail_scale.size() ?
+                shader_detail_scale[source.shader_id] : 0.0f;
             /* PS3-DEMO: 14 - the group's ranges, for the per-visual SSA test. They
              * are appended in the order the merge built them (dst_index order), so
              * consecutive survivors coalesce into one draw. */
@@ -3528,7 +3644,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
         }
     }
 
-    /* PS3-DEMO: 24 - how many level draws carry the terrain detail flag. */
+    /* PS3-DEMO: 24 - how many level draws carry a diffuse detail association. */
     {
         u32 detail_draws = 0;
         u32 all_draws = 0;
@@ -3536,9 +3652,9 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             for (const Draw& draw : group.draws)
             {
                 ++all_draws;
-                detail_draws += draw.detail ? 1u : 0u;
+                detail_draws += draw.detail_texture != kNoTexture ? 1u : 0u;
             }
-        emit("[ps3] detail: %lu of %lu level draws use the terrain detail pass\n",
+        emit("[ps3] detail: %lu of %lu level draws carry a diffuse detail association\n",
             (unsigned long)detail_draws, (unsigned long)all_draws);
     }
 
@@ -3657,17 +3773,16 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     rsxSetVertexProgramParameter(g_context, g_vpo, g_mvp_const, view_projection.m);
     rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const, fog_plane);
     const float fog_colour[4] = {kFogColour[0], kFogColour[1], kFogColour[2], 1.0f};
-    /* PS3-DEMO: 24 - terrain detail constants (entry 24). detail_params = scale,
+    /* PS3-DEMO: 24 - diffuse detail constants (entry 24). detail_params = scale,
      * scale, enabled, 1 / r__dtex_range; the vertex program computes the R1
      * calc_detail fade from eye_position and the world position. */
     const float eye_position[4] = {eye[0], eye[1], eye[2], 1.0f};
-    const float detail_off[4] = {kDetailScale, kDetailScale, 0.0f, g_detail_inv_range};
-    const float detail_on[4] = {kDetailScale, kDetailScale, 1.0f, g_detail_inv_range};
     rsxSetVertexProgramParameter(g_context, g_vpo, g_eye_position_const, eye_position);
 
     u32 bound_texture = kNoTexture;
     u32 bound_sun = kNoTexture;
     u32 bound_hemi = kNoTexture;
+    u32 bound_detail = kNoTexture;
     g_frame_binds = 0;
     g_frame_draws = 0;
     g_frame_triangles = 0;
@@ -3675,11 +3790,32 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     g_frame_discarded = 0;
     g_frame_frustum_culled = 0;
     g_frame_cut = 0;
-    /* Bind the detail map once per frame: a missing detail texture falls back to
-     * the neutral grey page, whose 0.5 sample makes the detail factor exactly 1
-     * (the non-detail lmap.ps result). */
-    bind_texture_data(g_detail_ready ? g_detail_texture : g_textures[g_neutral_lightmap], g_detail_unit,
-        GCM_TEXTURE_REPEAT);
+
+    int detail_state_texture = -2;
+    float detail_state_scale = 0.0f;
+    const auto set_detail_state = [&](u32 texture, float scale, int& state_texture, float& state_scale) {
+        if ((int)texture == state_texture && scale == state_scale)
+            return;
+        const bool enabled = texture != kNoTexture && texture < g_detail_textures.size();
+        const float detail_scale = enabled ? scale : 1.0f;
+        const float params[4] = {detail_scale, detail_scale, enabled ? 1.0f : 0.0f, g_detail_inv_range};
+        rsxSetVertexProgramParameter(g_context, g_vpo, g_detail_params_const, params);
+        state_texture = (int)texture;
+        state_scale = scale;
+    };
+    const auto bind_detail_map = [&](u32 texture, u32& bound) {
+        if (texture == bound)
+            return;
+        if (texture < g_detail_textures.size())
+            bind_texture_data(g_detail_textures[texture], g_detail_unit, GCM_TEXTURE_REPEAT);
+        else
+            bind_texture(g_neutral_lightmap, g_detail_unit, GCM_TEXTURE_REPEAT);
+        bound = texture;
+        ++g_frame_binds;
+    };
+    /* Bind the neutral page once at frame start: a non-detail draw or a missing
+     * detail map evaluates to 1, and the first detailed draw switches the map. */
+    bind_texture(g_neutral_lightmap, g_detail_unit, GCM_TEXTURE_REPEAT);
     ++g_frame_binds;
 
     /* PS3-DEMO: 22 - the sky is one draw before the level. It loads its own
@@ -3706,7 +3842,6 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     const auto outside_view = [&frustum](const float center[3], float radius) {
         return ps3geom::frustum_sphere_outside(frustum, center, radius);
     };
-    int detail_state = -1;
     for (u32 group = 0; group < groups.size(); ++group)
     {
         const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -3757,13 +3892,10 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                     continue;
                 }
             }
-            /* PS3-DEMO: 24 - switch the terrain detail pass (entry 24). */
-            if ((int)draw.detail != detail_state)
-            {
-                rsxSetVertexProgramParameter(g_context, g_vpo, g_detail_params_const,
-                    draw.detail ? detail_on : detail_off);
-                detail_state = draw.detail ? 1 : 0;
-            }
+            /* PS3-DEMO: 24 - switch the material's detail map/scale. */
+            set_detail_state(draw.detail_texture, draw.detail_scale, detail_state_texture,
+                detail_state_scale);
+            bind_detail_map(draw.detail_texture, bound_detail);
             /* A shader entry with no resolved texture (DEMO.md 10) samples
              * texture 0 rather than leaving the unit disabled. */
             const u32 wanted = draw.texture_index == kNoTexture ? 0u : draw.texture_index;
@@ -4013,7 +4145,8 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 item.blend = draw.blend;
                 item.fog = draw.fog;
                 item.strict_sort = draw.strict_sort;
-                item.detail = draw.detail;
+                item.detail_texture = draw.detail_texture;
+                item.detail_scale = draw.detail_scale;
                 item.distance_sq = distance_sq;
                 item.ssa = radius / (distance_sq + 1.0e-6f);
                 transparent.push_back(item);
@@ -4065,21 +4198,22 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         bound_texture = kNoTexture;
         bound_sun = kNoTexture;
         bound_hemi = kNoTexture;
+        /* The tree pass may have left any detail map bound; force the first
+         * transparent item to bind its own unit-3 state. */
+        bound_detail = 0xfffffffeu;
+        detail_state_texture = -2;
+        detail_state_scale = 0.0f;
         std::uint32_t loaded_group = 0xffffffffu;
         BlendMode current_blend = BlendMode::opaque;
         bool current_fog = true;
         const float no_fog_plane[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-        int item_detail_state = -1;
 
         for (const TransparentItem& item : transparent)
         {
-            /* PS3-DEMO: 24 - terrain detail state for the transparent item. */
-            if ((int)item.detail != item_detail_state)
-            {
-                rsxSetVertexProgramParameter(g_context, g_vpo, g_detail_params_const,
-                    item.detail ? detail_on : detail_off);
-                item_detail_state = item.detail ? 1 : 0;
-            }
+            /* PS3-DEMO: 24 - detail map/scale for the transparent item. */
+            set_detail_state(item.detail_texture, item.detail_scale, detail_state_texture,
+                detail_state_scale);
+            bind_detail_map(item.detail_texture, bound_detail);
             if (item.fog != current_fog)
             {
                 rsxSetVertexProgramParameter(g_context, g_vpo, g_fog_plane_const,

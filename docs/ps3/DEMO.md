@@ -688,14 +688,13 @@ show no missing geometry and the user reports the framerate feels solid.
 Replaced by: the engine's `CLevel` sector/portal traversal and `R_dsgraph`
 view culling (`CFrustum`) once `xrEngine`/`xrRender` are ported.
 
-## 24. Terrain diffuse detail (one material, fixed SDK values)
+## 24. Diffuse detail from textures.ltx (MT0/MT2 only, demo fade range)
 
-`ps3/demo/shaders/demo.{vcg,fcg}` + `ps3/demo/main.cpp`: the level pass now
-does the R1 `lmap_dt` detail step for the terrain material. The association is
-read from the SDK's `rawdata/textures/terrain/terrain_escape.thm`: type
-`ttTerrain`, `flDiffuseDetail`, `detail_name detail\detail_grnd_grass`,
-`detail_scale 144.0`. The R1 formula (`r1/lmap_dt.vs`, `lmap_dt.ps`,
-`common.h:calc_detail`) is:
+`ps3/demo/shaders/demo.{vcg,fcg}` + `ps3/demo/main.cpp`: the level pass does
+the R1 `lmap_dt` detail step. The material association is read at load from
+`$game_textures$/textures.ltx` `[association]` through the shared
+`ps3geom::parse_detail_associations()` parser (step 65; the same data as the
+SDK `.thm` files):
 
     dt_params = (scale, scale, scale, 1 / r__dtex_range), r__dtex_range = 50
     d      = distance(world, eye) * dt_params.w
@@ -706,45 +705,40 @@ read from the SDK's `rawdata/textures/terrain/terrain_escape.thm`: type
     final  = (light * base * 2) * detail * 2
 
 The vertex program computes `dt_mul`/`dt_add` per vertex from the world
-position and `eye_position`, exactly like `lmap_dt.vs`; the fragment program
-samples `detailMap` (texture unit 3) and multiplies by `detail * 2`. Materials
-without detail receive `dt_mul = 0, dt_add = 0.5`, so `detail * 2 = 1` (the
-`lmap.ps` result) and the shader skips the detail fetch.
+position and `eye_position`, like `lmap_dt.vs`; the fragment program samples
+`detailMap` (texture unit 3) and multiplies by `detail * 2`. Materials without
+detail receive `dt_mul = 0, dt_add = 0.5`, so `detail * 2 = 1` (the `lmap.ps`
+result) and the shader skips the detail fetch.
 
-The detail map `detail\detail_grnd_grass` (2048x2048 DXT1, 12 mips, 2,796,216 B
-stored / 4,198,400 B RSX layout, 4.0 MiB) is loaded through `$game_textures$`
-like the sky cube and kept outside `g_textures` so the level texture budget
-line stays comparable. If the file is missing the unit binds the neutral grey
-page, whose 0.5 sample makes the detail factor exactly 1.
-
-Cost: 4.0 MiB RSX memory, one extra sampler unit, two vertex interpolants
-(`TEXCOORD3` UV and `TEXCOORD4` fade) and shader blob growth (vpo 448 -> 736 B,
-fpo 640 -> 848 B). Only `terrain\terrain_escape` is detailed; the SDK maps 207
-of the level's 303 textures to detail textures via `.thm` files (28 distinct
-detail maps), and the other 206 associations need a `.thm` parser/table and
-their own uploads.
+On `l01_escape` 201 of the level's MT0/MT2 shader entries have a diffuse
+association (26 distinct detail maps, 14.67 MiB RSX linear layout, scales
+1-144); the 6 tree associations (`trees_det1/2`) are not uploaded because the
+tree pass uses its own shader pair and does not sample detail yet. The maps
+are loaded through `$game_textures$` like the sky cube and kept outside
+`g_textures` so the level texture budget line stays comparable. `Draw` and
+`TransparentItem` carry a `detail_texture` index and `detail_scale`; the draw
+loop switches both the unit-3 map and the vertex-program `detail_params` when
+the material changes. A missing map or `textures.ltx` falls back to the
+neutral grey page and the built-in `terrain\terrain_escape` association
+(`detail\detail_grnd_grass`, scale 144), which makes the detail factor 1.
 
 The detail fade range is **demo-scaled**: the engine's `r__dtex_range` is 50 m
 for a player-height eye, but the orbit camera's closest eye is ~10-35 m above
-the terrain and the visible ground is mostly 60-1000 m away (host terrain
-probe: at close zoom only 10-104 of 20-28 k visible terrain vertices are within
-50 m, while 15-16 k are within 500 m). With 50 m the first hardware run loaded
-and bound the detail texture correctly but showed no visible change. The demo
-therefore uses `0.2 x the level extent` (~484 m for `l01_escape`), like the
-fog distance in entry 19; the default 0.45 orbit's nearest terrain is ~863 m,
-so it stays neutral there. This is a demo scale of the engine formula, not
-engine behaviour.
+the terrain and visible ground is mostly 60-1000 m away (host probe: at close
+zoom only 10-104 of 20-28 k visible terrain vertices are within 50 m). The
+demo uses `0.2 x the level extent` (~484 m for `l01_escape`), like the fog
+distance in entry 19; the default 0.45 orbit's nearest terrain is ~863 m, so
+it stays neutral there. This is a demo scale of the engine formula.
+
+Cost: 14.67 MiB RSX memory for the MT0/MT2 detail maps, one extra sampler
+unit, two vertex interpolants (`TEXCOORD3` UV and `TEXCOORD4` fade), shader
+blob growth (vpo 448 -> 736 B, fpo 640 -> 848 B) and extra detail-map binds
+when the material changes. Tree detail (`tree_wave_dt.vs` + two maps) is
+deferred to a later step. Default orbit was 59.9 fps with the terrain-only
+detail pass (hardware snapshot 17:02:35: 1,140 draws / 739,283 triangles,
+3.42-4.17 ms draw loop); close zoom was 19-30 fps. Step-66 hardware result is
+pending.
 
 Replaced by: the engine's `.thm`/`texture_detail` association table,
 `CBlender_Compile`'s `bDetail` path and the full R1 shader set once
 `xrRender` is ported.
-
-Hardware confirmation (2026-12-23, snapshot 17:02:35): the log shows
-`detail: 126 of 751 level draws use the terrain detail pass` and
-`detail: demo fade range 483.5 m (0.2 x extent; engine r__dtex_range 50 m)`.
-Default orbit is unchanged at 59.9 fps (1,140 draws / 739,283 triangles,
-3.42-4.17 ms draw loop); close zoom runs 19-30 fps with the detail fetch
-active. The user reports the terrain detail is now visible and easier to look
-at, though the single-albedo terrain still looks "mish-mashed" (the next
-terrain fidelity gap is the remaining layered/detail associations and the
-base terrain texture itself, not the fade range).
