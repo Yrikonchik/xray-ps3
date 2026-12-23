@@ -5353,3 +5353,43 @@ same texture range onto a much smaller vertical angular range.
   (`frame:30,degree:90,degree:180`) and `XRAY_PS3_PKG_UPLOAD=ON` for debug
   iterations; the CMake defaults stay OFF for normal/public builds.
 - Committed on `ps3-demo` as `e492304` (plus this log entry).
+
+## 2026-12-23 - Step 55: lightplanes honors the SDK `fog(false)`
+
+The last per-material state deviation from step 44: `effects\lightplanes` is
+`blend(srcalpha,one)`, `zb(true,false)`, **`fog(false)`** in
+`r1/effects_lightplanes.s`, but the demo's transparent pass was still applying
+the weather fog to those glow cards.
+
+### Change
+
+- `ps3/demo/main.cpp`: added `material_fog()` (`false` only for the
+  `effects\lightplanes` prefix, `true` for everything else). `Draw` and
+  `TransparentItem` carry the per-material flag.
+- In the transparent pass the level vertex program's `fog_plane` is switched
+  to `(0,0,0,1)` for unfogged items (so `dot(float4(pos,1), fog_plane) == 1`,
+  clear) and back to the real fog plane for fogged items; restored after the
+  pass. Sorting, blend state, depth state and textures are unchanged.
+- The log now prints `... N unfogged items (M tris)` in the `blend:` line and
+  `(fog off)` after the `blend material:` mode for matching shader entries.
+- `docs/ps3/DEMO.md` entry 20 updated; no shader blob changes.
+
+### Verification
+
+- Host/existing level data: on `l01_escape` the only add-mode material is
+  `effects\lightplanes/glow\glow_galogen`, **5 add items / 857 triangles**; no
+  other material matches the unfogged prefix (the alpha materials keep fog).
+- Console run of the screenshot+upload debug package (`ps3_demo.gnpdrm.pkg`
+  **747,760 B**, EBOOT **732,144 B**, +320 B over step 54):
+  - `[ps3] blend: 163 alpha items (30776 tris), 5 add items (857 tris), 0
+    multiply items (0 tris), 5 unfogged items (857 tris)`
+  - `[ps3] blend material: effects\lightplanes/glow\glow_galogen -> add (fog off)`
+  - Screenshot build triggers `frame:30,degree:90,degree:180` ran normally;
+    user confirmed the image looks good. 2,179 frames / 60 s vs 2,172 in step
+    54; best reports 56.2/57.1 fps, draw loop 4.12-4.28 ms (unchanged within
+    noise; the only change is one fog-plane uniform update per material item).
+- Logs/PNGs fetched with `tools/ps3-fetch.py`; fetched history pruned to the
+  last 3 snapshots.
+- Local `build/ps3-openxray5` keeps `XRAY_PS3_SCREENSHOTS=ON` and
+  `XRAY_PS3_PKG_UPLOAD=ON`; CMake defaults remain OFF.
+- Committed on `ps3-demo` as `92e2ebd` (plus this log entry).
