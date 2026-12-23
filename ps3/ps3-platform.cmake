@@ -8,6 +8,7 @@
 # Targets provided so far:
 #   SDL2::SDL2  - ps3/sdl  (PS3-STUB, the subset xrCore compiles against)
 #   LZO::LZO    - ps3/lzo  (PS3-STUB, always fails)
+#   ps3audio    - ps3/audio (raw PCM sink over PSL1GHT libaudio)
 #
 # Still missing (configure fails on them today):
 #   OpenAL::OpenAL          - needed by xrEngine and xrSound
@@ -112,6 +113,17 @@ add_library(ps3tex STATIC
 )
 target_include_directories(ps3tex PUBLIC "${PS3_PLATFORM_DIR}/tex")
 target_compile_options(ps3tex PRIVATE -Wall -Wextra)
+
+# --- raw PCM audio sink over PSL1GHT libaudio (milestone 6) ----------------
+# Small wrapper around the libaudio block/event API; no xrCore dependency, and
+# no fake OpenAL symbols yet (OpenAL::OpenAL below stays an empty stub until
+# the xrSound integration path is chosen).
+add_library(ps3audio STATIC
+    "${PS3_PLATFORM_DIR}/audio/ps3_audio.cpp"
+)
+target_include_directories(ps3audio PUBLIC "${PS3_PLATFORM_DIR}/audio")
+target_compile_options(ps3audio PRIVATE -Wall -Wextra)
+target_link_libraries(ps3audio PUBLIC audio lv2 m)
 
 # --- OpenAL / Ogg / Vorbis / Theora ---------------------------------------
 # PS3-STUB: declared only so CMake can generate. xrSound and xrEngine will not
@@ -438,9 +450,30 @@ function(ps3_add_demo)
     endif()
 endfunction()
 
+# --- audio output bring-up test (milestone 6) ------------------------------
+# Plays a short 440 Hz sine through PSL1GHT libaudio and logs every return code.
+# No xrCore, no RSX; the .pkg is the normal delivery route.
+function(ps3_add_audio_test)
+    add_executable(ps3_audio_test "${PS3_PLATFORM_DIR}/audiotest/main.cpp")
+
+    target_link_libraries(ps3_audio_test PRIVATE
+        ps3audio
+        ps3compat
+        audio
+        lv2
+        rt
+        m
+    )
+
+    target_compile_options(ps3_audio_test PRIVATE -Wall -Wextra)
+
+    ps3_package_executable(ps3_audio_test "xrAudio test" "AUDIOTST1")
+endfunction()
+
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
 cmake_language(DEFER CALL ps3_add_geom_test)
 cmake_language(DEFER CALL ps3_add_tex_test)
+cmake_language(DEFER CALL ps3_add_audio_test)
 cmake_language(DEFER CALL ps3_add_demo)

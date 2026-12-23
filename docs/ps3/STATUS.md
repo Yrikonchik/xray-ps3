@@ -6443,3 +6443,47 @@ Host verification on `master`:
 
 `ps3-demo` merges `master` after this commit; the shared files are identical on
 both branches.
+
+## 2026-12-23 - Milestone 6, step 71: raw PCM audio sink + `ps3_audio_test` (phase 1)
+
+First audio split step: a small xrCore-free wrapper around PSL1GHT's raw PCM
+audio API, plus a standalone hardware bring-up test. No OpenAL symbols are
+implemented yet and `OpenAL::OpenAL` stays the empty stub.
+
+API references (installed toolchain):
+
+- `$PS3DEV/ppu/include/audio/audio.h`: interleaved 32-bit float PCM,
+  `AUDIO_BLOCK_SAMPLES = 256`, 2/8 channels, 8/16/32 blocks, `audioInit`,
+  `audioPortOpen`, `audioGetPortConfig`, `audioPortStart/Stop/Close`,
+  `audioCreateNotifyEventQueue`, `audioSetNotifyEventQueue`,
+  `audioRemoveNotifyEventQueue`, `audioQuit`.
+- `$PS3DEV/ppu/include/sys/event_queue.h`: `sysEventQueueReceive`,
+  `sysEventQueueDrain`, `sysEventQueueDestroy`.
+- `$PS3DEV/build/PSL1GHT/samples/audio/audiosync/source/main.c`: lifecycle and
+  event-synchronised block-write sequence (also confirmed by the SDL_psl1ght
+  backend at
+  `$PS3DEV/build/ps3libraries/build/sdl_psl1ght/src/audio/psl1ght/SDL_psl1ghtaudio.c`,
+  which sets the output rate to 48 kHz).
+
+Added:
+
+- `ps3/audio/ps3_audio.{h,cpp}` (`ps3audio` CMake target): one-to-one wrappers
+  around the libaudio lifecycle/event calls, `Port` state, and a continuous
+  16-bit-style float sine block filler (phase carried across blocks).
+- `ps3/audiotest/main.cpp` (`ps3_audio_test` target, app id `AUDIOTST1`):
+  opens a 2-channel, 8-block port, verifies the returned config, drains the
+  notify queue, prefills all 8 blocks with a 440 Hz / 0.25-amplitude sine,
+  starts the port, writes 600 blocks on notify events (log every 100 events,
+  expected ~3,200 ms at 48 kHz), then stops/detaches/closes/destroys/quits.
+  Every libapi result code is logged to stdout and
+  `/dev_hdd0/tmp/ps3_audio_test.log` (USB/current-dir fallbacks).
+- Memory: `8 * 256 * 2 * 4 B = 16 KiB` audio port buffer plus the notify event
+  queue in main memory; no RSX memory.
+- CMake: `ps3_add_audio_test` + `ps3audio` library in `ps3/ps3-platform.cmake`;
+  no changes to the public CMake defaults or the `ps3_demo` target. README
+  target list updated.
+
+Build check on `master` (clean configure, pinned toolchain): `ps3_audio_test`
+builds and packages; `ps3_audio_test.gnpdrm.pkg` **84,144 B**,
+`USRDIR/EBOOT.BIN` **68,528 B**. Hardware run of the audio package is pending
+(next: upload/run, confirm audible tone and log block/timing counts).
