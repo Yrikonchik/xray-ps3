@@ -4246,3 +4246,27 @@ Fix (submodule `ps3` branch `94789a539`): create the task first, publish
 clears the pointer after waiting. (This is also a latent upstream task-publish
 ordering bug, not PS3-specific in principle.) Rebuilt package **844,272 B**,
 `USRDIR/EBOOT.BIN` **828,656 B**; hardware retest pending.
+
+## 2026-12-23 - Step 76e: bad-run raw dump catches decoder/temp_buf race; synchronous PS3 prefill
+
+After 76d one run was clean and the next was buzzy again. Captured the bad run
+(snapshot 22:19:00): test log `max gap 34 ms, >30 ms 1, >40 ms 0`; pump counters
+clean (`92 renders, 289 emptied blocks, 0 empty renders, max 8 blocks/render,
+0 ring underruns, 16 source blocks, 0 failures`). The RAM-buffered mixed output
+(dumped only at shutdown) had **two zero holes inside the tone**:
+- frames 57856..58085 (230 frames) and 67328..67577 (250 frames), both inside
+  source blocks 11 and 13 at ~2.7 k frames offset, plus the corresponding
+  boundary spikes; L/R still identical. Clean-run raw had no holes.
+This localised the intermittency to the source block content (decoded
+`temp_buf` ring) — i.e. a prefill-task race on the shared `OggVorbis_File` /
+`temp_buf`/`filled_blocks`, not libaudio timing.
+
+Fix (submodule `ps3` branch `f252b0206`): for `XR_PLATFORM_PS3`,
+`CSoundRender_Emitter::dispatch_prefill()` now decodes synchronously in the
+calling thread instead of dispatching a `TaskScheduler` task. The PS3 backend
+still prefills 8 real mixed blocks (42.7 ms) before starting libaudio; per
+100 ms source block decode runs on the main thread until a dedicated audio
+thread is introduced. This removes all concurrent access to the Ogg stream and
+`temp_buf` ring. The RAM dump and frame-gap diagnostics remain temporarily for
+the verification run. Rebuilt package **845,232 B**,
+`USRDIR/EBOOT.BIN` **829,616 B**; hardware retest pending.
