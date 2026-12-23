@@ -40,3 +40,6 @@ jobs:
 
       - name: PS3 FTP log-fetch helper self-test
         run: python3 tools/ps3-fetch.py --self-test
+
+      - name: PS3 FTP package-upload helper self-test
+        run: python3 tools/ps3-upload-pkg.py --self-test

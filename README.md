@@ -294,6 +294,38 @@ environment variables `PS3_FTP_HOST`, `PS3_FTP_PORT`, `PS3_FTP_USER`,
 `PS3_FTP_PASSWORD` and `PS3_FETCH_OUT` cover non-default setups. Do not commit
 fetched logs, screenshots or credentials.
 
+### 8. Automatic package upload after build (`ps3-demo` debug feature)
+
+`tools/ps3-upload-pkg.py <package>` uploads one local `.pkg` over the same FTP
+connection and overwrites the remote file (default destination
+`/dev_hdd0/packages/<local basename>`). It uses `STOR`, then verifies the remote
+size; `--dry-run`, `--remote-dir`, `--remote-name` and `--self-test` are
+available, and the host/port/user/password options match section 7.
+
+```sh
+tools/ps3-upload-pkg.py openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg
+python3 tools/ps3-upload-pkg.py --self-test
+```
+
+To upload the finalized package automatically after a successful `ps3_demo`
+build, configure the build with the opt-in CMake option:
+
+```sh
+cmake -S openxray -B build/ps3-openxray5 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ps3-toolchain.cmake" \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+  -DXRAY_PS3_PKG_UPLOAD=ON
+```
+
+It defaults to host `192.168.0.103`, port `21` and remote directory
+`/dev_hdd0/packages`; override with `XRAY_PS3_PKG_UPLOAD_HOST`,
+`XRAY_PS3_PKG_UPLOAD_PORT` and `XRAY_PS3_PKG_UPLOAD_DIR`. The upload runs after
+`package_finalize`, only when `ps3_demo` is actually rebuilt/packaged, and a
+failed FTP connection/upload fails the build; turn the option OFF for offline
+or public builds. The default is **OFF**, so normal builds are unchanged. For
+public builds, leave both `XRAY_PS3_SCREENSHOTS` and `XRAY_PS3_PKG_UPLOAD`
+OFF and build separately after testing.
+
 ## Running on a PS3
 
 The demo and test programs use these paths on the console:

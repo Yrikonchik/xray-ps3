@@ -117,8 +117,11 @@ this repository, and never commit game data anywhere.
    Leave it off otherwise; do not commit screenshots or game images.
    To pull logs/PNGs to the PC, run `tools/ps3-fetch.py` (default PS3 FTP
    `192.168.0.103:21`, keeps the last 3 snapshots under the XDG download dir;
-   host-only debug helper, not compiled into the game). Keep public builds
-   without the debug screenshot option.
+   host-only debug helper, not compiled into the game). To auto-upload the
+   finalized `ps3_demo.gnpdrm.pkg` to `/dev_hdd0/packages` after a successful
+   build, configure with `-DXRAY_PS3_PKG_UPLOAD=ON` (default OFF; helper
+   `tools/ps3-upload-pkg.py`). Keep public builds without the debug screenshot
+   or package-upload options.
 9. If a task is too large for one pass, propose a split instead of a large
    speculative patch.
 10. **Context hygiene.** Search first (grep/glob), then read only the needed
