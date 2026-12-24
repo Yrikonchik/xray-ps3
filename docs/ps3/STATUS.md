@@ -6796,3 +6796,34 @@ thread is introduced. This removes all concurrent access to the Ogg stream and
 `temp_buf` ring. The RAM dump and frame-gap diagnostics remain temporarily for
 the verification run. Rebuilt package **845,232 B**,
 `USRDIR/EBOOT.BIN` **829,616 B**; hardware retest pending.
+
+## 2026-12-24 - Step 76f: xrSound mixes into RAM scratch; 32-block ring; diagnostics removed
+
+The raw-output diagnostics localised two separate playback issues:
+
+1. Mixing directly into libaudio's hardware-shared block (`fill_silence` then
+   `PcmVoice` `+=` read-modify-write) intermittently lost a block prefix
+   (e.g. blocks 120/148/176/232 with 213/240/191/69 leading zero frames, while
+   the suffix matched the clean waveform). Source blocks and the mixer were
+   clean; only the ring-memory read-modify-write path was affected.
+   Fix (submodule `ps3` branch `9fcc8feee`): `mix_filler()` mixes into a
+   per-core cacheable RAM scratch block and copies the finished block once into
+   the libaudio ring block.
+2. After that fix the dumped mixed output was fully clean, but the first run
+   with the old 8-block (42.7 ms) ring was still audibly bad. The event pump
+   runs from the ~60 Hz main thread (observed max frame gap 34 ms), which is
+   very tight against an 8-block buffer; the port now uses `AUDIO_BLOCK_32`
+   (170.7 ms) for margin.
+
+Temporary diagnostics were removed: the RAM mixed-output dump
+(`/dev_hdd0/tmp/ps3_sound_mix.raw`), zero-prefix/source scans, per-render pump
+logging and readIndex/position diagnostic helpers are gone; compact shutdown
+pump counters remain. Test-only frame-gap logging in `ps3_sound_test` remains.
+
+Hardware verification: after a clean PS3 boot, the latest 32-block/scratch
+diagnostic build played cleanly in **~20/20 consecutive runs** (last run at
+~50 min uptime); the previous boot had been up ~12 h with many test launches.
+The final diagnostic-stripped build compiles cleanly (`ps3_sound_test.gnpdrm.pkg`
+**845,104 B**) and only removes diagnostics from the verified path; a separate
+hardware re-run of the stripped binary is pending. A dedicated audio thread
+remains the longer-term robustness step for arbitrary game-frame stalls.
