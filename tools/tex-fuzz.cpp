@@ -1,5 +1,5 @@
 /*
- * Deterministic mutation fuzz harness for the DDS / mip-chain parsers
+ * Mutation fuzz harness for the DDS / mip-chain parsers
  * (ps3/tex/dds.cpp, ps3/tex/chain.cpp, ps3/tex/rsx_texture.cpp).
  *
  * Seeds are valid synthetic DDS headers (2D compressed, cubemap, uncompressed
@@ -8,7 +8,9 @@
  * byte writes, truncation, insertion/removal), feeds a random buffer, or builds
  * an arbitrary Header / ChainLayout and calls every public helper. All size and
  * offset guards are expected to reject malformed input cleanly, so a sanitizer
- * report is a bug. Build with ASan/UBSan in CI:
+ * report is a bug. Each run uses a fresh seed by default and prints it; pass
+ * `--seed N` to replay a deterministic run (`--dump-corpus DIR` writes the
+ * synthetic DDS seeds). Build with ASan/UBSan in CI:
  *
  *   g++ -std=c++17 -O1 -g -fsanitize=address,undefined \
  *       -fno-sanitize-recover=all -fno-omit-frame-pointer -Wall -Wextra -I ps3/tex \
@@ -20,6 +22,8 @@
 #include "chain.h"
 #include "dds.h"
 #include "rsx_texture.h"
+
+#include "fuzz-options.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -281,17 +285,9 @@ void run_buffer(const std::vector<std::uint8_t>& data, std::uint64_t& state)
 
 int main(int argc, char** argv)
 {
-    std::uint32_t iterations = 20000;
-    for (int i = 1; i < argc; ++i)
-    {
-        if (std::strcmp(argv[i], "--iterations") == 0 && i + 1 < argc)
-            iterations = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
-        else
-        {
-            std::fprintf(stderr, "usage: %s [--iterations N]\n", argv[0]);
-            return 2;
-        }
-    }
+    fuzzopts::Options options;
+    if (!fuzzopts::parse_options(argc, argv, "tex", options))
+        return 2;
 
     const std::vector<std::uint8_t> seeds[] = {
         make_dds(16, 16, 3, false, fourcc('D', 'X', 'T', '1'), 0x4, 0, 0, 0, 0, 0, 128),
@@ -310,8 +306,27 @@ int main(int argc, char** argv)
         }
     }
 
-    std::uint64_t state = 0x9E3779B97F4A7C15ull;
-    for (std::uint32_t i = 0; i < iterations; ++i)
+    if (!options.dump_corpus.empty())
+    {
+        std::string directory = options.dump_corpus;
+        if (directory.empty() || directory.back() != '/')
+            directory += '/';
+        static const char* const kNames[] = {"dxt1.dds", "cube_dxt5.dds", "rgba.dds", "r5g6b5.dds"};
+        bool ok = fuzzopts::ensure_directory(options.dump_corpus.c_str());
+        for (std::size_t i = 0; ok && i < sizeof(seeds) / sizeof(seeds[0]); ++i)
+            ok = fuzzopts::write_file(directory + kNames[i], seeds[i].data(), seeds[i].size());
+        if (!ok)
+        {
+            std::fprintf(stderr, "tex-fuzz: failed to write corpus to %s\n", options.dump_corpus.c_str());
+            return 1;
+        }
+        std::printf("tex fuzz: wrote corpus to %s (4 DDS seeds)\n", options.dump_corpus.c_str());
+        return 0;
+    }
+
+    fuzzopts::print_seed("tex", options, "");
+    std::uint64_t state = fuzzopts::prng_state_from_seed(options.seed);
+    for (std::uint32_t i = 0; i < options.iterations; ++i)
     {
         const std::uint64_t pick = next_random(state) % 5;
         if (pick == 0)
@@ -328,6 +343,6 @@ int main(int argc, char** argv)
         }
     }
 
-    std::printf("tex fuzz: %u iterations completed\n", iterations);
+    fuzzopts::print_seed("tex", options, " completed");
     return 0;
 }

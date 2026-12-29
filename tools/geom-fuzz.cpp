@@ -1,12 +1,15 @@
 /*
- * Deterministic mutation fuzz harness for the level / level.geom parsers, plus
- * the level_textures.ltx detail parser and the vertex/tree repackers.
+ * Mutation fuzz harness for the level / level.geom parsers, plus the
+ * level_textures.ltx detail parser and the vertex/tree repackers.
  *
  * Seeds are minimal valid chunk streams built with the layouts documented in
  * ps3/geom/level_format.h (plus a textures.ltx snippet and structured vertex
  * payloads); each iteration applies a few random mutations (bit flips, byte
  * writes, truncation, insertion/removal) or feeds a random buffer and requires
- * the parsers to return cleanly. Build with ASan/UBSan in CI:
+ * the parsers to return cleanly. Each run uses a fresh seed by default and
+ * prints it; pass `--seed N` to replay a deterministic run. `--dump-corpus DIR`
+ * writes the valid synthetic seeds for the optional libFuzzer target
+ * (tools/geom-fuzzer.cpp). Build with ASan/UBSan in CI:
  *
  *   g++ -std=c++17 -O1 -g -fsanitize=address,undefined \
  *       -fno-sanitize-recover=all -fno-omit-frame-pointer -Wall -Wextra \
@@ -18,6 +21,8 @@
 #include "../ps3/geom/level_format.h"
 #include "../ps3/geom/level_textures.h"
 #include "../ps3/geom/vertex_repack.h"
+
+#include "fuzz-options.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -362,17 +367,9 @@ void run_repack(const std::vector<std::uint8_t>& data, std::uint64_t& state)
 
 int main(int argc, char** argv)
 {
-    std::uint32_t iterations = 20000;
-    for (int i = 1; i < argc; ++i)
-    {
-        if (std::strcmp(argv[i], "--iterations") == 0 && i + 1 < argc)
-            iterations = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
-        else
-        {
-            std::fprintf(stderr, "usage: %s [--iterations N]\n", argv[0]);
-            return 2;
-        }
-    }
+    fuzzopts::Options options;
+    if (!fuzzopts::parse_options(argc, argv, "geom", options))
+        return 2;
 
     const std::vector<std::uint8_t> geometry_seed = make_geometry_seed();
     const std::vector<std::uint8_t> level_seed = make_level_seed();
@@ -396,8 +393,27 @@ int main(int argc, char** argv)
         }
     }
 
-    std::uint64_t state = 0x9E3779B97F4A7C15ull;
-    for (std::uint32_t i = 0; i < iterations; ++i)
+    if (!options.dump_corpus.empty())
+    {
+        std::string directory = options.dump_corpus;
+        if (directory.empty() || directory.back() != '/')
+            directory += '/';
+        if (!fuzzopts::ensure_directory(options.dump_corpus.c_str()) ||
+            !fuzzopts::write_file(directory + "geometry.bin", geometry_seed.data(), geometry_seed.size()) ||
+            !fuzzopts::write_file(directory + "level.bin", level_seed.data(), level_seed.size()) ||
+            !fuzzopts::write_file(directory + "detail.ltx", ltx_seed.data(), ltx_seed.size()))
+        {
+            std::fprintf(stderr, "geom-fuzz: failed to write corpus to %s\n", options.dump_corpus.c_str());
+            return 1;
+        }
+        std::printf("geom fuzz: wrote corpus to %s (geometry.bin, level.bin, detail.ltx)\n",
+            options.dump_corpus.c_str());
+        return 0;
+    }
+
+    fuzzopts::print_seed("geom", options, "");
+    std::uint64_t state = fuzzopts::prng_state_from_seed(options.seed);
+    for (std::uint32_t i = 0; i < options.iterations; ++i)
     {
         const std::uint64_t pick = next_random(state) % 6;
         if (pick == 0 || pick == 5)
@@ -426,6 +442,6 @@ int main(int argc, char** argv)
         }
     }
 
-    std::printf("geom fuzz: %u iterations completed\n", iterations);
+    fuzzopts::print_seed("geom", options, " completed");
     return 0;
 }
