@@ -549,7 +549,8 @@ int main()
         for (std::size_t i = 0; i < dds_chain.size(); ++i)
             dds_chain[i] = (std::uint8_t)(i + 1);
         std::vector<std::uint8_t> image(layout.total, 0xEE);
-        check(repack_chain(layout, dds_chain.data(), image.data(), &error), "  the chain repacks");
+        check(repack_chain(layout, dds_chain.data(), dds_chain.size(), image.data(), image.size(), &error),
+            "  the chain repacks");
         bool rows_ok = true;
         for (std::uint32_t level = 0; level < layout.level_count; ++level)
         {
@@ -587,7 +588,9 @@ int main()
         for (std::size_t i = 0; i < cube_dds.size(); ++i)
             cube_dds[i] = (std::uint8_t)(i * 7u + 3u);
         std::vector<std::uint8_t> cube_image(layout.total, 0xEE);
-        check(repack_chain(layout, cube_dds.data(), cube_image.data(), &error), "  the cubemap repacks");
+        check(repack_chain(layout, cube_dds.data(), cube_dds.size(), cube_image.data(), cube_image.size(),
+                  &error),
+            "  the cubemap repacks");
         bool faces_ok = true;
         for (std::uint32_t face = 0; face < 6; ++face)
             if (cube_image[layout.face_offset[face]] != cube_dds[layout.dds_face_offset[face]])
@@ -606,6 +609,166 @@ int main()
         const char* parse_error = nullptr;
         if (ps3tex::parse_header(build(many).data(), build(many).size(), too_many, &parse_error))
             check(!chain_layout(too_many, layout, &error), "20 levels are refused by the layout");
+
+        // The maximum accepted input must still fit 32-bit offsets; larger or
+        // malformed Headers must be rejected by the layout helper itself, since
+        // callers can construct a Header without parse_header().
+        Header maximum;
+        maximum.width = 8192;
+        maximum.height = 8192;
+        maximum.mip_count = 16;
+        maximum.face_count = 6;
+        maximum.format = format_a8r8g8b8;
+        ChainLayout maximum_layout;
+        check(chain_layout(maximum, maximum_layout, &error),
+            "the maximum 8192x8192 RGBA 16-mip cubemap has a 32-bit layout");
+        check(maximum_layout.face_count == 6 && maximum_layout.total > 0 &&
+                  maximum_layout.total <= UINT32_MAX &&
+                  std::uint64_t(maximum_layout.face_offset[5]) + maximum_layout.face_size <=
+                      maximum_layout.total,
+            "  its face offsets stay inside the total");
+        check(mip_chain_bytes(maximum) == maximum_layout.dds_total,
+            "  mip_chain_bytes() agrees with dds_total at the maximum size");
+
+        Header bad_header;
+        bad_header.width = 8193;
+        bad_header.height = 1;
+        bad_header.mip_count = 1;
+        bad_header.face_count = 1;
+        bad_header.format = format_dxt1;
+        check(!chain_layout(bad_header, layout, &error), "width above 8192 is refused by chain_layout");
+        bad_header.width = 0xFFFFFFFFu;
+        bad_header.height = 0xFFFFFFFFu;
+        check(!chain_layout(bad_header, layout, &error), "huge dimensions are refused by chain_layout");
+        bad_header.width = 16;
+        bad_header.height = 16;
+        bad_header.mip_count = 17;
+        check(!chain_layout(bad_header, layout, &error), "17 mip levels are refused by chain_layout");
+        bad_header.mip_count = 1;
+        bad_header.face_count = 2;
+        check(!chain_layout(bad_header, layout, &error), "face count 2 is refused by chain_layout");
+        bad_header.face_count = 1;
+        bad_header.format = format_a8b8g8r8;
+        check(!chain_layout(bad_header, layout, &error), "a format with no RSX layout is refused");
+        check(!chain_layout(bad_header, layout, nullptr), "chain_layout accepts a null error pointer");
+
+        Header invalid_for_bytes = maximum;
+        invalid_for_bytes.mip_count = 17;
+        check(mip_chain_bytes(invalid_for_bytes) == 0, "mip_chain_bytes rejects an invalid mip count");
+        invalid_for_bytes = maximum;
+        invalid_for_bytes.face_count = 2;
+        check(mip_chain_bytes(invalid_for_bytes) == 0, "mip_chain_bytes rejects an invalid face count");
+        invalid_for_bytes = maximum;
+        invalid_for_bytes.width = 0xFFFFFFFFu;
+        check(mip_chain_bytes(invalid_for_bytes) == 0, "mip_chain_bytes rejects out-of-range dimensions");
+
+        // alpha_coverage() on uncompressed formats: small texels, not 4x4
+        // blocks. It must also reject arbitrary out-of-range Headers before
+        // computing width * height or a payload size that could overflow.
+        {
+            Header header;
+            header.width = 2;
+            header.height = 2;
+            header.format = format_a8r8g8b8;
+            std::vector<std::uint8_t> pixels(16, 0xff);
+            pixels[3] = 0x00;   // texel 0: alpha 0 -> transparent
+            pixels[7] = 0x80;   // texel 1: alpha 128/255 -> partial
+            AlphaCoverage coverage;
+            check(alpha_coverage(header, pixels.data(), pixels.size(), coverage),
+                "A8R8G8B8 alpha coverage is computed");
+            check(coverage.texels == 4 && coverage.transparent == 1 && coverage.partial == 1,
+                "  A8R8G8B8 counts transparent, partial and opaque texels");
+
+            Header half;
+            half.width = 2;
+            half.height = 1;
+            half.format = format_a1r5g5b5;
+            const std::uint8_t bits[4] = {0x1f, 0x00, 0xff, 0xff}; // alpha 0, alpha 1
+            check(alpha_coverage(half, bits, sizeof(bits), coverage) && coverage.texels == 2 &&
+                      coverage.transparent == 1 && coverage.partial == 0,
+                "A1R5G5B5 alpha coverage reads the alpha bit per texel");
+
+            Header opaque;
+            opaque.width = 2;
+            opaque.height = 1;
+            opaque.format = format_x8r8g8b8;
+            const std::uint8_t rgba[8] = {};
+            check(alpha_coverage(opaque, rgba, sizeof(rgba), coverage) && coverage.texels == 2 &&
+                      coverage.transparent == 0 && coverage.partial == 0,
+                "X8R8G8B8 counts every texel as opaque");
+
+            Header huge;
+            huge.width = 0xFFFFFFFFu;
+            huge.height = 0xFFFFFFFFu;
+            huge.format = format_dxt1;
+            check(!alpha_coverage(huge, pixels.data(), pixels.size(), coverage),
+                "alpha_coverage rejects dimensions above the supported maximum");
+            huge.format = format_a8r8g8b8;
+            check(!alpha_coverage(huge, pixels.data(), pixels.size(), coverage),
+                "  including uncompressed formats with overflowing area");
+        }
+
+        // repack_chain bounds and layout consistency.
+        {
+            Header header;
+            header.width = 16;
+            header.height = 16;
+            header.mip_count = 3;
+            header.face_count = 1;
+            header.format = format_dxt1;
+            ChainLayout valid;
+            check(chain_layout(header, valid, &error), "repack guard: valid chain layout");
+            std::vector<std::uint8_t> source(valid.dds_total, 0x5a);
+            std::vector<std::uint8_t> destination(valid.total, 0xaa);
+            check(!repack_chain(valid, source.data(), source.size() - 1, destination.data(),
+                      destination.size(), &error),
+                "repack_chain rejects a short source");
+            bool untouched = true;
+            for (std::uint8_t byte : destination)
+                if (byte != 0xaa)
+                    untouched = false;
+            check(untouched, "  a rejected repack writes nothing");
+            check(!repack_chain(valid, source.data(), source.size(), destination.data(),
+                      destination.size() - 1, &error),
+                "repack_chain rejects a short destination");
+            check(!repack_chain(valid, nullptr, source.size(), destination.data(), destination.size(), &error),
+                "repack_chain rejects a null source");
+            check(!repack_chain(valid, source.data(), source.size(), nullptr, destination.size(), &error),
+                "repack_chain rejects a null destination");
+            check(!repack_chain(valid, source.data(), 0, destination.data(), destination.size(), nullptr),
+                "repack_chain accepts a null error pointer");
+
+            ChainLayout bad = valid;
+            bad.face_count = 7;
+            check(!repack_chain(bad, source.data(), source.size(), destination.data(), destination.size(),
+                      &error),
+                "repack_chain rejects face_count above 6");
+            bad = valid;
+            bad.level_count = 17;
+            check(!repack_chain(bad, source.data(), source.size(), destination.data(), destination.size(),
+                      &error),
+                "repack_chain rejects level_count above 16");
+            bad = valid;
+            bad.face_offset[0] = bad.total;
+            check(!repack_chain(bad, source.data(), source.size(), destination.data(), destination.size(),
+                      &error),
+                "repack_chain rejects a face offset outside the image");
+            bad = valid;
+            bad.level_offset[1] = bad.face_size;
+            check(!repack_chain(bad, source.data(), source.size(), destination.data(), destination.size(),
+                      &error),
+                "repack_chain rejects a level offset outside the face");
+            bad = valid;
+            bad.level_row_bytes[0] = bad.pitch + 1;
+            check(!repack_chain(bad, source.data(), source.size(), destination.data(), destination.size(),
+                      &error),
+                "repack_chain rejects a row longer than the pitch");
+            bad = valid;
+            bad.level_size[0] += 1;
+            check(!repack_chain(bad, source.data(), source.size(), destination.data(), destination.size(),
+                      &error),
+                "repack_chain rejects a level size that is not whole rows");
+        }
     }
 
     std::printf(g_failures == 0 ? "-- all checks passed --\n" : "-- %d FAILURES --\n", g_failures);

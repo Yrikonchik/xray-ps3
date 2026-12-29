@@ -158,10 +158,18 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
   -o /tmp/audio-selftest && /tmp/audio-selftest
 ```
 
-CI also runs a deterministic mutation fuzz harness over the level/geometry
-parsers under ASan/UBSan (`tools/geom-fuzz.cpp`; compile with
-`-fsanitize=address,undefined` and run `/tmp/geom-fuzz --iterations 20000`, as
-in `.github/workflows/host-selftests.yml`).
+CI also runs deterministic mutation fuzz harnesses under ASan/UBSan:
+
+- `tools/geom-fuzz.cpp` covers `parse_level`/`parse_level_geometry` (compiled
+  with `ps3/geom/level_format.cpp`, `ps3/geom/level_textures.cpp` and
+  `ps3/geom/vertex_repack.cpp`) plus `parse_detail_associations`,
+  `repack_vertices` and `repack_tree_vertices`;
+- `tools/tex-fuzz.cpp` covers DDS `parse_header`/`alpha_coverage`,
+  `chain_layout`/`repack_chain` and `swap_payload` (include `-I ps3/tex`, build
+  with `ps3/tex/dds.cpp`, `ps3/tex/chain.cpp` and `ps3/tex/rsx_texture.cpp`).
+
+Both are built with `-fsanitize=address,undefined -fno-sanitize-recover=all` and
+run with `--iterations 20000` in `.github/workflows/host-selftests.yml`.
 
 `tools/lzo-selftest.c` checks the LZO1X compressor/decompressor against the
 host `liblzo2.so.2`; build instructions are in the file header.

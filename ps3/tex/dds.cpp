@@ -91,22 +91,24 @@ Format detect_format(std::uint32_t pf_flags, std::uint32_t pf_fourcc, std::uint3
 
 std::uint64_t level_bytes(const Header& header, std::uint32_t level)
 {
+    if (level >= 32 || header.width > kMaxDimension || header.height > kMaxDimension)
+        return 0; // shift UB / arithmetic outside the supported texture range
     const std::uint32_t width = header.width >> level;
     const std::uint32_t height = header.height >> level;
     const std::uint32_t w = width != 0 ? width : 1;
     const std::uint32_t h = height != 0 ? height : 1;
 
-    const std::uint32_t block = bytes_per_block(header.format);
+    const std::uint64_t block = bytes_per_block(header.format);
     if (block != 0)
     {
-        const std::uint64_t blocks_x = (w + 3) / 4;
-        const std::uint64_t blocks_y = (h + 3) / 4;
+        const std::uint64_t blocks_x = (std::uint64_t(w) + 3) / 4;
+        const std::uint64_t blocks_y = (std::uint64_t(h) + 3) / 4;
         return blocks_x * blocks_y * block;
     }
     const std::uint32_t bpp = bytes_per_pixel(header.format);
     if (bpp == 0)
         return 0;
-    return (std::uint64_t)w * h * bpp;
+    return std::uint64_t(w) * h * bpp;
 }
 } // namespace
 
@@ -163,10 +165,22 @@ std::uint64_t level0_bytes(const Header& header)
 
 std::uint64_t mip_chain_bytes(const Header& header)
 {
+    if (header.width == 0 || header.height == 0 || header.width > kMaxDimension ||
+        header.height > kMaxDimension || header.mip_count == 0 || header.mip_count > kMaxMipCount ||
+        (header.face_count != 1 && header.face_count != 6))
+        return 0;
+
     std::uint64_t total = 0;
     for (std::uint32_t level = 0; level < header.mip_count; ++level)
-        total += level_bytes(header, level);
-    return total * (header.face_count != 0 ? header.face_count : 1);
+    {
+        const std::uint64_t level_size = level_bytes(header, level);
+        if (level_size > UINT64_MAX - total)
+            return 0;
+        total += level_size;
+    }
+    if (total > UINT64_MAX / header.face_count)
+        return 0;
+    return total * header.face_count;
 }
 
 bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, const char** error)
@@ -208,9 +222,10 @@ bool parse_header(const std::uint8_t* data, std::size_t size, Header& header, co
 
         const bool has_cube_flag = (parsed.caps2 & kCaps2Cubemap) != 0;
         const bool has_face_bits = (parsed.caps2 & kCaps2AllFaces) != 0;
-        if (parsed.width == 0 || parsed.height == 0 || parsed.width > 8192 || parsed.height > 8192)
+        if (parsed.width == 0 || parsed.height == 0 || parsed.width > kMaxDimension ||
+            parsed.height > kMaxDimension)
             reason = "dimensions out of range";
-        else if (parsed.mip_count > 16)
+        else if (parsed.mip_count > kMaxMipCount)
             reason = "mip count out of range";
         else if (parsed.format == format_unknown)
             reason = "pixel format not supported by this reader";
@@ -284,21 +299,56 @@ int dxt5_alpha(const std::uint8_t* block, int texel)
 bool alpha_coverage(const Header& header, const std::uint8_t* level0, std::size_t size, AlphaCoverage& out)
 {
     out = AlphaCoverage{};
-    if (level0 == nullptr || header.width == 0 || header.height == 0)
+    if (level0 == nullptr || header.width == 0 || header.height == 0 ||
+        header.width > kMaxDimension || header.height > kMaxDimension)
+        return false;
+
+    const std::uint32_t block_bytes = bytes_per_block(header.format);
+    const std::uint32_t bpp = bytes_per_pixel(header.format);
+    if (block_bytes == 0 && bpp == 0)
         return false;
 
     const std::uint32_t broad = (header.width + 3) / 4;
     const std::uint32_t tall = (header.height + 3) / 4;
-    const std::uint64_t need = std::uint64_t(broad) * tall * bytes_per_block(header.format);
+    const std::uint64_t need = block_bytes != 0 ? std::uint64_t(broad) * tall * block_bytes
+                                                : std::uint64_t(header.width) * header.height * bpp;
     if (need == 0 || need > size)
         return false;
 
     out.texels = header.width * header.height;
+    if (block_bytes == 0)
+    {
+        for (std::uint32_t y = 0; y < header.height; ++y)
+        {
+            for (std::uint32_t x = 0; x < header.width; ++x)
+            {
+                const std::uint8_t* const texel = level0 + (std::uint64_t(y) * header.width + x) * bpp;
+                float alpha = 1.0f;
+                if (header.format == format_a8r8g8b8 || header.format == format_a8b8g8r8)
+                {
+                    // The alpha byte is last in both of these memory layouts.
+                    alpha = float(texel[3]) / 255.0f;
+                }
+                else if (header.format == format_a1r5g5b5)
+                {
+                    const std::uint32_t value = read_le16(texel);
+                    alpha = (value & 0x8000u) != 0 ? 1.0f : 0.0f;
+                }
+
+                if (alpha < 0.5f)
+                    ++out.transparent;
+                else if (alpha < 0.999f)
+                    ++out.partial;
+            }
+        }
+        return true;
+    }
+
     for (std::uint32_t by = 0; by < tall; ++by)
     {
         for (std::uint32_t bx = 0; bx < broad; ++bx)
         {
-            const std::uint8_t* const block = level0 + (std::uint64_t(by) * broad + bx) * bytes_per_block(header.format);
+            const std::uint8_t* const block = level0 + (std::uint64_t(by) * broad + bx) * block_bytes;
             for (int texel = 0; texel < 16; ++texel)
             {
                 const std::uint32_t x = bx * 4 + (std::uint32_t)(texel & 3);
@@ -326,16 +376,6 @@ bool alpha_coverage(const Header& header, const std::uint8_t* level0, std::size_
                 else if (header.format == format_dxt5)
                 {
                     alpha = float(dxt5_alpha(block, texel)) / 255.0f;
-                }
-                else if (header.format == format_a8r8g8b8 || header.format == format_a8b8g8r8)
-                {
-                    // The alpha byte is last in both of these memory layouts.
-                    alpha = float(block[texel * 4 + 3]) / 255.0f;
-                }
-                else if (header.format == format_a1r5g5b5)
-                {
-                    const std::uint32_t value = read_le16(block + texel * 2);
-                    alpha = (value & 0x8000u) != 0 ? 1.0f : 0.0f;
                 }
 
                 if (alpha < 0.5f)
