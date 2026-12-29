@@ -8,7 +8,7 @@
  * first name is the diffuse texture, names starting with "lmap#" are the
  * level's own lightmap pages, and any further name is a second map (the
  * terrain shader names a "terrain\terrain_escape_lm" that this rule does not
- * resolve yet - see docs/ps3/STATUS.md).
+ * resolve yet - see docs/ps3/log/2026-10.md).
  *
  * The rules are here rather than in the probes because both ps3/textest and
  * the demo need them, and because they are pure string work that a host test
