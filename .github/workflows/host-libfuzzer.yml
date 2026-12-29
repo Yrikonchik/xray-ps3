@@ -1,0 +1,59 @@
+name: Host coverage-guided fuzz
+
+on:
+  schedule:
+    # Weekly, Monday 03:17 UTC.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: 'Seconds to run the geom libFuzzer target'
+        required: false
+        default: '120'
+
+jobs:
+  geom-libfuzzer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Build geom corpus helper and libFuzzer target
+        run: |
+          set -euo pipefail
+          clang++ --version | head -n 1
+          clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
+            -fno-sanitize-recover=all -fno-omit-frame-pointer -Wall -Wextra \
+            -I ps3/geom \
+            tools/geom-fuzzer.cpp ps3/geom/level_format.cpp \
+            ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
+            -o /tmp/geom-fuzzer
+          g++ -std=c++17 -O2 -Wall -Wextra \
+            tools/geom-fuzz.cpp ps3/geom/level_format.cpp \
+            ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
+            -o /tmp/geom-fuzz
+
+      - name: Run coverage-guided fuzzer
+        env:
+          FUZZ_SECONDS: ${{ github.event.inputs.max_total_time }}
+        run: |
+          set -euo pipefail
+          seconds="${FUZZ_SECONDS:-120}"
+          mkdir -p /tmp/geom-fuzzer-artifacts
+          /tmp/geom-fuzz --dump-corpus /tmp/geom-corpus
+          /tmp/geom-fuzzer /tmp/geom-corpus \
+            -max_total_time="${seconds}" \
+            -max_len=65536 \
+            -timeout=10 \
+            -artifact_prefix=/tmp/geom-fuzzer-artifacts/ \
+            -print_final_stats=1
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: geom-libfuzzer-artifacts
+          path: /tmp/geom-fuzzer-artifacts/
+          if-no-files-found: warning

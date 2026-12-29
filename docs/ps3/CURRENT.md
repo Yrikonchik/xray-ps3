@@ -96,11 +96,21 @@ All code issues from the 2026-12-24 repository review are addressed:
   (`--seed N` to replay, `--dump-corpus DIR` for corpus export), and the
   optional clang/libFuzzer target `tools/geom-fuzzer.cpp` is documented in
   `BUILDING.md`.
+- 2026-12-30 follow-up review (Claude) CI items — #10 closed:
+  `tools/ps3-toolchain-info.sh` + a `ps3-build.yml` step report the toolchain
+  release/`build.txt` and warn when PSL1GHT/ps3libraries pins differ or cannot
+  be verified; #11 closed: `.github/workflows/host-libfuzzer.yml` runs the
+  libFuzzer target weekly and on manual dispatch, uploading crash artifacts.
+  Remaining review items need the console: run the current texture-hardened
+  `ps3_demo` once and compare texture loading, and run the final
+  diagnostic-stripped `ps3_sound_test` build.
 
 ## Next step
 
 Milestone 6: integrate `xrSound` into `ps3_demo` and/or add a dedicated audio
 feeder thread for arbitrary game frame stalls (the current backend pumps from
-the main 60 Hz render loop). Always update this file when current state or next
-step changes, and append a dated entry to `log/YYYY-MM.md` for each completed
-step.
+the main 60 Hz render loop). Manual hardware checks pending from the 2026-12-30
+review: current `ps3_demo` texture loading on the console and the final
+diagnostic-stripped `ps3_sound_test` build. Always update this file when
+current state or next step changes, and append a dated entry to
+`log/YYYY-MM.md` for each completed step.
