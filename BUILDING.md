@@ -21,7 +21,10 @@ The tested configuration is the **ps3dev release `nightly-2026-06-16`** with
 `ppu-g++` **7.2.0**, **PSL1GHT `f649a08`**, and **ps3libraries `b2efde5`**.
 That is the installation under `/usr/local/ps3dev` used for the builds and
 hardware measurements recorded in [`docs/ps3/CURRENT.md`](docs/ps3/CURRENT.md)
-and [`docs/ps3/log/`](docs/ps3/log/).
+and [`docs/ps3/log/`](docs/ps3/log/). CI uses the published
+`nightly-2026-06-17` Linux X64 release for its cross-build check because the
+locally tested `nightly-2026-06-16` has no GitHub release asset; hardware
+results remain tied to the tested configuration above.
 
 Toolchain upgrade status (checked 2026-12-22): upstream PSL1GHT is 75 commits
 ahead at `57d5fc4`, and ps3libraries is at `f671e115`. Newer PSL1GHT replaces
@@ -154,6 +157,11 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
   tools/audio-selftest.cpp ps3/audio/ps3_pcm.cpp ps3/audio/ps3_mix.cpp \
   -o /tmp/audio-selftest && /tmp/audio-selftest
 ```
+
+CI also runs a deterministic mutation fuzz harness over the level/geometry
+parsers under ASan/UBSan (`tools/geom-fuzz.cpp`; compile with
+`-fsanitize=address,undefined` and run `/tmp/geom-fuzz --iterations 20000`, as
+in `.github/workflows/host-selftests.yml`).
 
 `tools/lzo-selftest.c` checks the LZO1X compressor/decompressor against the
 host `liblzo2.so.2`; build instructions are in the file header.
