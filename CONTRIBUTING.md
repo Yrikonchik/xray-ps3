@@ -47,7 +47,8 @@ few hard rules.
 ## Building and testing
 
 See [BUILDING.md](BUILDING.md) for configure/build commands and host
-self-tests. At minimum, run the host self-tests affected by your change:
+self-tests (including the ASan/UBSan mutation fuzz harnesses in
+`BUILDING.md`). At minimum, run the host self-tests affected by your change:
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \

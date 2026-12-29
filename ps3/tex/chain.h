@@ -58,14 +58,18 @@ struct ChainLayout
 };
 
 // Computes both layouts for a parsed header. Fails (with a reason) for a format
-// with no RSX equivalent or a mip count above kMaxChainLevels.
+// with no RSX equivalent, dimensions above kMaxDimension, a mip count above
+// kMaxChainLevels, a bad face count, or a layout whose offsets would exceed
+// 32 bits. `error` may be null.
 bool chain_layout(const Header& header, ChainLayout& layout, const char** error);
 
 // Copies a tightly packed .dds chain (layout.dds_total bytes) into the RSX
 // layout (layout.total bytes). `destination` must be zeroed or is fully
 // overwritten - every byte of every level's row is written, padding included.
-bool repack_chain(const ChainLayout& layout, const std::uint8_t* source, std::uint8_t* destination,
-    const char** error);
+// The explicit source/destination sizes and the layout's face/level/offset
+// consistency are checked before any write. `error` may be null.
+bool repack_chain(const ChainLayout& layout, const std::uint8_t* source, std::size_t source_size,
+    std::uint8_t* destination, std::size_t destination_size, const char** error);
 
 } // namespace ps3tex
 

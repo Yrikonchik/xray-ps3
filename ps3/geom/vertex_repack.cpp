@@ -1,6 +1,7 @@
 #include "vertex_repack.h"
 
 #include <cstring>
+#include <limits>
 
 namespace ps3geom
 {
@@ -59,7 +60,8 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
         error = "no payload";
         return false;
     }
-    if (size < std::size_t(buffer.vertex_count) * buffer.stride)
+    const std::uint64_t payload_bytes = std::uint64_t(buffer.vertex_count) * buffer.stride;
+    if (payload_bytes > std::numeric_limits<std::size_t>::max() || size < std::size_t(payload_bytes))
     {
         error = "payload shorter than the vertex count";
         return false;
@@ -188,7 +190,8 @@ bool repack_tree_vertices(const std::uint8_t* payload, std::size_t size, const V
         error = "vertex range outside the buffer";
         return false;
     }
-    if (size < std::size_t(buffer.vertex_count) * buffer.stride)
+    const std::uint64_t payload_bytes = std::uint64_t(buffer.vertex_count) * buffer.stride;
+    if (payload_bytes > std::numeric_limits<std::size_t>::max() || size < std::size_t(payload_bytes))
     {
         error = "payload shorter than the vertex count";
         return false;

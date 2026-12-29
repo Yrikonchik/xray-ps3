@@ -778,6 +778,21 @@ void test_level_textures()
     const std::string no_assoc = "[specification]\nx = y, 1\n";
     check(ps3geom::parse_detail_associations(no_assoc.data(), no_assoc.size(), associations, &parse_error) == false,
         "a file without an [association] section is rejected");
+
+    // Malformed/binary lines must be skipped, not over-read.
+    const char binary_prefix[] = "[association]\n\0key = detail\\d, 1, usage[diffuse]\n";
+    const std::string binary = std::string(binary_prefix, sizeof(binary_prefix) - 1) +
+        "no_equals_line\n"
+        " = detail\\empty_key, 1, usage[diffuse]\n"
+        "key2 = detail\\d2, 1\n"
+        "key3 = detail\\d3, 2, usage[diffuse]\n"
+        "trailing without newline = detail\\d4, 3, usage[diffuse]";
+    check(ps3geom::parse_detail_associations(binary.data(), binary.size(), associations, &parse_error) &&
+              associations.count("key2") == 0 && associations.count("key3") == 1 &&
+              associations.count("trailing without newline") == 1,
+        "malformed textures.ltx lines are skipped and the rest still parses");
+    check(!ps3geom::parse_detail_associations(nullptr, 0, associations, &parse_error),
+        "a null/empty textures.ltx is rejected");
 }
 // The demo's float vertex layout: position + the engine's 24-bit diffuse UV,
 // read from a big-endian (RSX order) payload.
@@ -938,6 +953,14 @@ void test_vertex_repack()
     check(!ps3geom::repack_vertices(payload.data(), payload.size(), out_of_stride, rejected, error),
           "a texcoord element outside the stride is rejected");
 
+    // Arbitrary VertexBuffer fields must not overflow the payload-size check
+    // or cause a huge resize before that check fails.
+    ps3geom::VertexBuffer huge = buffer;
+    huge.vertex_count = 0xFFFFFFFFu;
+    huge.stride = 0xFFFFFFFFu;
+    check(!ps3geom::repack_vertices(payload.data(), payload.size(), huge, rejected, error),
+          "a huge vertex_count * stride payload size is rejected");
+
     // The tree-model layout: position float3, NORMAL D3DCOLOR (packed normal and
     // the hemisphere base in the alpha), tangent/binormal alpha as the diffuse UV
     // fraction, SHORT4 texcoord (u, v, wind fraction, unused). 32 bytes, two
@@ -1012,6 +1035,18 @@ void test_vertex_repack()
         check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), no_normal, 0, 2,
                   second, error),
             "a buffer without a normal is rejected by the flora repack");
+
+        // first + count must be computed in 64 bits, and a huge vertex_count *
+        // stride must be rejected before any allocation.
+        check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), tree, 0xFFFFFFFFu, 1,
+                  second, error),
+            "a tree range that wraps 32 bits is rejected");
+        ps3geom::VertexBuffer huge_tree = tree;
+        huge_tree.vertex_count = 0xFFFFFFFFu;
+        huge_tree.stride = 0xFFFFFFFFu;
+        check(!ps3geom::repack_tree_vertices(tree_payload.data(), tree_payload.size(), huge_tree, 0, 1,
+                  second, error),
+            "a huge tree vertex_count * stride payload size is rejected");
     }
 }
 

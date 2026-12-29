@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-29. This is the short session entry point and the only
+Last updated: 2026-12-30. This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -87,8 +87,13 @@ All code issues from the 2026-12-24 repository review are addressed:
   requires an explicit `XRAY_PS3_PKG_UPLOAD_HOST` (personal default removed).
 - Follow-up review (2026-12-29): GitHub issue workflow documented in
   `AGENTS.md`/`CONTRIBUTING.md`; #7 stale status paths in code comments updated
-  to `docs/ps3/log/YYYY-MM.md`; open code follow-ups are #6 (fuzz
-  seed/libFuzzer) and #8 (fuzz coverage for other parsers).
+  to `docs/ps3/log/YYYY-MM.md`.
+- 2026-12-30 — #8 closed: DDS/chain/level_textures/vertex_repack hardening and
+  bounds guards, `tools/tex-fuzz.cpp` added and `tools/geom-fuzz.cpp` extended
+  to detail/repack parsing, both under ASan/UBSan in CI. #9 closed:
+  `alpha_coverage()` now handles uncompressed formats instead of rejecting them.
+  The remaining open code issue is #6 (vary/log fuzz seed and optional libFuzzer
+  target).
 
 ## Next step
 

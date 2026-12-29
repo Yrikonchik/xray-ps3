@@ -1,19 +1,23 @@
 /*
- * Deterministic mutation fuzz harness for the level / level.geom parsers.
+ * Deterministic mutation fuzz harness for the level / level.geom parsers, plus
+ * the level_textures.ltx detail parser and the vertex/tree repackers.
  *
  * Seeds are minimal valid chunk streams built with the layouts documented in
- * ps3/geom/level_format.h; each iteration applies a few random mutations
- * (bit flips, byte writes, truncation, insertion/removal) or feeds a random
- * buffer and requires parse_level()/parse_level_geometry() to return cleanly.
- * Build with ASan/UBSan in CI:
+ * ps3/geom/level_format.h (plus a textures.ltx snippet and structured vertex
+ * payloads); each iteration applies a few random mutations (bit flips, byte
+ * writes, truncation, insertion/removal) or feeds a random buffer and requires
+ * the parsers to return cleanly. Build with ASan/UBSan in CI:
  *
  *   g++ -std=c++17 -O1 -g -fsanitize=address,undefined \
- *       -fno-omit-frame-pointer -Wall -Wextra \
- *       tools/geom-fuzz.cpp ps3/geom/level_format.cpp -o /tmp/geom-fuzz
+ *       -fno-sanitize-recover=all -fno-omit-frame-pointer -Wall -Wextra \
+ *       tools/geom-fuzz.cpp ps3/geom/level_format.cpp ps3/geom/level_textures.cpp \
+ *       ps3/geom/vertex_repack.cpp -o /tmp/geom-fuzz
  *   /tmp/geom-fuzz --iterations 20000
  */
 
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/level_textures.h"
+#include "../ps3/geom/vertex_repack.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -232,6 +236,128 @@ void run_parser(const std::vector<std::uint8_t>& data)
     Level level;
     parse_level(ptr, data.size(), level);
 }
+
+std::vector<std::uint8_t> make_ltx_seed()
+{
+    const char text[] =
+        "[association]\n"
+        "concrete\\wall = detail\\brick, 4.5, usage[diffuse_or_bump]\n"
+        "wood\\plank = detail\\wood, 6, usage[diffuse]\n"
+        "bump\\only = detail\\bump, 2, usage[bump]\n";
+    return std::vector<std::uint8_t>(text, text + sizeof(text) - 1);
+}
+
+void run_detail(const std::vector<std::uint8_t>& data)
+{
+    const char* const ptr = data.empty() ? nullptr : reinterpret_cast<const char*>(data.data());
+    std::map<std::string, DetailAssociation> associations;
+    std::string error;
+    parse_detail_associations(ptr, data.size(), associations, &error);
+}
+
+void add_decl(VertexBuffer& buffer, std::uint16_t offset, VertexType type, VertexUsage usage,
+    std::uint8_t usage_index = 0)
+{
+    DeclElement element;
+    element.stream = 0;
+    element.offset = offset;
+    element.type = type;
+    element.usage = usage;
+    element.usage_index = usage_index;
+    buffer.decl.push_back(element);
+}
+
+void run_repack(const std::vector<std::uint8_t>& data, std::uint64_t& state)
+{
+    VertexBuffer buffer;
+    const bool tree = (next_random(state) % 2u) != 0;
+    if ((next_random(state) % 2u) == 0)
+    {
+        // Structured declaration (valid shape, then one or two fields mutated)
+        // so mutations reach the conversion loops, not only the early rejects.
+        if (tree)
+        {
+            buffer.stride = 32;
+            add_decl(buffer, 0, VertexType::Float3, VertexUsage::Position);
+            add_decl(buffer, 12, VertexType::D3DColor, VertexUsage::Normal);
+            add_decl(buffer, 16, VertexType::D3DColor, VertexUsage::Tangent);
+            add_decl(buffer, 20, VertexType::D3DColor, VertexUsage::Binormal);
+            add_decl(buffer, 24, VertexType::Short4, VertexUsage::TexCoord);
+        }
+        else
+        {
+            buffer.stride = 28;
+            add_decl(buffer, 0, VertexType::Float3, VertexUsage::Position);
+            add_decl(buffer, 12, VertexType::D3DColor, VertexUsage::Tangent);
+            add_decl(buffer, 16, VertexType::D3DColor, VertexUsage::Binormal);
+            add_decl(buffer, 20, VertexType::Short2, VertexUsage::TexCoord);
+        }
+        buffer.vertex_count = 2;
+        if ((next_random(state) % 2u) == 0)
+        {
+            const std::uint64_t mutation = next_random(state) % 5u;
+            if (mutation == 0)
+                buffer.stride = static_cast<std::uint32_t>(next_random(state));
+            else if (mutation == 1)
+                buffer.vertex_count = static_cast<std::uint32_t>(next_random(state));
+            else if (mutation == 2 && !buffer.decl.empty())
+                buffer.decl[next_random(state) % buffer.decl.size()].offset =
+                    static_cast<std::uint16_t>(next_random(state));
+            else if (mutation == 3 && !buffer.decl.empty())
+                buffer.decl[next_random(state) % buffer.decl.size()].type =
+                    static_cast<VertexType>(next_random(state));
+            else if (!buffer.decl.empty())
+                buffer.decl[next_random(state) % buffer.decl.size()].usage =
+                    static_cast<VertexUsage>(next_random(state));
+        }
+    }
+    else
+    {
+        // Arbitrary descriptor fields.
+        buffer.stride = static_cast<std::uint32_t>(next_random(state) % 64u);
+        if ((next_random(state) % 16u) == 0)
+            buffer.stride = static_cast<std::uint32_t>(next_random(state));
+        buffer.vertex_count = static_cast<std::uint32_t>(next_random(state) % 8u);
+        if ((next_random(state) % 16u) == 0)
+            buffer.vertex_count = static_cast<std::uint32_t>(next_random(state));
+        const std::size_t elements = static_cast<std::size_t>(next_random(state) % 7u);
+        for (std::size_t i = 0; i < elements; ++i)
+        {
+            DeclElement element;
+            element.stream = (next_random(state) % 8u) == 0 ? static_cast<std::uint16_t>(next_random(state)) : 0;
+            element.offset = static_cast<std::uint16_t>(next_random(state) % 64u);
+            element.type = static_cast<VertexType>(next_random(state) % static_cast<std::uint64_t>(VertexType::Count));
+            if ((next_random(state) % 8u) == 0)
+                element.type = static_cast<VertexType>(next_random(state));
+            element.usage =
+                static_cast<VertexUsage>(next_random(state) % static_cast<std::uint64_t>(VertexUsage::Count));
+            if ((next_random(state) % 8u) == 0)
+                element.usage = static_cast<VertexUsage>(next_random(state));
+            element.usage_index = static_cast<std::uint8_t>(next_random(state));
+            buffer.decl.push_back(element);
+        }
+    }
+
+    const std::uint8_t* const payload = data.empty() ? nullptr : data.data();
+    std::vector<FloatVertex> floats;
+    std::string error;
+    repack_vertices(payload, data.size(), buffer, floats, error);
+
+    std::uint32_t first = static_cast<std::uint32_t>(next_random(state) % 8u);
+    std::uint32_t count = static_cast<std::uint32_t>(next_random(state) % 8u);
+    if ((next_random(state) % 8u) == 0)
+    {
+        first = static_cast<std::uint32_t>(next_random(state));
+        count = static_cast<std::uint32_t>(next_random(state));
+    }
+    if ((next_random(state) % 8u) == 0)
+    {
+        first = 0;
+        count = buffer.vertex_count;
+    }
+    std::vector<TreeVertex> trees;
+    repack_tree_vertices(payload, data.size(), buffer, first, count, trees, error);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -250,6 +376,7 @@ int main(int argc, char** argv)
 
     const std::vector<std::uint8_t> geometry_seed = make_geometry_seed();
     const std::vector<std::uint8_t> level_seed = make_level_seed();
+    const std::vector<std::uint8_t> ltx_seed = make_ltx_seed();
     {
         Geometry geometry;
         Level level;
@@ -259,18 +386,38 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "geom-fuzz: seed parse failed\n");
             return 1;
         }
+        std::map<std::string, DetailAssociation> associations;
+        std::string error;
+        if (!parse_detail_associations(reinterpret_cast<const char*>(ltx_seed.data()), ltx_seed.size(),
+                associations, &error))
+        {
+            std::fprintf(stderr, "geom-fuzz: ltx seed parse failed\n");
+            return 1;
+        }
     }
 
     std::uint64_t state = 0x9E3779B97F4A7C15ull;
     for (std::uint32_t i = 0; i < iterations; ++i)
     {
-        const std::uint64_t pick = next_random(state) % 3;
-        if (pick == 0)
+        const std::uint64_t pick = next_random(state) % 6;
+        if (pick == 0 || pick == 5)
         {
             std::vector<std::uint8_t> data(static_cast<std::size_t>(next_random(state) % 512));
             for (std::uint8_t& byte : data)
                 byte = static_cast<std::uint8_t>(next_random(state));
-            run_parser(data);
+            if (pick == 0)
+                run_parser(data);
+            else
+                run_repack(data, state);
+        }
+        else if (pick == 3)
+        {
+            run_detail(mutate(ltx_seed, state));
+        }
+        else if (pick == 4)
+        {
+            std::vector<std::uint8_t> data = mutate(std::vector<std::uint8_t>(64, 0), state);
+            run_repack(data, state);
         }
         else
         {

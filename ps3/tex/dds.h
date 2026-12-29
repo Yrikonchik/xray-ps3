@@ -25,6 +25,13 @@
 
 namespace ps3tex
 {
+// Upper bounds accepted by parse_header() and the layout helpers. Callers that
+// build a Header themselves are checked against the same limits, so every
+// size/offset computation below stays inside 32-bit RSX offsets (largest cube
+// map: 8192x8192 RGBA, 16 levels, 6 faces = ~3.22 GB < 4 GiB).
+constexpr std::uint32_t kMaxDimension = 8192;
+constexpr std::uint32_t kMaxMipCount = 16;
+
 enum Format : std::uint8_t
 {
     format_unknown = 0,
