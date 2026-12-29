@@ -291,6 +291,36 @@ void test_geometry_errors()
         decl_element(vb2, 0, static_cast<std::uint16_t>(i * 4), VertexType::Float1, VertexUsage::Position);
     bad_decl.chunk(9, vb2);
     check(!parse_level_geometry(bad_decl.bytes.data(), bad_decl.bytes.size(), g), "unterminated declaration is rejected");
+
+    // Huge counts must be rejected before any vector reserve/alloc attempt.
+    auto rejects_huge_count = [](std::uint32_t chunk_id, const Writer& body, const char* what)
+    {
+        Writer file_with_huge;
+        file_with_huge.chunk(chunk_id, body);
+        Geometry huge;
+        const bool parsed = parse_level_geometry(file_with_huge.bytes.data(), file_with_huge.bytes.size(), huge);
+        check(!parsed, what);
+        check(!huge.error.empty(), "huge-count rejection sets an error");
+    };
+
+    Writer huge_vb;
+    huge_vb.u32(0xFFFFFFFFu);
+    rejects_huge_count(9, huge_vb, "huge fsL_VB buffer count is rejected");
+
+    Writer huge_ib;
+    huge_ib.u32(0xFFFFFFFFu);
+    rejects_huge_count(10, huge_ib, "huge fsL_IB buffer count is rejected");
+
+    Writer huge_swis_items;
+    huge_swis_items.u32(0xFFFFFFFFu);
+    rejects_huge_count(11, huge_swis_items, "huge fsL_SWIS item count is rejected");
+
+    Writer huge_swis_windows;
+    huge_swis_windows.u32(1); // one item
+    for (int i = 0; i < 4; ++i)
+        huge_swis_windows.u32(0); // reserved
+    huge_swis_windows.u32(0xFFFFFFFFu); // window count
+    rejects_huge_count(11, huge_swis_windows, "huge fsL_SWIS window count is rejected");
 }
 
 // level: shaders, two visuals, two portals, two sectors.
@@ -536,6 +566,17 @@ void test_level_errors()
     Level level;
     check(!parse_level(bad.bytes.data(), bad.bytes.size(), level), "odd portal chunk is rejected");
     check(!level.error.empty(), "odd portal chunk sets an error");
+
+    // Huge shader count is capped before reserving a vector (existing parser
+    // guard; keep it covered alongside the geometry huge-count cases).
+    Writer huge_shaders;
+    huge_shaders.u32(0xFFFFFFFFu);
+    Writer huge_shaders_file;
+    huge_shaders_file.chunk(2, huge_shaders);
+    Level huge_level;
+    check(!parse_level(huge_shaders_file.bytes.data(), huge_shaders_file.bytes.size(), huge_level),
+        "huge fsL_SHADERS count is rejected");
+    check(!huge_level.error.empty(), "huge fsL_SHADERS count sets an error");
 
     // OGF_GCONTAINER whose payload is not the six u32 it must be.
     Writer bad_container;
