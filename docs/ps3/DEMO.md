@@ -141,7 +141,7 @@ Cost, measured on hardware: **3,272 draws cost ~20 ms of GPU time** (~6 us per
 draw call), which is what held the demo at 27 fps. With 1/10 of the draws the frame
 locks to 59.9 fps at 16.7 ms, so the draw *count* is the limit, not the pixels - the
 merged path below takes the level to 370 draws, 14 % of the ~2,700-per-frame ceiling
-(`docs/ps3/STATUS.md`, "the draw-call budget").
+(`docs/ps3/log/2026-10.md`, "the draw-call budget").
 
 Replaced by: a merged index buffer per (vertex buffer, material) - 370 draws for all
 of `l01_escape` - then sector/portal traversal and frustum culling from the engine's
@@ -187,7 +187,7 @@ Replaced by: the player camera through the ported input and `CLevel` code.
 pass), with `cgcomp` + raw2h, and committed.
 
 `cgcomp` needs NVIDIA's Cg toolkit, which ps3dev does not ship (see
-`docs/ps3/STATUS.md`). Building the demo must not depend on a file from the
+[`BUILDING.md`](../../BUILDING.md)). Building the demo must not depend on a file from the
 user's Steam install, so the compiled microcode (2,560 bytes for the four
 programs) is in the tree and the build needs no Cg at all.
 
@@ -239,7 +239,7 @@ Result, on hardware: DXT1 unchanged **16 of 16** and A8R8G8B8 with the 4-byte
 swap **16 of 16**, both with a worst channel error of 0; the two wrong variants
 0 of 16 and 8 of 16. That is what `ps3/tex/rsx_texture.h` now implements, and it
 is a measurement rather than a derivation. The numbers and the read pixels are
-in `docs/ps3/STATUS.md` step 7; the code is in the history of this branch.
+in `docs/ps3/log/2026-10.md` step 7; the code is in the history of this branch.
 
 ## 10. The texture set is loaded with `rs_open` only
 

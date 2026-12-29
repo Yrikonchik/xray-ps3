@@ -47,7 +47,8 @@ game-loop work is mostly system RAM/SPU, not RSX), but not for a full
 
 ## How to use this list
 
-1. Put the budget/estimate in `STATUS.md` before implementing a candidate.
+1. Put the budget/estimate in the current month's `docs/ps3/log/YYYY-MM.md`
+   (and update `CURRENT.md`) before implementing a candidate.
 2. Prefer ideas that reclaim memory without changing visuals (tree buffer
    rebuild, lazy maps, geometry remap) before raising budgets.
 3. Keep `docs/ps3/DEMO.md` updated for every shortcut and mark the source with
