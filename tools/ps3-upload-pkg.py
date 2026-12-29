@@ -5,9 +5,10 @@ Used by the optional `XRAY_PS3_PKG_UPLOAD` CMake build hook to copy the
 finalized ps3_demo.gnpdrm.pkg to /dev_hdd0/packages after a successful build,
 and usable by hand for any local package.
 
-Defaults match tools/ps3-fetch.py: host 192.168.0.103 port 21, anonymous login,
-passive mode, remote directory /dev_hdd0/packages.  The remote filename defaults
-to the local basename; an existing file is overwritten with STOR (webMANftpd
+The target host is required: set PS3_FTP_HOST or pass --host. Defaults match
+tools/ps3-fetch.py otherwise: port 21, anonymous login, passive mode, remote
+directory /dev_hdd0/packages. The remote filename defaults to the local
+basename; an existing file is overwritten with STOR (webMANftpd
 truncates/replaces on STOR) and the remote size is checked after upload.
 
 Host self-test (no console needed): python3 tools/ps3-upload-pkg.py --self-test
@@ -16,7 +17,9 @@ Host self-test (no console needed): python3 tools/ps3-upload-pkg.py --self-test
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ftplib
+import io
 import os
 import posixpath
 import sys
@@ -24,7 +27,6 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Sequence
 
-DEFAULT_HOST = os.environ.get("PS3_FTP_HOST", "192.168.0.103")
 DEFAULT_PORT = int(os.environ.get("PS3_FTP_PORT", "21"))
 DEFAULT_USER = os.environ.get("PS3_FTP_USER", "anonymous")
 DEFAULT_PASSWORD = os.environ.get("PS3_FTP_PASSWORD", "")
@@ -158,6 +160,26 @@ def run_self_test() -> int:
         # A fully missing local file must fail before touching FTP.
         check(not (Path(temp) / "missing.pkg").exists(), "missing fixture should not exist")
 
+    # Host is required unless self-testing; explicit --host and env work.
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            parse_args(["some.pkg"])
+            check(False, "missing FTP host should be rejected")
+        except SystemExit as exc:
+            check(exc.code == 2, "missing FTP host should be an argparse error")
+    check(parse_args(["--host", "192.0.2.10", "some.pkg"]).host == "192.0.2.10",
+          "--host should be accepted")
+    previous_host = os.environ.get("PS3_FTP_HOST")
+    os.environ["PS3_FTP_HOST"] = "192.0.2.20"
+    try:
+        check(parse_args(["some.pkg"]).host == "192.0.2.20",
+              "PS3_FTP_HOST should provide the host")
+    finally:
+        if previous_host is None:
+            os.environ.pop("PS3_FTP_HOST", None)
+        else:
+            os.environ["PS3_FTP_HOST"] = previous_host
+
     if failures:
         print(f"ps3-upload self-test: {failures} failure(s)")
         return 1
@@ -171,13 +193,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  tools/ps3-upload-pkg.py openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg\n"
-            "  tools/ps3-upload-pkg.py some.pkg --remote-dir /dev_hdd0/packages --dry-run\n"
+            "  tools/ps3-upload-pkg.py --host <ps3-ip> openxray/bin/ppc64/Release/ps3_demo.gnpdrm.pkg\n"
+            "  PS3_FTP_HOST=<ps3-ip> tools/ps3-upload-pkg.py some.pkg --remote-dir /dev_hdd0/packages --dry-run\n"
             "  tools/ps3-upload-pkg.py --self-test\n"
         ),
     )
     parser.add_argument("package", nargs="?", type=Path, help="local .pkg file to upload")
-    parser.add_argument("--host", default=DEFAULT_HOST, help="FTP host (env PS3_FTP_HOST)")
+    parser.add_argument("--host", default=os.environ.get("PS3_FTP_HOST") or None,
+        help="FTP host (required unless --self-test; env PS3_FTP_HOST)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="FTP port (env PS3_FTP_PORT)")
     parser.add_argument("--user", default=DEFAULT_USER, help="FTP user (env PS3_FTP_USER)")
     parser.add_argument("--password", default=DEFAULT_PASSWORD, help="FTP password (env PS3_FTP_PASSWORD)")
@@ -198,6 +221,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--timeout must be positive")
     if not args.self_test and args.package is None:
         parser.error("the following arguments are required: package")
+    if not args.self_test and not args.host:
+        parser.error("FTP host is required; pass --host or set PS3_FTP_HOST")
     return args
 
 

@@ -27,6 +27,13 @@ jobs:
             ps3/geom/vertex_repack.cpp -o /tmp/geom-selftest
           /tmp/geom-selftest
 
+      - name: Level parser mutation fuzz (ASan/UBSan)
+        run: |
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -fno-omit-frame-pointer -Wall -Wextra \
+            tools/geom-fuzz.cpp ps3/geom/level_format.cpp -o /tmp/geom-fuzz
+          /tmp/geom-fuzz --iterations 20000
+
       - name: Audio PCM/mixer contract self-test
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \

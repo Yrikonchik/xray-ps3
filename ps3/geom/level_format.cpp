@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace ps3geom
@@ -213,6 +214,10 @@ bool parse_vb(const Cursor& chunk, Geometry& out, std::string& error)
     const std::uint32_t count = c.u32();
     if (!c.ok)
         return fail(error, "fsL_VB: truncated buffer count");
+    // Each record needs at least its 8-byte declaration terminator and 4-byte
+    // vertex count. Reject impossible counts before reserving anything.
+    if (count > (c.length - c.pos) / 12u)
+        return fail(error, "fsL_VB: buffer count runs past chunk");
 
     out.vertex_buffers.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i)
@@ -259,15 +264,21 @@ bool parse_vb(const Cursor& chunk, Geometry& out, std::string& error)
 
         buffer.vertex_count = c.u32();
         buffer.stride = decl_stream_stride(buffer.decl, 0);
-        buffer.data_offset = static_cast<std::size_t>(c.base + c.pos);
-        buffer.data_size = static_cast<std::size_t>(buffer.vertex_count) * buffer.stride;
+        const std::uint64_t data_offset = c.base + c.pos;
+        const std::uint64_t data_size =
+            static_cast<std::uint64_t>(buffer.vertex_count) * static_cast<std::uint64_t>(buffer.stride);
 
         if (buffer.vertex_count != 0 && buffer.stride == 0)
             return fail(error, "fsL_VB: buffer has vertices but no stream-0 elements");
+        if (data_offset > std::numeric_limits<std::size_t>::max() ||
+            data_size > std::numeric_limits<std::size_t>::max())
+            return fail(error, "fsL_VB: vertex buffer size overflows size_t");
 
-        if (!c.need(buffer.data_size))
+        buffer.data_offset = static_cast<std::size_t>(data_offset);
+        buffer.data_size = static_cast<std::size_t>(data_size);
+        if (!c.need(data_size))
             return fail(error, "fsL_VB: vertex data runs past the chunk");
-        c.pos += buffer.data_size;
+        c.pos += data_size;
 
         out.vertex_bytes += buffer.data_size;
         out.total_vertices += buffer.vertex_count;
@@ -287,18 +298,26 @@ bool parse_ib(const Cursor& chunk, Geometry& out, std::string& error)
     const std::uint32_t count = c.u32();
     if (!c.ok)
         return fail(error, "fsL_IB: truncated buffer count");
+    // Each record has at least its 4-byte index count.
+    if (count > (c.length - c.pos) / 4u)
+        return fail(error, "fsL_IB: buffer count runs past chunk");
 
     out.index_buffers.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i)
     {
         IndexBuffer buffer;
         buffer.index_count = c.u32();
-        buffer.data_offset = static_cast<std::size_t>(c.base + c.pos);
-        buffer.data_size = static_cast<std::size_t>(buffer.index_count) * 2;
+        const std::uint64_t data_offset = c.base + c.pos;
+        const std::uint64_t data_size = static_cast<std::uint64_t>(buffer.index_count) * 2u;
+        if (data_offset > std::numeric_limits<std::size_t>::max() ||
+            data_size > std::numeric_limits<std::size_t>::max())
+            return fail(error, "fsL_IB: index buffer size overflows size_t");
+        buffer.data_offset = static_cast<std::size_t>(data_offset);
+        buffer.data_size = static_cast<std::size_t>(data_size);
 
-        if (!c.need(buffer.data_size))
+        if (!c.need(data_size))
             return fail(error, "fsL_IB: index data runs past the chunk");
-        c.pos += buffer.data_size;
+        c.pos += data_size;
 
         out.index_bytes += buffer.data_size;
         out.total_indices += buffer.index_count;
@@ -316,6 +335,9 @@ bool parse_swis(const Cursor& chunk, Geometry& out, std::string& error)
     const std::uint32_t item_count = c.u32();
     if (!c.ok)
         return fail(error, "fsL_SWIS: truncated item count");
+    // Each item has four reserved u32 values plus a u32 window count.
+    if (item_count > (c.length - c.pos) / 20u)
+        return fail(error, "fsL_SWIS: item count runs past chunk");
 
     out.swis.reserve(item_count);
     for (std::uint32_t i = 0; i < item_count; ++i)
@@ -326,6 +348,13 @@ bool parse_swis(const Cursor& chunk, Geometry& out, std::string& error)
         const std::uint32_t window_count = c.u32();
         if (!c.ok)
             return fail(error, "fsL_SWIS: truncated item");
+
+        const std::uint64_t window_bytes =
+            static_cast<std::uint64_t>(window_count) * kSwiWindowSize;
+        if (window_bytes > c.length - c.pos)
+            return fail(error, "fsL_SWIS: window count runs past chunk");
+        if (out.swi_windows.size() > std::numeric_limits<std::uint32_t>::max() - window_count)
+            return fail(error, "fsL_SWIS: too many windows");
 
         item.first_window = static_cast<std::uint32_t>(out.swi_windows.size());
         item.window_count = window_count;
@@ -423,6 +452,8 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
                 if (std::uint64_t(window_count) * kSwiWindowSize != part.payload.length - kOgfSwiDataHeaderSize)
                     return fail(error, "fsL_VISUALS: OGF_SWIDATA size does not match its window count");
 
+                if (out.swi_windows.size() > std::numeric_limits<std::uint32_t>::max() - window_count)
+                    return fail(error, "fsL_VISUALS: too many SWI windows");
                 info.swi_first_window = static_cast<std::uint32_t>(out.swi_windows.size());
                 info.swi_window_count = window_count;
                 out.swi_windows.reserve(out.swi_windows.size() + window_count);

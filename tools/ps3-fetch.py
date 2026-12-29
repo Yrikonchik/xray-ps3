@@ -6,8 +6,10 @@ fallbacks) and optional debug screenshots beside the log.  webMAN's FTP server
 (or any anonymous FTP server on the console) exposes those files, so this
 script copies them to the PC without FileZilla.
 
+Required host:
+  set PS3_FTP_HOST or pass --host (port 21, anonymous login by default;
+  override --port/--user/--password as needed).
 Defaults:
-  host      192.168.0.103 port 21, anonymous login (override --host/--port/etc.)
   remote    /dev_hdd0/tmp/ps3_*.log, /dev_hdd0/tmp/ps3_demo_*.png,
             /dev_hdd0/tmp/xrtest/_appdata_/logs/*.log, and the USB log fallbacks
   local     <XDG download dir>/xray-ps3-logs (override --out / PS3_FETCH_OUT)
@@ -24,9 +26,11 @@ for a normal build, and never copies logs or screenshots into the repository.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import ftplib
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -39,7 +43,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
-DEFAULT_HOST = os.environ.get("PS3_FTP_HOST", "192.168.0.103")
 DEFAULT_PORT = int(os.environ.get("PS3_FTP_PORT", "21"))
 DEFAULT_USER = os.environ.get("PS3_FTP_USER", "anonymous")
 DEFAULT_PASSWORD = os.environ.get("PS3_FTP_PASSWORD", "")
@@ -460,6 +463,26 @@ def run_self_test() -> int:
         check((out / "screenshots" / "obs64_manual.png").read_bytes() == b"manual",
               "unmanaged screenshot must remain")
 
+    # Host is required unless self-testing; explicit --host and env work.
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            parse_args([])
+            check(False, "missing FTP host should be rejected")
+        except SystemExit as exc:
+            check(exc.code == 2, "missing FTP host should be an argparse error")
+    check(parse_args(["--host", "192.0.2.10", "--dry-run"]).host == "192.0.2.10",
+          "--host should be accepted")
+    previous_host = os.environ.get("PS3_FTP_HOST")
+    os.environ["PS3_FTP_HOST"] = "192.0.2.20"
+    try:
+        check(parse_args(["--dry-run"]).host == "192.0.2.20",
+              "PS3_FTP_HOST should provide the host")
+    finally:
+        if previous_host is None:
+            os.environ.pop("PS3_FTP_HOST", None)
+        else:
+            os.environ["PS3_FTP_HOST"] = previous_host
+
     if failures:
         print(f"ps3-fetch self-test: {failures} failure(s)")
         return 1
@@ -473,14 +496,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  tools/ps3-fetch.py\n"
-            "  tools/ps3-fetch.py --host 192.168.0.103 --out /tmp/ps3-logs\n"
-            "  tools/ps3-fetch.py --remote /dev_hdd0/tmp --match '*.log' --match '*.png'\n"
-            "  tools/ps3-fetch.py --dry-run\n"
+            "  PS3_FTP_HOST=<ps3-ip> tools/ps3-fetch.py\n"
+            "  tools/ps3-fetch.py --host <ps3-ip> --out /tmp/ps3-logs\n"
+            "  tools/ps3-fetch.py --host <ps3-ip> --remote /dev_hdd0/tmp --match '*.log' --match '*.png'\n"
+            "  tools/ps3-fetch.py --host <ps3-ip> --dry-run\n"
             "  tools/ps3-fetch.py --self-test\n"
         ),
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="FTP host (env PS3_FTP_HOST)")
+    parser.add_argument("--host", default=os.environ.get("PS3_FTP_HOST") or None,
+        help="FTP host (required unless --self-test; env PS3_FTP_HOST)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="FTP port (env PS3_FTP_PORT)")
     parser.add_argument("--user", default=DEFAULT_USER, help="FTP user (env PS3_FTP_USER)")
     parser.add_argument("--password", default=DEFAULT_PASSWORD, help="FTP password (env PS3_FTP_PASSWORD)")
@@ -506,6 +530,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--verbose", action="store_true", help="print per-directory scan counts")
     parser.add_argument("--self-test", action="store_true", help="run host-only unit checks and exit")
     args = parser.parse_args(argv)
+    if not args.self_test and not args.host:
+        parser.error("FTP host is required; pass --host or set PS3_FTP_HOST")
     if args.keep < 1:
         parser.error("--keep must be at least 1")
     if args.timeout <= 0:
