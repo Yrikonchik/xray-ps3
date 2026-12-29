@@ -12,8 +12,6 @@ jobs:
       # not publish a release asset; nightly-2026-06-17 is the oldest available
       # Linux X64 release and builds the current PS3 targets. See BUILDING.md.
       PS3DEV_RELEASE: nightly-2026-06-17
-      PS3DEV: ${{ runner.temp }}/ps3dev
-      PSL1GHT: ${{ runner.temp }}/ps3dev
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,11 +32,13 @@ jobs:
             "https://github.com/ps3dev/ps3dev/releases/download/${PS3DEV_RELEASE}/ps3dev-linux-X64.tar.gz"
           tar -xzf "$RUNNER_TEMP/ps3dev.tar.gz" -C "$RUNNER_TEMP"
           rm -f "$RUNNER_TEMP/ps3dev.tar.gz"
-          test -x "$PS3DEV/ppu/bin/ppu-g++"
+          test -x "$RUNNER_TEMP/ps3dev/ppu/bin/ppu-g++"
 
       - name: Configure PS3 build
         run: |
           set -euo pipefail
+          export PS3DEV="$RUNNER_TEMP/ps3dev"
+          export PSL1GHT="$PS3DEV"
           export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
           "$PS3DEV/ppu/bin/ppu-g++" --version | head -n 1
           cmake -S openxray -B build/ci-ps3 -G Ninja \
@@ -49,6 +49,8 @@ jobs:
       - name: Build PS3 targets
         run: |
           set -euo pipefail
+          export PS3DEV="$RUNNER_TEMP/ps3dev"
+          export PSL1GHT="$PS3DEV"
           export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
           cmake --build build/ci-ps3 --target \
             ps3_xrcore_link_test ps3_rsx_clear_test ps3_fs_test ps3_geom_test \
