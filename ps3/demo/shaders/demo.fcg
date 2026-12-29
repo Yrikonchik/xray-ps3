@@ -18,8 +18,8 @@
 // game's shaders do. A slot the material does not fill is bound to a 128-grey
 // page whose alpha is 128, which makes its factor a no-op.
 //
-// The output alpha is the diffuse texture's alpha, exactly like R1's lmap.ps
-// (`half4(final, t_base.a)`). Opaque draws ignore it (blend off); the
+// The output alpha is the diffuse texture's alpha, matching the R1 lightmap
+// pass. Opaque draws ignore it (blend off); the
 // transparent pass uses it as the source alpha (SRC_ALPHA / INV_SRC_ALPHA, or
 // SRC_ALPHA / ONE for lightplanes).
 //

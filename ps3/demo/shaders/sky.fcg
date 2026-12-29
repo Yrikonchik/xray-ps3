@@ -1,15 +1,10 @@
 // Fragment program for the demo's sky pass: the R1 sky2 rule for one cube.
 //
-// SDK r1/sky2.ps:
-//   half3 s0 = texCUBE(s_sky0, I.tc0);
-//   half3 s1 = texCUBE(s_sky1, I.tc1);
-//   half3 sky = I.factor * lerp(s0, s1, I.factor.w) * 2;
-//
-// and dxEnvironmentRender.cpp sets factor.rgb = sky_color, factor.w = the
-// environment blend weight. The demo starts with one cube, so factor.w = 1 and
-// the lerp is s0. That leaves
-//
-//   sky = sky_color * texCUBE(cube, worldDirection) * 2
+// R1's sky fragment pass samples two cubemaps and blends them by factor.w,
+// then multiplies the result by factor.rgb and by 2. The engine sets
+// factor.rgb to sky_color and factor.w to the environment blend weight. The
+// demo starts with one cube, so factor.w = 1 selects that cube and the result
+// is sky_color * texCUBE(cube, worldDirection) * 2.
 //
 // The *2 is the R1 sky's own scale, not an exposure control. For a ShoC-style
 // weather section the engine halves the file's sky_color on load

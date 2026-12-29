@@ -1,12 +1,10 @@
-// Fragment program for the demo's trees: the R1 flora pixel pass (vert.ps).
+// Fragment program for the demo's trees: the R1 flora pixel pass.
 //
-//   final.rgb = tex2D(s_base, tc) * COLOR0 * 2
-//   final.a   = tex2D(s_base, tc).a
-//
-// The doubling is why c_scale/c_bias/c_sun are halved on the PPU; the alpha is
-// what the existing flora alpha test discards on, and it is passed through
-// exactly as vert.ps does. Fog is applied after the alpha test, as the engine's
-// fixed-function R1 fog is.
+// The R1 flora pixel rule multiplies the base texture by vertex colour and by
+// 2 (the engine's matching scale convention) and outputs the base texture's
+// alpha. The doubling is why c_scale/c_bias/c_sun are halved on the PPU; the
+// alpha is what the existing flora alpha test discards on. Fog is applied
+// after the alpha test, as the engine's fixed-function R1 fog is.
 //
 // Bark detail (R1 vert_dt.ps): final.rgb = (t_base * c0 * 2) * detail * 2,
 // with detail = tex2D(s_detail, tc * scale) * dt_mul + dt_add. Non-detail
