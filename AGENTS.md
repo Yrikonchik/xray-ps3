@@ -141,6 +141,15 @@ this repository, and never commit game data anywhere.
     history in the current month's `docs/ps3/log/YYYY-MM.md` for the next
     session; do not inline the monthly logs into always-loaded context.
 
+## GitHub issues
+
+- Open an issue (`gh issue create`) for each code problem: bugs, missing
+  hardening, build/CI gaps, risky code. Describe the affected file/behaviour,
+  the suggested fix, and acceptance criteria.
+- Do not open issues for documentation-only changes; commit those directly.
+- Mention the issue in the fixing commit (e.g. `Fixes #N`) and close it with a
+  short note about what was changed and tested once fixed.
+
 ## Branches and submodule
 
 - `master` — the proper port: shared parsers, platform code, and upstream

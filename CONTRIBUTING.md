@@ -5,8 +5,9 @@ few hard rules.
 
 ## Before you start
 
-- Read [README.md](README.md) for build and game-data setup, and
-  [docs/ps3/BRANCHES.md](docs/ps3/BRANCHES.md) for the branch model.
+- Read [README.md](README.md) and [BUILDING.md](BUILDING.md) for setup/build
+  instructions, and [docs/ps3/BRANCHES.md](docs/ps3/BRANCHES.md) for the branch
+  model.
 - **Never commit game data, SDK files, firmware, encryption keys, saves,
   screenshots/logs containing private data, or other copyrighted assets.**
   Use a gitignored folder and your own legally owned copy of the game.
@@ -20,6 +21,15 @@ few hard rules.
   see `ps3/smoke/smoke_lib.h`), but has tiny physical memory pools (256 MB
   system + 256 MB video). Do not truncate pointers to 32-bit integers; call
   out endianness and memory budgets in changes that touch either.
+
+## Issues and pull requests
+
+- Open a GitHub issue for code problems — bugs, missing hardening, build/CI
+  gaps, or risky code — with the affected file/behaviour, suggested fix, and
+  how to verify it.
+- Do not open issues for documentation-only changes; commit those directly.
+- Reference the fixing issue in the commit message (e.g. `Fixes #N`) and note
+  what was tested before closing it.
 
 ## Branches and submodules
 
