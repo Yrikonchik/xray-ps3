@@ -16,7 +16,7 @@
  *
  * Uploading a .dds chain as it is therefore gets level 0 right and every level
  * above it wrong - which on hardware looks like correct near geometry and a
- * garbled distant one (docs/ps3/STATUS.md, milestone 6 step 9). This module
+ * garbled distant one (docs/ps3/log/2026-10.md, milestone 6 step 9). This module
  * computes the RSX layout and repacks a chain into it.
  *
  * Cost: the image is pitch0 * (rows0 + rows1 + ...) bytes, i.e. about twice

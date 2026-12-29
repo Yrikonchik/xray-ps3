@@ -95,7 +95,7 @@ static_assert(sizeof(TreeVertex) == kTreeVertexStride, "the flora vertex program
 // The engine's per-vertex wind fraction is stored as an s16 in units of
 // 1/FTreeVisual_quant; FTreeVisual_quant = 32768 / FTreeVisual_tile = 2048
 // (FTreeVisual.h:74-75), and tree_wave.vs scales it by consts.x = 1/quant.
-// Measured on l01_escape (step 46): 5..3398 over 279,266 vertices, so the
+// Measured on l01_escape (docs/ps3/log/2026-10.md step 46): 5..3398 over 279,266 vertices, so the
 // engine value can exceed 1 and is deliberately not clamped.
 constexpr float kTreeWindQuant = 2048.0f;
 

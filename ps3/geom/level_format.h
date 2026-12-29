@@ -218,7 +218,7 @@ bool frustum_sphere_outside(const Frustum& frustum, const float center[3], float
 // demo's vertex program are column-vector (VP * p), so a tree needs the
 // transpose: out = M^T, translation in the fourth column. Using M directly
 // leaves the translation in the w row instead, w runs through zero inside a
-// triangle and the geometry wraps through infinity (STATUS step 29).
+// triangle and the geometry wraps through infinity (docs/ps3/log/2026-10.md step 29).
 void tree_model_matrix(const float xform[16], float out_column_major[16]);
 
 struct Geometry
@@ -348,7 +348,7 @@ struct Visual
     float tree_xform[16] = {};
     // The two _5color blocks that follow it, raw as on disk: rgb[3], hemi, sun.
     // FTreeVisual::Load halves them and the render builds c_scale/c_bias/c_sun
-    // from them (STATUS step 36); the demo applies that, the parser does not.
+    // from them (docs/ps3/log/2026-10.md step 36); the demo applies that, the parser does not.
     float tree_scale[5] = {};
     float tree_bias[5] = {};
 };

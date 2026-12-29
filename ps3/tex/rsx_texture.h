@@ -6,7 +6,7 @@
  *
  * 1. Which GCM texture format it maps to. The RSX decodes DXT1/DXT3/DXT5 in
  *    hardware, so for 95.8 % of this game's textures (measured: see
- *    docs/ps3/STATUS.md, milestone 6) the archive bytes are the texture and no
+ *    docs/ps3/log/2026-10.md, milestone 6) the archive bytes are the texture and no
  *    PPU decode happens at all.
  *
  * 2. The byte order of the payload. The PPU and the RSX fetch 32-bit words
@@ -22,7 +22,7 @@
  *   `.swap_bytes = false` for `compressed_rgba_s3tc_dxt1/3/5` and
  *   `.swap_bytes = true` for `rgba8`/`bgra8` - and it renders this game
  *   correctly on a little-endian host. Measured on hardware too: the first
- *   textured run (docs/ps3/STATUS.md, milestone 6 step 6) swapped every 32-bit
+ *   textured run (docs/ps3/log/2026-10.md, milestone 6 step 6) swapped every 32-bit
  *   word of every block and the level came out as coloured static, with both
  *   candidate byte orders failing a 1:1 readback of a known block.
  * - **32-bit colour (A8R8G8B8/X8R8G8B8) needs its 4 bytes reversed**, so that

@@ -10,7 +10,7 @@
  * lzo1x_decompress() is implemented for real in src/lzo1x_decompress.c (the
  * engine needs it to read .db archives and savegames). Everything that
  * produces a stream still fails with LZO_E_NOT_YET_IMPLEMENTED - only the PC
- * archiver compresses. See docs/ps3/STATUS.md, milestone 4.
+ * archiver compresses. See docs/ps3/log/2026-10.md, milestone 4.
  */
 #ifndef PS3_STUB_LZO_LZO1X_H
 #define PS3_STUB_LZO_LZO1X_H

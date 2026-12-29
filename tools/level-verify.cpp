@@ -466,8 +466,9 @@ float engine_lod(float radius, float distance)
 
 /* --- close-zoom / frustum budget ---------------------------------------
  * The demo camera can now zoom into the level (kOrbitMinFactor 0.08 x extent,
- * STATUS step 59), where the old "frustum culling buys nothing" conclusion
- * (steps 23-24) no longer applies: the camera sits inside the level, so most
+ * docs/ps3/log/2026-12.md step 59), where the old "frustum culling buys
+ * nothing" conclusion (docs/ps3/log/2026-10.md steps 23-24) no longer applies:
+ * the camera sits inside the level, so most
  * of the submitted geometry is beside or behind it. This model mirrors the
  * demo's draw path (merged MT0 ranges with SSA + coalesced runs, per-visual
  * MT2 with LOD, per-instance trees with the 2,000 m cap, and the transparent
@@ -1375,7 +1376,7 @@ int main(int argc, char** argv)
         (long long)mt11_bad_windows, 0);
     check(tree_with_swi_data == 0, "MT7 carries no SWI data (it has no LOD)", (long long)tree_with_swi_data, 0);
 
-    /* Tree lighting data (STATUS step 36): the two _5color blocks and, per model
+    /* Tree lighting data (docs/ps3/log/2026-10.md step 36): the two _5color blocks and, per model
      * vertex, the packed normal and the hemisphere base in its alpha. The base
      * has to *vary* to be a real per-vertex channel - if every vertex carries
      * 1.0 the assumption is wrong and the flora program would be fed garbage. */
@@ -2137,9 +2138,10 @@ int main(int argc, char** argv)
                     " today's fixed last window\n");
     }
 
-    /* Close-zoom draw budget (STATUS steps 23-24 measured frustum culling at the
-     * 1.10 x orbit, where the whole level fits in the view; the step-59 pad
-     * camera can zoom to 0.08 x extent, inside the level). The model below
+    /* Close-zoom draw budget (docs/ps3/log/2026-10.md steps 23-24 measured
+     * frustum culling at the 1.10 x orbit, where the whole level fits in the
+     * view; the docs/ps3/log/2026-12.md step-59 pad camera can zoom to 0.08 x
+     * extent, inside the level). The model below
      * mirrors the demo's draw path closely enough to match its hardware log:
      * at 0.08 x extent, height 0.38, azimuth -18.5 the step-59 log reported
      * 4,695 draws / 2,191,480 triangles, within ~1 % of this model's

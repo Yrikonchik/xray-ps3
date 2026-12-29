@@ -7,7 +7,7 @@
  *
  * Porting the real LZO 2.10 999 compressor (pure C, no assembly needed) is
  * the remaining work if the PS3 ever has to write an archive; see
- * docs/ps3/STATUS.md.
+ * docs/ps3/log/2026-10.md.
  */
 #include <lzo/lzo1x.h>
 
