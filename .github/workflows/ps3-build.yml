@@ -12,6 +12,9 @@ jobs:
       # not publish a release asset; nightly-2026-06-17 is the oldest available
       # Linux X64 release and builds the current PS3 targets. See BUILDING.md.
       PS3DEV_RELEASE: nightly-2026-06-17
+      # Tested component pins documented in BUILDING.md section 1.
+      PSL1GHT_PIN: f649a08
+      PS3LIBRARIES_PIN: b2efde5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +36,12 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ps3dev.tar.gz" -C "$RUNNER_TEMP"
           rm -f "$RUNNER_TEMP/ps3dev.tar.gz"
           test -x "$RUNNER_TEMP/ps3dev/ppu/bin/ppu-g++"
+
+      - name: Report PS3 toolchain version
+        run: |
+          set -euo pipefail
+          export PS3DEV="$RUNNER_TEMP/ps3dev"
+          sh tools/ps3-toolchain-info.sh "$PS3DEV" "$PSL1GHT_PIN" "$PS3LIBRARIES_PIN"
 
       - name: Configure PS3 build
         run: |

@@ -5,7 +5,7 @@ current state, demo controls and legal notes, see [README.md](README.md),
 [`docs/ps3/CURRENT.md`](docs/ps3/CURRENT.md), and the monthly history in
 [`docs/ps3/log/`](docs/ps3/log/).
 
-Current state (2026-12-29): the shared host checks and PS3 targets compile with
+Current state (2026-12-30): the shared host checks and PS3 targets compile with
 the pinned toolchain; `ps3_demo` is the demo target on `ps3-demo`, and
 `ps3_sound_test` exercises the real `xrCore` + `xrSound` libaudio path.
 
@@ -25,6 +25,18 @@ and [`docs/ps3/log/`](docs/ps3/log/). CI uses the published
 `nightly-2026-06-17` Linux X64 release for its cross-build check because the
 locally tested `nightly-2026-06-16` has no GitHub release asset; hardware
 results remain tied to the tested configuration above.
+
+Before configure, CI runs `tools/ps3-toolchain-info.sh`: it prints the release
+marker, `ppu-g++` version and `$PS3DEV/build.txt` when present, compares the
+PSL1GHT/ps3libraries commits with the pins above, and emits an advisory
+`::warning::` on a mismatch or when `build.txt` is missing. The published
+`nightly-2026-06-17` tarball has no `build.txt`, so CI logs a warning that its
+component commits cannot be verified; the locally tested installation carries
+`build.txt` and matches both pins. Run it on any toolchain with:
+
+```sh
+sh tools/ps3-toolchain-info.sh "$PS3DEV" f649a08 b2efde5
+```
 
 Toolchain upgrade status (checked 2026-12-22): upstream PSL1GHT is 75 commits
 ahead at `57d5fc4`, and ps3libraries is at `f671e115`. Newer PSL1GHT replaces
@@ -203,6 +215,13 @@ g++ -std=c++17 -O2 -Wall -Wextra \
 `LLVMFuzzerTestOneInput` feeds inputs to `parse_level_geometry()`,
 `parse_level()`, `parse_detail_associations()`, `repack_vertices()` and
 `repack_tree_vertices()`; the corpus is synthetic and contains no game data.
+`.github/workflows/host-libfuzzer.yml` runs this target weekly and on manual
+dispatch for a bounded time (120 s by default) and uploads crash artifacts on
+failure:
+
+```sh
+gh workflow run host-libfuzzer.yml -f max_total_time=300
+```
 
 `tools/lzo-selftest.c` checks the LZO1X compressor/decompressor against the
 host `liblzo2.so.2`; build instructions are in the file header.

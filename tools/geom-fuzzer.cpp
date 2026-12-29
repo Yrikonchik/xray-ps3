@@ -94,7 +94,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         if ((selector & 2u) != 0)
         {
             canonical_decl(buffer, tree);
-            if ((selector & 4u) != 0 && size > 1)
+            if ((selector & 4u) != 0 && size > 2)
             {
                 const std::size_t element = data[1] % buffer.decl.size();
                 switch (data[1] >> 3)
