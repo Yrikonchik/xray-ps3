@@ -29,7 +29,8 @@ commit.
    tree). If that happens, the shortcut is developed on `ps3-demo`, and if the
    result turns out to be the right answer for the port too, it is merged
    `ps3-demo -> master` **once**, with the shortcut documented in
-   `docs/ps3/STATUS.md` first. Anything else stays on the demo branch.
+   `docs/ps3/CURRENT.md` and the current month's `docs/ps3/log/YYYY-MM.md`
+   first. Anything else stays on the demo branch.
 4. **The submodule pointer is the same on both branches**, and it always points
    at a commit of the `ps3` branch inside `openxray/`. A demo-only submodule
    commit would make the two trees impossible to compare.

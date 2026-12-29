@@ -1,8 +1,10 @@
 # AGENTS.md — OpenXRay (S.T.A.L.K.E.R.) on PlayStation 3
 
 Notes for AI/code agents and contributors working on this repository. See
-`README.md` for the project overview, build instructions, AI disclosure, and
-license; `docs/ps3/STATUS.md` is the running engineering log.
+`README.md` for the project overview, AI disclosure, and license; `BUILDING.md`
+for build/test instructions; `docs/ps3/CURRENT.md` for the current state and
+next step; and `docs/ps3/log/YYYY-MM.md` for the historical engineering log
+(read on demand, not auto-loaded).
 
 ## Goal
 
@@ -19,7 +21,11 @@ Milestones, in order:
 3. Stub renderer: window/RSX init, clear screen, present.
 4. Filesystem + archive (`.db`) reading works on PS3.
 5. Load one level's geometry with a basic renderer (no deferred lighting).
-6. Everything else (A-Life, sound, input, performance, SPU offload).
+6. Milestone 6 / `ps3-demo` finish line: a controllable `l01_escape`
+   presentation with level rendering, sky/weather, trees, pad-driven camera
+   modes, working audio, stable measured frame rate, and documented demo
+   shortcuts. Full gameplay (A-Life, physics, scripting, complete `xrEngine`)
+   is outside the demo finish line and belongs to the long-term `master` port.
 
 Milestones 1–5 are closed; milestone 6 is in progress. Do not skip ahead.
 
@@ -37,13 +43,13 @@ export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
   Do not assume modern C++ standard-library features without checking.
 - Tested toolchain: ps3dev `nightly-2026-06-16`, PSL1GHT `f649a08`,
   ps3libraries `b2efde5`. Upstream PSL1GHT is newer but replaces `cgcomp` with
-  `rsx-cgc`; see `README.md` for the deferred upgrade plan and do not modify
+  `rsx-cgc`; see `BUILDING.md` for the deferred upgrade plan and do not modify
   the external `$PS3DEV` installation.
 - Never create, edit, or delete files under `$PS3DEV`/`$PSL1GHT`.
 - PSL1GHT headers/libs live under `$PSL1GHT/ppu/include` and
   `$PSL1GHT/ppu/lib`. Locate headers with `find "$PS3DEV" -name ...` rather
   than guessing.
-- CMake configuration and target commands are in `README.md`. `ps3_demo` and
+- CMake configuration and target commands are in `BUILDING.md`. `ps3_demo` and
   the test targets are the current build targets; the full game is not expected
   to link yet.
 
@@ -57,8 +63,10 @@ export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
   and texture readers, demo, tests.
 - `cmake/` — cross-compilation toolchain files.
 - `tools/` — host-side scripts, self-tests, verifiers, shader rebuild script.
-- `docs/ps3/` — engineering notes. `STATUS.md` is the running log,
-  `DEMO.md` lists demo shortcuts, `BRANCHES.md` defines the branch rules.
+- `docs/ps3/` — engineering notes. `CURRENT.md` is the current-state entry
+  point, `log/YYYY-MM.md` holds the monthly history (search on demand; do not
+  auto-load it), `DEMO.md` lists demo shortcuts, `BRANCHES.md` defines the
+  branch rules.
 
 ## Reference data outside the repo (never commit it)
 
@@ -80,10 +88,12 @@ this repository, and never commit game data anywhere.
 - **Big-endian.** The PS3 PPU is big-endian; OpenXRay and game files assume
   little-endian. Any binary read/write, network, or file-format code needs an
   explicit endianness decision.
-- **32-bit pointers** in the PSL1GHT ABI. Do not assume `sizeof(void*) == 8`
-  or cast pointers to 64-bit integers casually.
-- **Tiny memory:** 256 MB system RAM and 256 MB video RAM in separate pools.
-  Every large allocation needs a stated budget.
+- **64-bit LP64 pointers.** The PPU ABI has 64-bit pointers (`sizeof(void*) == 8`,
+  `sizeof(long) == 8`, confirmed by `ps3/smoke/smoke_lib.h`). Do not assume
+  32-bit pointers or truncate pointers to 32-bit integers.
+- **Tiny memory:** 256 MB system RAM and 256 MB video RAM in separate pools,
+  despite the 64-bit address space. Every large allocation needs a stated
+  budget.
 - **Old toolchain.** Do not assume modern C++ features; compile a small test
   before relying on one.
 - **Cell architecture:** one PPU core runs the main thread; SPUs need separate
@@ -103,8 +113,10 @@ this repository, and never commit game data anywhere.
    stubs that compile, then fill them in. Mark stubs with `// PS3-STUB:`.
 4. **Isolate platform code.** Use `#ifdef PS3` or a dedicated `ps3/` file so the
    upstream tree remains buildable on PC.
-5. **Keep the log.** After a step, append a short dated entry to
-   `docs/ps3/STATUS.md`: what works, what is stubbed, what is blocked.
+5. **Keep the log and current state.** After a step, append a short dated entry
+   to the current month's `docs/ps3/log/YYYY-MM.md` (what works, what is
+   stubbed, what is blocked), and update `docs/ps3/CURRENT.md` if the current
+   state or next step changed.
 6. **Ask before** adding dependencies, changing the build system, deleting
    files, or making design decisions with a memory or architecture impact.
 7. **Verify before claiming.** Hardware behaviour is measured on the console;
@@ -115,9 +127,9 @@ this repository, and never commit game data anywhere.
    `-DXRAY_PS3_SCREENSHOTS=ON -DXRAY_PS3_SCREENSHOT_TRIGGER="frame:30"` (or
    `time:S`, `degree:D`; comma-separated) to save PNGs beside the PS3 log.
    Leave it off otherwise; do not commit screenshots or game images.
-   To pull logs/PNGs to the PC, run `tools/ps3-fetch.py` (default PS3 FTP
-   `192.168.0.103:21`, keeps the last 3 snapshots under the XDG download dir;
-   host-only debug helper, not compiled into the game). To auto-upload the
+   To pull logs/PNGs to the PC, run `tools/ps3-fetch.py` (set the PS3 host via
+   `--host`/`PS3_FTP_HOST`; keeps the last 3 snapshots under the XDG download
+   dir; host-only debug helper, not compiled into the game). To auto-upload the
    finalized `ps3_demo.gnpdrm.pkg` to `/dev_hdd0/packages` after a successful
    build, configure with `-DXRAY_PS3_PKG_UPLOAD=ON` (default OFF; helper
    `tools/ps3-upload-pkg.py`). Keep public builds without the debug screenshot
@@ -125,7 +137,9 @@ this repository, and never commit game data anywhere.
 9. If a task is too large for one pass, propose a split instead of a large
    speculative patch.
 10. **Context hygiene.** Search first (grep/glob), then read only the needed
-    ranges; keep findings in `docs/ps3/STATUS.md` for the next session.
+    ranges. Keep current findings/next step in `docs/ps3/CURRENT.md` and put
+    history in the current month's `docs/ps3/log/YYYY-MM.md` for the next
+    session; do not inline the monthly logs into always-loaded context.
 
 ## Branches and submodule
 

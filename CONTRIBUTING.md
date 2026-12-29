@@ -11,12 +11,15 @@ few hard rules.
   screenshots/logs containing private data, or other copyrighted assets.**
   Use a gitignored folder and your own legally owned copy of the game.
 - Keep changes small and build after every change. For PS3 behaviour, describe
-  the hardware test and the measured numbers in `docs/ps3/STATUS.md`.
+  the hardware test and the measured numbers in the current month's log
+  (`docs/ps3/log/YYYY-MM.md`) and update `docs/ps3/CURRENT.md` if current state
+  or next step changed.
 - Do not invent PSL1GHT/RSX/GCM APIs: check the headers under `$PS3DEV` and
   cite them.
-- The PS3 is big-endian, has 32-bit pointers in the PSL1GHT ABI, and has tiny
-  memory pools (256 MB system + 256 MB video). Call out endianness and memory
-  budgets in changes that touch either.
+- The PS3 is big-endian and uses a 64-bit LP64 ABI (`sizeof(void*) == 8`;
+  see `ps3/smoke/smoke_lib.h`), but has tiny physical memory pools (256 MB
+  system + 256 MB video). Do not truncate pointers to 32-bit integers; call
+  out endianness and memory budgets in changes that touch either.
 
 ## Branches and submodules
 
@@ -33,8 +36,8 @@ few hard rules.
 
 ## Building and testing
 
-See [README.md](README.md) for configure/build commands and host self-tests.
-At minimum, run the host self-tests affected by your change:
+See [BUILDING.md](BUILDING.md) for configure/build commands and host
+self-tests. At minimum, run the host self-tests affected by your change:
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \
