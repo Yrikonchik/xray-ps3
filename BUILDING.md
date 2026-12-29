@@ -158,7 +158,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
   -o /tmp/audio-selftest && /tmp/audio-selftest
 ```
 
-CI also runs deterministic mutation fuzz harnesses under ASan/UBSan:
+CI also runs bounded mutation fuzz harnesses under ASan/UBSan:
 
 - `tools/geom-fuzz.cpp` covers `parse_level`/`parse_level_geometry` (compiled
   with `ps3/geom/level_format.cpp`, `ps3/geom/level_textures.cpp` and
@@ -169,7 +169,40 @@ CI also runs deterministic mutation fuzz harnesses under ASan/UBSan:
   with `ps3/tex/dds.cpp`, `ps3/tex/chain.cpp` and `ps3/tex/rsx_texture.cpp`).
 
 Both are built with `-fsanitize=address,undefined -fno-sanitize-recover=all` and
-run with `--iterations 20000` in `.github/workflows/host-selftests.yml`.
+run with `--iterations 20000` in `.github/workflows/host-selftests.yml`. Each
+run picks a fresh 64-bit seed by default (mixing `std::random_device`, clock/time
+and CI run identifiers) and prints it at startup and completion:
+
+```text
+geom fuzz: seed 12345, 20000 iterations
+geom fuzz: seed 12345, 20000 iterations completed
+```
+
+Replay any seed deterministically with `--seed 12345` (decimal or `0x` hex), or
+ask for a new one explicitly with `--seed=random`. `--dump-corpus DIR` writes the
+valid synthetic seeds (`geometry.bin`, `level.bin`, `detail.ltx` for geom;
+four `.dds` files for tex) for fuzzer use.
+
+Optional coverage-guided libFuzzer target (clang/LLVM, host only; the g++
+mutation steps above stay the always-on CI check):
+
+```sh
+clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
+  -fno-sanitize-recover=all -I ps3/geom \
+  tools/geom-fuzzer.cpp ps3/geom/level_format.cpp \
+  ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
+  -o /tmp/geom-fuzzer
+
+g++ -std=c++17 -O2 -Wall -Wextra \
+  tools/geom-fuzz.cpp ps3/geom/level_format.cpp ps3/geom/level_textures.cpp \
+  ps3/geom/vertex_repack.cpp -o /tmp/geom-fuzz
+/tmp/geom-fuzz --dump-corpus /tmp/geom-corpus
+/tmp/geom-fuzzer /tmp/geom-corpus -max_total_time=60
+```
+
+`LLVMFuzzerTestOneInput` feeds inputs to `parse_level_geometry()`,
+`parse_level()`, `parse_detail_associations()`, `repack_vertices()` and
+`repack_tree_vertices()`; the corpus is synthetic and contains no game data.
 
 `tools/lzo-selftest.c` checks the LZO1X compressor/decompressor against the
 host `liblzo2.so.2`; build instructions are in the file header.

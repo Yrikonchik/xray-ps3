@@ -92,8 +92,10 @@ All code issues from the 2026-12-24 repository review are addressed:
   bounds guards, `tools/tex-fuzz.cpp` added and `tools/geom-fuzz.cpp` extended
   to detail/repack parsing, both under ASan/UBSan in CI. #9 closed:
   `alpha_coverage()` now handles uncompressed formats instead of rejecting them.
-  The remaining open code issue is #6 (vary/log fuzz seed and optional libFuzzer
-  target).
+  #6 closed: both fuzz harnesses use fresh logged seeds by default
+  (`--seed N` to replay, `--dump-corpus DIR` for corpus export), and the
+  optional clang/libFuzzer target `tools/geom-fuzzer.cpp` is documented in
+  `BUILDING.md`.
 
 ## Next step
 
