@@ -2440,8 +2440,8 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
             FS.r_close(stream);
             continue;
         }
-        if (!ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging),
-                static_cast<std::uint8_t*>(image), &layout_error))
+        if (!ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging), layout.dds_total,
+                static_cast<std::uint8_t*>(image), layout.total, &layout_error))
         {
             ++unreadable;
             emit("[ps3] texture chain does not repack (%s): %s\n", layout_error, path.c_str());
@@ -2648,7 +2648,7 @@ bool upload_sky()
     stream->seek(static_cast<int>(header.data_offset));
     stream->r(staging, layout.dds_total);
     const bool repacked = ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging),
-        static_cast<std::uint8_t*>(image), &layout_error);
+        layout.dds_total, static_cast<std::uint8_t*>(image), layout.total, &layout_error);
     if (!repacked)
     {
         emit("[ps3] sky: the cube does not repack (%s): %s\n", layout_error, path.c_str());
@@ -2842,8 +2842,8 @@ bool load_detail_texture(const std::string& name, Texture& out, std::size_t& rsx
         free(image);
         return false;
     }
-    if (!ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging),
-            static_cast<std::uint8_t*>(image), &layout_error))
+    if (!ps3tex::repack_chain(layout, static_cast<const std::uint8_t*>(staging), layout.dds_total,
+            static_cast<std::uint8_t*>(image), layout.total, &layout_error))
     {
         emit("[ps3] detail: chain does not repack (%s): %s\n",
             layout_error != nullptr ? layout_error : "unknown", path.c_str());
