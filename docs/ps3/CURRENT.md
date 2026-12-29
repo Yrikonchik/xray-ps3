@@ -71,23 +71,25 @@ cmake --build build/ps3-openxray5 --target ps3_sound_test -j"$(nproc)"
 - Hardware results must be measured on the console and recorded in the current
   month's log; do not claim unrun PS3 results.
 
-## Open review issues
+## Review follow-ups completed (2026-12-29)
 
-Created from the 2026-12-24 repository review (documentation items were handled
-separately):
+All code issues from the 2026-12-24 repository review are addressed:
 
-- #2 — Harden level/geometry parsers against huge counts and add fuzz/sanitizer
-  coverage.
-- #3 — Add a PS3 cross-build CI job (investigate a fixed ps3dev release/image;
-  the pinned `nightly-2026-06-16` is not a release asset).
-- #4 — Remove verbatim GSC SDK shader lines from shader comments (`sky.fcg`
-  and audit others).
-- #5 — Remove the default `192.168.0.103` FTP host from helper defaults/CMake.
+- #2 — Level/geometry parser counts are bounded before `reserve`/size
+  arithmetic; huge-count regressions added; `tools/geom-fuzz.cpp` mutation
+  harness runs under ASan/UBSan in CI.
+- #3 — `ps3-build.yml` downloads/caches the published ps3dev
+  `nightly-2026-06-17` Linux X64 release, configures with the PS3 toolchain and
+  builds the PS3 test targets (plus `ps3_demo` on this branch).
+- #4 — Verbatim GSC SDK shader lines removed from `ps3/demo/shaders` comments
+  and replaced with own-words derivations; no shader/microcode behavior change.
+- #5 — FTP helpers require `--host`/`PS3_FTP_HOST`; `XRAY_PS3_PKG_UPLOAD=ON`
+  requires an explicit `XRAY_PS3_PKG_UPLOAD_HOST` (personal default removed).
 
 ## Next step
 
-Continue the review follow-ups (#2–#5), then milestone 6: integrate `xrSound`
-into `ps3_demo` and/or add a dedicated audio feeder thread for arbitrary game
-frame stalls (the current backend pumps from the main 60 Hz render loop).
-Always update this file when current state or next step changes, and append a
-dated entry to `log/YYYY-MM.md` for each completed step.
+Milestone 6: integrate `xrSound` into `ps3_demo` and/or add a dedicated audio
+feeder thread for arbitrary game frame stalls (the current backend pumps from
+the main 60 Hz render loop). Always update this file when current state or next
+step changes, and append a dated entry to `log/YYYY-MM.md` for each completed
+step.

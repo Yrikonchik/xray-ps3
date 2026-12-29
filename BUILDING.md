@@ -260,9 +260,10 @@ cmake -S openxray -B build/ps3-openxray5 -G Ninja \
   -DXRAY_PS3_PKG_UPLOAD=ON
 ```
 
-Set the target with `XRAY_PS3_PKG_UPLOAD_HOST`; port `21` and remote directory
-`/dev_hdd0/packages` can also be overridden with
-`XRAY_PS3_PKG_UPLOAD_PORT` and `XRAY_PS3_PKG_UPLOAD_DIR`. The upload runs after
+Set the target with `XRAY_PS3_PKG_UPLOAD_HOST` (required when
+`XRAY_PS3_PKG_UPLOAD=ON`; configuration fails with a clear error if it is
+unset). Port `21` and remote directory `/dev_hdd0/packages` can also be
+overridden with `XRAY_PS3_PKG_UPLOAD_PORT` and `XRAY_PS3_PKG_UPLOAD_DIR`. The upload runs after
 `package_finalize`, only when `ps3_demo` is actually rebuilt/packaged, and a
 failed FTP connection/upload fails the build; turn the option OFF for offline
 or public builds. The default is **OFF**, so normal builds are unchanged. For
