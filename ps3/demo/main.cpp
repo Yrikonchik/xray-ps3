@@ -2,7 +2,7 @@
  * Milestone 6 demo (branch ps3-demo): textured l01_escape geometry on RSX.
  *
  * The level format and texture work is finished on master (ps3/geom, ps3/tex,
- * docs/ps3/STATUS.md), so this program only does the presentation:
+ * docs/ps3/CURRENT.md), so this program only does the presentation:
  *
  *   1. video + RSX context + two frame buffers + a depth buffer,
  *   2. xrCore brings up the locator, which finds the game's .db archives,
@@ -23,25 +23,29 @@
  *      SSA rule), with the matrix folded into the MVP constant. They get the
  *      engine's per-vertex flora lighting (tree_wave.vs formula) from a dedicated
  *      40-byte vertex buffer, their own vertex/fragment programs and the
- *      per-instance c_scale/c_bias/c_sun constants (STATUS steps 36-39). The
- *      buffer's 4th float is the parsed wind fraction, not yet displaced: the
- *      wind was measured on hardware to cost more than its 0.334 px of motion at
- *      this orbit, so it is deferred (STATUS steps 46-48).
+ *      per-instance c_scale/c_bias/c_sun constants (docs/ps3/log/2026-10.md
+ *      steps 36-39). The buffer's 4th float is the parsed wind fraction, not yet
+ *      displaced: the wind was measured on hardware to cost more than its
+ *      0.334 px of motion at this orbit, so it is deferred (docs/ps3/log/2026-10.md
+ *      steps 46-48).
  *   7. the weather's R1 sky cube (sky\sky_19_cube, six DXT1 faces) is drawn
  *      first as one full-screen ray triangle with the sky2 rule, depth test and
- *      write off (STATUS step 50).
- *   8. both level passes apply the R1 weather fog (STATUS step 41): a per-vertex
- *      linear factor from the camera depth, the weather colour and the engine's
- *      near/far relation, with the demo's view distance; `effects\lightplanes`
- *      is unfogged per its SDK `fog(false)` (STATUS step 55).
+ *      write off (docs/ps3/log/2026-11.md step 50).
+ *   8. both level passes apply the R1 weather fog (docs/ps3/log/2026-10.md
+ *      step 41): a per-vertex linear factor from the camera depth, the weather
+ *      colour and the engine's near/far relation, with the demo's view distance;
+ *      `effects\lightplanes` is unfogged per its SDK `fog(false)`
+ *      (docs/ps3/log/2026-12.md step 55).
  *   9. the level's blended materials (def_trans*, wallmarkblend, lightplanes)
- *      are drawn in the transparent pass with the R1 blend states (STATUS
- *      step 44); strict-sorted def_trans* items go back-to-front by distance,
- *      non-strict wallmarkblend/lightplanes go first by SSA (STATUS step 56).
- *      The level fragment program outputs the diffuse alpha.
+ *      are drawn in the transparent pass with the R1 blend states
+ *      (docs/ps3/log/2026-10.md step 44); strict-sorted def_trans* items go
+ *      back-to-front by distance, non-strict wallmarkblend/lightplanes go first
+ *      by SSA (docs/ps3/log/2026-12.md step 56). The level fragment program
+ *      outputs the diffuse alpha.
  *  10. the camera orbits the level's own bounding box (auto-orbit, or PS3 pad
  *      control: rotate/height/zoom/reset/quit); an untouched run exits after
- *      kDemoSeconds, an interacted run exits on Start (STATUS step 59).
+ *      kDemoSeconds, an interacted run exits on Start (docs/ps3/log/2026-12.md
+ *      step 59).
  *      Triangle toggles a near-level free/player camera with yaw/pitch and
  *      horizontal movement/height controls (PS3-DEMO: 70, DEMO.md 27).
  *
@@ -148,7 +152,7 @@ constexpr u32 kDemoSeconds = 60;
  * texcoord is s16 with the UV fraction inside two D3DCOLOR elements. */
 /* PS3-DEMO: 2a - the native 32-byte vertex is repacked, see the comment above. */
 constexpr u32 kVertexStride = ps3geom::kFloatVertexStride;
-/* PS3-DEMO: 18 - the dedicated tree vertex layout (STATUS step 37). */
+/* PS3-DEMO: 18 - the dedicated tree vertex layout (docs/ps3/log/2026-10.md step 37). */
 constexpr u32 kTreeVertexStride = ps3geom::kTreeVertexStride;
 
 /* Two buffers per texture: the .dds chain as stored (tightly packed) and the
@@ -158,7 +162,8 @@ constexpr u32 kTextureStagingBytes = 8u * 1024 * 1024;
 constexpr u32 kTextureImageBytes = 16u * 1024 * 1024;
 
 /* MT_NORMAL and MT_PROGRESSIVE: the two types whose vertices are baked world
- * space (docs/ps3/STATUS.md, step 5). MT2 is drawn through its LOD windows. */
+ * space (docs/ps3/log/2026-10.md, milestone 5 step 5). MT2 is drawn through its
+ * LOD windows. */
 constexpr std::uint8_t kNormalType = 0;
 constexpr std::uint8_t kProgressiveType = 2;
 /* PS3-DEMO: 12 - MT_TREE_ST and MT_TREE_PM. Not just trees: the level puts
@@ -291,7 +296,8 @@ constexpr u32 kFragmentConstantCount = kDrawableGroupCount;
 
 /* PS3-DEMO: 5 - the orbit radius. 1.10 x the level extent put the camera ~2.9 km
  * out; the engine's own SSA discard then leaves a few thousand triangles on
- * screen (STATUS step 26). 0.60 x came next; with MT0 culled per visual (step 32)
+ * screen (docs/ps3/log/2026-10.md step 26). 0.60 x came next; with MT0 culled
+ * per visual (docs/ps3/log/2026-10.md step 32)
  * the frame at 0.60 x is only 242 k triangles, so the orbit is 0.45 x:
  * 1,193 m from the centre, ~683 k triangles at the measured budget, and three
  * times as many tree instances survive the discard as at 0.60 x. */
@@ -357,8 +363,9 @@ constexpr float kTreeMaxDistance = 2000.0f;
 /* PS3-DEMO: 26 - static tree bake budget and the baked vertex layout. The
  * budget is RSX memory for baked vertices; the per-instance u16 index buffer
  * adds 2,086 KiB for the l01_escape selection (16,348 KiB vertices), so the
- * total step is ~18 MiB and leaves ~53 MiB of the 256 MiB RSX free (STATUS
- * step 69). Vertex: world position 3f, diffuse UV 2f, prelit R1 flora colour
+ * total step is ~18 MiB and leaves ~53 MiB of the 256 MiB RSX free
+ * (docs/ps3/log/2026-12.md step 69). Vertex: world position 3f, diffuse UV 2f,
+ * prelit R1 flora colour
  * 3f = 32 bytes; the existing tree.fcg consumes it unchanged. */
 constexpr std::size_t kTreeBakeBudgetBytes = 16u * 1024u * 1024u;
 struct BakedTreeVertex
@@ -408,7 +415,7 @@ float g_detail_inv_range = 1.0f / kDetailEngineRange;
 
 constexpr u32 kNoTexture = 0xffffffffu;
 
-/* PS3-DEMO: 18 - the flora lighting environment (STATUS step 39).
+/* PS3-DEMO: 18 - the flora lighting environment (docs/ps3/log/2026-10.md step 39).
  *
  * l01_escape names the `default` weather set (gamedata/config/game_maps_single.ltx)
  * but the demo has no clock, so this is one documented preset: [default_weather_09]
@@ -461,7 +468,7 @@ void environment_sun_dir(float altitude_degrees, float heading_degrees, float ou
     out[2] = std::cos(pitch) * std::cos(heading);
 }
 
-/* PS3-DEMO: 19/20 - R1 fog (STATUS steps 41-42).
+/* PS3-DEMO: 19/20 - R1 fog (docs/ps3/log/2026-10.md steps 41-42).
  *
  * The weather preset is the same [default_weather_09]: fog_color
  * 0.478/0.506/0.545, fog_density 0.9, fog_distance 350. R1's DX9 fog stage
@@ -611,7 +618,7 @@ void trace(const char* step)
     emit("[ps3] >> %lu ms: %s\n", (unsigned long)SDL_GetTicks(), step);
 }
 
-/* --- PS3 pad input and the controllable orbit camera (STATUS step 59) --- */
+/* --- PS3 pad input and the controllable orbit camera (docs/ps3/log/2026-12.md step 59) --- */
 
 struct CameraOrbit
 {
@@ -1478,7 +1485,7 @@ void* gpu_alloc(std::size_t size, const char* what)
 }
 
 /* PS3-DEMO: 4 - one merged draw per (vertex buffer, material). The GPU costs ~6 us
- * per draw call (docs/ps3/STATUS.md, the draw-call budget), so 3,272 per-visual
+ * per draw call (docs/ps3/log/2026-10.md, the draw-call budget), so 3,272 per-visual
  * draws cost ~20 ms of a 16.7 ms frame. Grouping the visuals that share a vertex
  * buffer and a shader and concatenating their indices into one buffer gives 370
  * draws for all of l01_escape.
@@ -1572,7 +1579,7 @@ struct Draw
     std::uint32_t index_count;
     /* PS3-DEMO: 11 - MT2 draws carry the visual's LOD windows: the frame picks
      * one from the camera distance and draws that sub-range of index_offset
-     * (docs/ps3/STATUS.md, MT2 LOD). lod_window_count 0 = draw the whole range. */
+     * (docs/ps3/log/2026-10.md, MT2 LOD). lod_window_count 0 = draw the whole range. */
     std::uint32_t lod_first_window;
     std::uint32_t lod_window_count;
     float sphere_center[3];
@@ -2108,7 +2115,7 @@ void material_maps(const std::string& entry, std::string& sun, std::string& hemi
 /* Uploads the diffuse texture of every shader entry the drawable visuals use.
  *
  * The archive bytes are the texture: 95.8 % of this game's textures are DXT and
- * the RSX decodes DXT1/DXT3/DXT5 in hardware (docs/ps3/STATUS.md, milestone 6),
+ * the RSX decodes DXT1/DXT3/DXT5 in hardware (docs/ps3/log/2026-10.md, milestone 6),
  * so the only conversion is the byte order (ps3/tex/rsx_texture.h). Level 0
  * only for now - 44 MiB instead of 55 MiB with the mip chains, and one less
  * unknown in the first textured frame. */
@@ -2120,7 +2127,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     shader_hemi.assign(level.shaders.size(), kNoTexture);
 
     /* Only the shader entries the drawable visuals actually use: that is the
-     * 255 base textures + 10 lightmaps measured on hardware (docs/ps3/STATUS.md),
+     * 255 base textures + 10 lightmaps measured on hardware (docs/ps3/log/2026-10.md),
      * not every entry in the level's table. */
     std::vector<bool> used(level.shaders.size(), false);
     for (const ps3geom::Visual& visual : level.visuals)
@@ -2270,7 +2277,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
         /* The RSX's linear texture layout gives every mip level the *level-0*
          * pitch, so a tightly packed .dds chain has to be repacked - uploading
          * it as it is gets level 0 right and every level above it wrong
-         * (docs/ps3/STATUS.md, step 9). A file that holds fewer levels than its
+         * (docs/ps3/log/2026-10.md, milestone 6 step 9). A file that holds fewer levels than its
          * header claims falls back to level 0 instead of being dropped. */
         ps3tex::ChainLayout layout;
         const char* layout_error = nullptr;
@@ -2553,7 +2560,7 @@ bool upload_textures(const ps3geom::Level& level, std::vector<u32>& shader_textu
     return true;
 }
 
-/* PS3-DEMO: 22 - the real R1 sky cube (STATUS step 50).
+/* PS3-DEMO: 22 - the real R1 sky cube (docs/ps3/log/2026-11.md step 50).
  *
  * weather_default_09 names sky\sky_19_cube: 512x512 DXT1, six faces, no mips,
  * caps2 0xFE00. The DDS faces are sequential (128 + n*131,072) and
@@ -3275,7 +3282,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
      * its models are drawn whole.
      *
      * PS3-DEMO: 18/46 - the same model ranges are also repacked into a dedicated
-     * 40-byte tree vertex buffer (STATUS steps 37/46: 279,266 vertices in 176
+     * 40-byte tree vertex buffer (docs/ps3/log/2026-10.md steps 37/46: 279,266 vertices in 176
      * models, 11.17 MB / 10.65 MiB; the 4th float is the parsed wind fraction,
      * unused until a camera close enough to show the wind exists). The indices
      * are already v_base-relative, so they address a
@@ -3372,7 +3379,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
             tree.index_offset = tree_models[model].dst_index; // index offset until upload
             tree.index_count = tree_models[model].index_count;
             tree.shader_id = visual.shader_id;
-            /* PS3-DEMO: 18 - the per-instance flora constants (STATUS step 36). */
+            /* PS3-DEMO: 18 - the per-instance flora constants (docs/ps3/log/2026-10.md step 36). */
             tree_lighting_constants(visual.tree_scale, visual.tree_bias, tree.c_scale, tree.c_bias,
                 tree.c_sun);
             for (int i = 0; i < 16; ++i)
@@ -3425,7 +3432,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
     /* The RSX fetches vertex and index data big-endian (PSL1GHT's own samples
      * reorder bytes for it), and level.geom stores its payloads little-endian
      * like every other engine file, so nothing can be copied to RSX memory as
-     * it comes out of the archive - see docs/ps3/STATUS.md, step 7. The swap
+     * it comes out of the archive - see docs/ps3/log/2026-10.md, milestone 5 step 7. The swap
      * runs on a cached staging buffer: RSX memory is mapped uncached, so
      * reading it back to convert in place would be the slow way round. One
      * buffer, sized for the largest payload, serves all 29 of them.
@@ -3746,7 +3753,7 @@ bool load_level(std::vector<Group>& groups, float bbox_min[3], float bbox_max[3]
              * sub-range of that visual's own merged index range, and the rest of
              * that range sits between the window and the next visual's, so windows
              * cannot coalesce across visuals: this is 411 draws instead of 67
-             * (docs/ps3/STATUS.md, MT2 LOD). MT0 has no LOD windows and stays one
+             * (docs/ps3/log/2026-10.md, MT2 LOD). MT0 has no LOD windows and stays one
              * draw per merged group. */
             if (type == kProgressiveType)
             {
@@ -5348,7 +5355,7 @@ int main()
             frames = 0;
             /* The timing averages are per report window too; resetting only
              * frames/last_report made these values drift to a cumulative
-             * average after a varied-camera run (STATUS step 62). */
+             * average after a varied-camera run (docs/ps3/log/2026-12.md step 62). */
             draw_us = 0;
             flip_us = 0;
             draw_frames = 0;

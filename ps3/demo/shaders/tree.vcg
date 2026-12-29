@@ -2,7 +2,7 @@
 //
 // This is the demo's own implementation of the R1 flora lighting formula
 // (X-Ray SDK 0.4: gamedata/shaders/r1/tree_wave.vs + r1/common.h). The
-// derivation is recorded in docs/ps3/STATUS.md step 36; no SDK source is
+// derivation is recorded in docs/ps3/log/2026-10.md step 36; no SDK source is
 // copied here.
 //
 // Per vertex the demo's tree layout is 40 bytes (ps3/geom/vertex_repack.h):
@@ -10,8 +10,8 @@
 //   L_base (the packed normal's alpha) float at 32, wind fraction float at 36.
 // The fraction is parsed and uploaded but **not used here**: the wind
 // displacement was measured on hardware to cost the frame its vsync margin
-// while moving only 0.334 px at the demo orbit, so it is deferred (STATUS step
-// 48; the formula is recorded in step 46). This program is the step-45 lighting
+// while moving only 0.334 px at the demo orbit, so it is deferred (see
+// docs/ps3/log/2026-10.md steps 45-48). This program is the step-45 lighting
 // path with the 40-byte stride.
 //
 // Per draw: mvp (view * model) and the model matrix for the normals, because

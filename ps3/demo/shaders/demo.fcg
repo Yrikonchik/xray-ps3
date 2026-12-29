@@ -29,7 +29,7 @@
 // material_alpha_test() in ps3/demo/main.cpp. 0 keeps every material opaque for
 // the alpha test; blending is a separate render state.
 //
-// Terrain detail (STATUS step 63 / DEMO.md 24): r1/lmap_dt.ps multiplies the
+// Terrain detail (docs/ps3/log/2026-12.md step 63 / DEMO.md 24): r1/lmap_dt.ps multiplies the
 // lit base by `detail * 2`, with detail = tex2D(s_detail, tc) * dt_mul +
 // dt_add sampled from detailMap. Non-detail materials arrive with dt_mul = 0
 // and dt_add = 0.5, so detail * 2 = 1 and the texture is not sampled at all

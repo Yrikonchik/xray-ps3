@@ -15,7 +15,7 @@
 // forward and the engine's near/far relation; the fragment pass does the actual
 // lerp. Interpolating the factor is what D3D's vertex fog does.
 //
-// Terrain detail (STATUS step 63 / DEMO.md 24): r1/lmap_dt.vs computes
+// Terrain detail (docs/ps3/log/2026-12.md step 63 / DEMO.md 24): r1/lmap_dt.vs computes
 // calc_detail(v.P) per vertex from the world position and eye_position, and
 // passes the detail UV (base UV * dt_params.xy) and the two fade terms
 // (c0.a = dt_mul, c1.a = dt_add) to the pixel pass. detail_params.x/y is the
