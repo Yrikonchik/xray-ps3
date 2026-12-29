@@ -86,8 +86,9 @@ All code issues from the 2026-12-24 repository review are addressed:
 - #5 — FTP helpers require `--host`/`PS3_FTP_HOST`; `XRAY_PS3_PKG_UPLOAD=ON`
   requires an explicit `XRAY_PS3_PKG_UPLOAD_HOST` (personal default removed).
 - Follow-up review (2026-12-29): GitHub issue workflow documented in
-  `AGENTS.md`/`CONTRIBUTING.md`; open code follow-ups are #6 (fuzz seed/libFuzzer),
-  #7 (stale status paths in code comments), #8 (fuzz coverage for other parsers).
+  `AGENTS.md`/`CONTRIBUTING.md`; #7 stale status paths in code comments updated
+  to `docs/ps3/log/YYYY-MM.md`; open code follow-ups are #6 (fuzz
+  seed/libFuzzer) and #8 (fuzz coverage for other parsers).
 
 ## Next step
 
