@@ -30,8 +30,8 @@ set(XRAY_PS3_SCREENSHOT_TRIGGER "frame:30" CACHE STRING
 # finalized ps3_demo.gnpdrm.pkg is uploaded over FTP after a successful build
 # and overwrites the package in the PS3's packages folder. See README.md.
 option(XRAY_PS3_PKG_UPLOAD "Upload ps3_demo.gnpdrm.pkg to the PS3 over FTP after building" OFF)
-set(XRAY_PS3_PKG_UPLOAD_HOST "192.168.0.103" CACHE STRING
-    "PS3 FTP host for ps3_demo package upload")
+set(XRAY_PS3_PKG_UPLOAD_HOST "" CACHE STRING
+    "PS3 FTP host for ps3_demo package upload (required when XRAY_PS3_PKG_UPLOAD=ON)")
 set(XRAY_PS3_PKG_UPLOAD_PORT "21" CACHE STRING
     "PS3 FTP port for ps3_demo package upload")
 set(XRAY_PS3_PKG_UPLOAD_DIR "/dev_hdd0/packages" CACHE STRING
@@ -450,6 +450,11 @@ function(ps3_add_demo)
     ps3_package_executable(ps3_demo "xrDemo" "DEMO00001")
 
     if (XRAY_PS3_PKG_UPLOAD)
+        if ("${XRAY_PS3_PKG_UPLOAD_HOST}" STREQUAL "")
+            message(FATAL_ERROR
+                "XRAY_PS3_PKG_UPLOAD=ON requires XRAY_PS3_PKG_UPLOAD_HOST "
+                "(pass -DXRAY_PS3_PKG_UPLOAD_HOST=<ps3-ip>)")
+        endif()
         find_program(PS3_UPLOAD_PYTHON NAMES python3)
         if (NOT PS3_UPLOAD_PYTHON)
             message(FATAL_ERROR "XRAY_PS3_PKG_UPLOAD=ON requires python3 on the host")
