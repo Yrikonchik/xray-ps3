@@ -67,6 +67,15 @@ struct PortalGraph
 // fit the graph). The level is not modified.
 bool build_portal_graph(const Level& level, PortalGraph& out);
 
+struct PortalScissor
+{
+    float min_x = 0.0f;
+    float min_y = 0.0f;
+    float max_x = 1.0f;
+    float max_y = 1.0f;
+    float depth = 0.0f;
+};
+
 struct PortalTraversalParams
 {
     // CPortalTraverser::VQ_SSA threshold: portals whose r^2 / dist^2 projected
@@ -74,6 +83,17 @@ struct PortalTraversalParams
     float ssa_discard = 0.0f;
     // Optional safety cap on stack entries (0 means no extra cap).
     std::size_t max_stack = 0;
+    // Optional row-major view-projection matrix (column vector, same convention
+    // as frustum_from_view_projection): when set, portal scissor rectangles are
+    // computed in [0,1] screen space (x right, y down) and intersected with the
+    // parent scissor, mirroring CPortalTraverser::VQ_SCISSOR.
+    const float* view_projection = nullptr;
+};
+
+struct SectorScissor
+{
+    std::uint32_t sector = 0;
+    PortalScissor scissor;
 };
 
 struct PortalVisit
@@ -88,6 +108,9 @@ struct PortalTraversalResult
 {
     std::vector<std::uint32_t> sectors; // unique visible sectors, start first
     std::vector<PortalVisit> portals;   // portals actually traversed
+    // Populated when params.view_projection != nullptr: one entry per sector
+    // stack visit (engine CSector::r_scissors equivalent).
+    std::vector<SectorScissor> scissors;
 };
 
 // Traverses from start_sector for a camera at view inside view_frustum.

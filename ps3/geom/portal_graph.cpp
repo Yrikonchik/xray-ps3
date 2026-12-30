@@ -290,6 +290,58 @@ float portal_ssa(const PortalGeometry& portal, const float view[3])
         std::fabs(dot3(portal.normal, dir) / distance);
     return ssa;
 }
+
+bool project_scissor(const float* matrix, const ClipPoly& poly,
+    const PortalScissor& parent, PortalScissor& out)
+{
+    if (poly.count < 3)
+        return false;
+    float min_x = 1.0e30f;
+    float min_y = 1.0e30f;
+    float max_x = -1.0e30f;
+    float max_y = -1.0e30f;
+    float depth = 1.0e30f;
+    for (int i = 0; i < poly.count; ++i)
+    {
+        const float* p = poly.p[i];
+        float clip[4];
+        for (int row = 0; row < 4; ++row)
+        {
+            clip[row] = matrix[row * 4 + 0] * p[0] + matrix[row * 4 + 1] * p[1] +
+                matrix[row * 4 + 2] * p[2] + matrix[row * 4 + 3];
+        }
+        if (!(clip[3] > 1.0e-6f))
+        {
+            // A vertex at/behind the eye after clipping: keep the parent
+            // scissor rather than inventing a projective box.
+            out = parent;
+            return true;
+        }
+        const float inv_w = 1.0f / clip[3];
+        const float ndc_x = clip[0] * inv_w;
+        const float ndc_y = clip[1] * inv_w;
+        const float ndc_z = clip[2] * inv_w;
+        const float u = ndc_x * 0.5f + 0.5f;
+        const float v = 0.5f - ndc_y * 0.5f; // screen y down
+        if (u < min_x) min_x = u;
+        if (u > max_x) max_x = u;
+        if (v < min_y) min_y = v;
+        if (v > max_y) max_y = v;
+        const float mapped_depth = (ndc_z + 1.0f) * 0.5f;
+        if (mapped_depth < depth) depth = mapped_depth;
+    }
+    if (!(min_x < max_x) || !(min_y < max_y))
+        return false;
+
+    out.min_x = std::max(min_x, parent.min_x);
+    out.min_y = std::max(min_y, parent.min_y);
+    out.max_x = std::min(max_x, parent.max_x);
+    out.max_y = std::min(max_y, parent.max_y);
+    if (!(out.min_x < out.max_x) || !(out.min_y < out.max_y))
+        return false;
+    out.depth = depth;
+    return true;
+}
 } // namespace
 
 bool build_portal_graph(const Level& level, PortalGraph& out)
@@ -418,10 +470,11 @@ bool traverse_portal_graph(const PortalGraph& graph, std::uint32_t start_sector,
     {
         std::uint32_t sector;
         ClipFrustum frustum;
+        PortalScissor scissor;
     };
 
     std::vector<StackItem> stack;
-    stack.push_back({start_sector, initial});
+    stack.push_back({start_sector, initial, PortalScissor{}});
     std::vector<unsigned char> portal_seen(graph.portals.size(), 0);
     std::vector<unsigned char> sector_seen(graph.sector_portals.size(), 0);
 
@@ -436,6 +489,8 @@ bool traverse_portal_graph(const PortalGraph& graph, std::uint32_t start_sector,
             sector_seen[item.sector] = 1;
             out.sectors.push_back(item.sector);
         }
+        if (params.view_projection != nullptr)
+            out.scissors.push_back({item.sector, item.scissor});
 
         for (const std::uint32_t portal_id : graph.sector_portals[item.sector])
         {
@@ -462,6 +517,11 @@ bool traverse_portal_graph(const PortalGraph& graph, std::uint32_t start_sector,
             if (!clip_polygon(item.frustum, portal, clipped))
                 continue;
 
+            PortalScissor child_scissor = item.scissor;
+            if (params.view_projection != nullptr &&
+                !project_scissor(params.view_projection, clipped, item.scissor, child_scissor))
+                continue;
+
             ClipFrustum child;
             make_portal_frustum(item.frustum, far_plane, clipped, view, portal, child);
 
@@ -475,7 +535,7 @@ bool traverse_portal_graph(const PortalGraph& graph, std::uint32_t start_sector,
 
             if (params.max_stack > 0 && stack.size() + 1 >= params.max_stack)
                 continue;
-            stack.push_back({next, child});
+            stack.push_back({next, child, child_scissor});
         }
     }
     return true;
