@@ -485,10 +485,12 @@ instances, triangle-weighted over 32 orbit angles, gives:
 | 1 x extent (2.42 km) | 54.8 % | 0.0 % |
 | 2 x extent (4.83 km) | 82.1 % | 0.0 % |
 
-2 x extent is used: the near half stays clear, the far edge reaches ~47 % fog,
-and nothing is fully fogged. The distance is a demo scale of the engine's
-density/range; the colour is the demo blend above. The clear colour itself is
-still unchanged, so fog remains the only variable in this step.
+2 x extent was the original scale: the near half stayed clear and the far edge
+reached ~47 % fog. PS3-DEMO 74 (entry 29) pulled the distance in to **0.7 x
+extent** (1.69 km, near 144 m, far 1.68 km) and culls geometry wholly beyond
+the fog far plane. The distance is a demo scale of the engine's density/range;
+the colour is the demo blend above. The clear colour itself is still unchanged,
+so fog remains the only variable in this step.
 
 The bring-up marker's fog skip (the old `flatColour.a` branchless lerp) went
 with the marker in STATUS step 58; the fragment shader now has one plain fog
@@ -652,7 +654,7 @@ microcode). The cube is an identity upload of the DDS faces
 
 Faked: one cube and one fixed preset (no second sky texture, no cloud layer,
 no sun/flare, no sky rotation, no HDR/tonemap). The level still uses the demo's
-`2 x extent` fog distance rather than the preset's 350 m (DEMO.md 19).
+`0.7 x extent` fog distance rather than the preset's 350 m (DEMO.md 19/29).
 
 Replaced by: `dxEnvironmentRender::RenderSky()` / `CBlender_skybox`, the
 per-time `CEnvDescriptor` pair with its blend weight, the clouds pass and the
@@ -881,7 +883,7 @@ subsystems are ported.
   and played around the camera with the engine's min/max distance and
   `sound_period`/`period0..3` schedule; level music tracks and ambient particle
   effects are not ported. The backend has a dedicated libaudio feeder thread
-  with a 64-block RAM mix queue, and parses the game's binary little-endian
+  with a 128-block RAM mix queue, and parses the game's binary little-endian
   Ogg comment metadata for per-sound distance/volume.
 - **Camera handedness**: X-Ray's world is DirectX left-handed. `mat4_look_at`,
   `camera_basis` and free-camera strafe use `right = cross(up, forward)` and
@@ -895,9 +897,43 @@ subsystems are ported.
 
 Cost: positional static sounds only exist at their level spots; weather
 ambient channels are the only always-around-the-player audio. Feeder ring
-underruns were observed in a long run (1022 blocks) when the main thread could
-not mix ahead fast enough (new emitters also prefill synchronously); increase
-the queue or move prefill off the render thread if it becomes audible.
+underruns were observed in long runs (1022 and 2416 blocks). The PS3 `xrSound`
+backend now raises the RAM mix queue from 64 to 128 blocks (256 KiB, 682.7 ms)
+and keeps only a one-block (100 ms) Ogg prefill lookahead, decoding on demand
+in `obtain_block()`; the per-sound demo balance scales are in entry 29. This
+backend change was host/PS3-built but not yet hardware-verified.
 
 Replaced by: the engine's sound scene/level sound manager and music/ambient
 systems once `xrGame`/`xrEngine` are ported.
+
+
+## 29. Closer fog/draw distance, fully-fogged culling and audio balance
+
+`ps3/demo/main.cpp`: after the 2026-12-30 hardware run (weather ambient loaded
+30/30 sounds, no Ogg-comment warnings, visuals confirmed, feeder stats
+`ring underruns 2416`), three demo tuning changes were made:
+
+- **Closer fog/draw distance**: `kFogDistanceScale` is `0.7` instead of `2.0`
+  (extent 2,417 m -> demo distance 1,692 m, near 144 m, far 1,675 m). Anything
+  whose bounding sphere is wholly at or beyond `fog_far` in view depth is now
+  skipped in the opaque MT0/MT2 passes, instanced and baked trees, and the
+  transparent pass (except `fog(false)` lightplanes). The fog shader outputs
+  pure `fog_color` at factor 0, so the cut cannot pop. A host probe at the
+  default 0.45 x orbit/azimuth 0 predicts 215 of 3,272 MT0/MT2 visuals and
+  32,970 of 1,340,015 triangles (2.5 %) culled; the frame log gains a
+  `N past fog` counter. This is a demo-scale distance, not the engine's 350 m
+  weather range; the cull is the demo's replacement for portal/occlusion
+  culling.
+- **Weather ambient volume**: every ambient play is scaled by
+  `kAmbientVolumeScale = 0.6` (-4.4 dB) after `play_at_pos`, because ambient
+  was a little loud on hardware. The log prints `vol 0.60` on ambient play.
+- **Static flies balance**: any `level.snd_static` sound whose name contains
+  `flies` is scaled by `kStaticFliesVolumeScale = 0.5` (`nature\new_flies1`
+  drops from 0.30 to 0.15), because the safehouse flies sit close to the
+  listener while the radio/`magnitofon_2` is ~13 m away. All other static
+  volumes/frequencies and the little-endian Ogg comment `minDist`/`maxDist`/
+  `baseVolume` stay unchanged.
+
+Cost: a foggier level view, and a name-based volume exception for the flies
+loop. Replaced by: the engine's real weather-range/fog plane, music/ambient
+volume settings and level-sound manager once `xrEngine`/`xrGame` are ported.

@@ -497,8 +497,9 @@ void environment_sun_dir(float altitude_degrees, float heading_degrees, float ou
  *   extent      2.42 km mean 54.8 %,          0.0 % fully fogged
  *   2*extent    4.83 km mean 82.1 %,          0.0 % fully fogged, 1.7 % clear
  *
- * 2*extent keeps the near half clear and fades the far edge to ~47 % fog. The
- * engine's near/far relation is kept exactly:
+ * 2*extent was the original demo scale; PS3-DEMO 74 pulls it in to 0.7*extent
+ * and culls geometry wholly beyond fog_far. The engine's near/far relation is
+ * kept exactly:
  *   fog_near = (1-density)*0.85*distance, fog_far = 0.99*distance
  * (Environment_misc.cpp:509-510). */
 constexpr float kFogWeather[3] = {0.478f, 0.506f, 0.545f};
@@ -506,7 +507,13 @@ constexpr float kFogLuminance = 1.1f;
 constexpr float kFogColour[3] = {kFogWeather[0] * kFogLuminance, kFogWeather[1] * kFogLuminance,
     kFogWeather[2] * kFogLuminance};
 constexpr float kFogDensity = 0.9f;
-constexpr float kFogDistanceScale = 2.0f;
+/* PS3-DEMO: 74 - fog distance pulled in from 2 x extent (4.83 km) to 0.7 x
+ * extent (1.69 km, far plane 1.68 km) at the user's request, and anything
+ * whose bounding sphere lies completely beyond the fog far plane is culled:
+ * it is 100 % fog-coloured and therefore invisible. Host probe at the default
+ * 0.45 x orbit, azimuth 0: 215 of 3,272 drawable MT0/MT2 visuals and 32,970 of
+ * 1,340,015 triangles (2.5 %) are beyond the far plane and culled. */
+constexpr float kFogDistanceScale = 0.7f;
 
 /* PS3-DEMO: 22 - default_weather_09 sky_color.
  *
@@ -1842,6 +1849,7 @@ u32 g_frame_lod_coarsest = 0;
  * the view-frustum test, and the demo's tree distance cap. */
 u32 g_frame_discarded = 0;
 u32 g_frame_frustum_culled = 0;
+u32 g_frame_fog_culled = 0;
 u32 g_frame_cut = 0;
 
 /* Fragment-program constant buffers: one per colour group (the colour is
@@ -4374,7 +4382,7 @@ void draw_sky(const float forward[3], const float right[3], const float up[3])
 }
 
 void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, const float eye[3],
-    const float fog_plane[4], const std::vector<ps3geom::SwiWindow>& windows,
+    const float fog_plane[4], float fog_far, const std::vector<ps3geom::SwiWindow>& windows,
     const std::vector<TreeDraw>& trees, const std::vector<BakedTreeGroup>& baked_trees,
     const float sky_forward[3], const float sky_right[3], const float sky_up[3])
 {
@@ -4430,6 +4438,7 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     g_frame_lod_coarsest = 0;
     g_frame_discarded = 0;
     g_frame_frustum_culled = 0;
+    g_frame_fog_culled = 0;
     g_frame_cut = 0;
 
     int detail_state_texture = -2;
@@ -4484,6 +4493,13 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     const auto outside_view = [&frustum](const float center[3], float radius) {
         return ps3geom::frustum_sphere_outside(frustum, center, radius);
     };
+    /* PS3-DEMO: 74 - a bounding sphere entirely at or beyond fog_far in view
+     * depth is fully fog-coloured, so it can be skipped without a visible pop. */
+    const auto fully_fogged = [&eye, &sky_forward, fog_far](const float center[3], float radius) {
+        const float depth = (center[0] - eye[0]) * sky_forward[0] +
+            (center[1] - eye[1]) * sky_forward[1] + (center[2] - eye[2]) * sky_forward[2];
+        return depth - radius >= fog_far;
+    };
     for (u32 group = 0; group < groups.size(); ++group)
     {
         const float alpha_off[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -4531,6 +4547,11 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 if (outside_view(draw.sphere_center, draw.sphere_radius))
                 {
                     ++g_frame_frustum_culled;
+                    continue;
+                }
+                if (draw.fog && fully_fogged(draw.sphere_center, draw.sphere_radius))
+                {
+                    ++g_frame_fog_culled;
                     continue;
                 }
             }
@@ -4621,6 +4642,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                         flush_run();
                         continue;
                     }
+                    if (draw.fog && fully_fogged(range.sphere_center, range.sphere_radius))
+                    {
+                        ++g_frame_fog_culled;
+                        flush_run();
+                        continue;
+                    }
                     if (run_end != run_start && range.dst_index != run_end)
                         flush_run();
                     if (run_end == run_start)
@@ -4693,6 +4720,11 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
         if (outside_view(tree.sphere_center, tree.sphere_radius))
         {
             ++g_frame_frustum_culled;
+            continue;
+        }
+        if (fully_fogged(tree.sphere_center, tree.sphere_radius))
+        {
+            ++g_frame_fog_culled;
             continue;
         }
 
@@ -4840,6 +4872,12 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                     flush_run();
                     continue;
                 }
+                if (fully_fogged(instance.sphere_center, instance.sphere_radius))
+                {
+                    ++g_frame_fog_culled;
+                    flush_run();
+                    continue;
+                }
                 if (in_run && (instance.vertex_offset != run_vertex_offset ||
                                   instance.index_offset != run_index_offset + run_index_count))
                     flush_run();
@@ -4896,6 +4934,11 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
                 if (outside_view(center, radius))
                 {
                     ++g_frame_frustum_culled;
+                    return;
+                }
+                if (draw.fog && fully_fogged(center, radius))
+                {
+                    ++g_frame_fog_culled;
                     return;
                 }
                 TransparentItem item = {};
@@ -5115,6 +5158,14 @@ void init_audio(DemoAudio& audio)
     emit("[ps3] sound: scene %p\n", (void*)audio.scene);
 }
 
+/* PS3-DEMO: 74 - demo audio balance. The weather ambient channels are scaled
+ * down slightly (-4.4 dB) because they were a little loud on hardware; the
+ * Cordon safehouse flies loop sits ~13 m from the radio and its 1 m minDist
+ * keeps it prominent, so halve its level-sound volume so the radio/music stays
+ * audible. Everything else keeps the engine/Ogg-comment values. */
+constexpr float kAmbientVolumeScale = 0.6f;
+constexpr float kStaticFliesVolumeScale = 0.5f;
+
 void load_static_level_sounds(DemoAudio& audio)
 {
     if (!audio.initialized || audio.scene == nullptr)
@@ -5183,14 +5234,17 @@ void load_static_level_sounds(DemoAudio& audio)
             emit("[ps3] sound: play failed for '%s'\n", descriptor.name.c_str());
             continue;
         }
-        sound.set_volume(descriptor.volume);
+        float volume = descriptor.volume;
+        if (descriptor.name.find("flies") != std::string::npos)
+            volume *= kStaticFliesVolumeScale;
+        sound.set_volume(volume);
         sound.set_frequency(descriptor.frequency);
         ++audio.started;
         if (audio.started <= 8)
         {
             emit("[ps3] sound: static '%s' at (%.1f %.1f %.1f), vol %.2f, freq %.2f, length %.2f s\n",
                 descriptor.name.c_str(), descriptor.position[0], descriptor.position[1],
-                descriptor.position[2], descriptor.volume, descriptor.frequency,
+                descriptor.position[2], volume, descriptor.frequency,
                 sound.get_length_sec());
         }
         audio.sounds.push_back(std::move(sound));
@@ -5494,13 +5548,14 @@ void update_audio(DemoAudio& audio, const float eye[3], const float forward[3], 
         sound.play_at_pos(nullptr, position, 0);
         if (sound._feedback() != nullptr)
         {
+            sound.set_volume(kAmbientVolumeScale);
             ++channel.played;
             if (channel.played <= 3)
             {
                 const char* const name = sound._handle() != nullptr ? sound._handle()->file_name() : "?";
-                emit("[ps3] sound: ambient play '%s' at (%.1f %.1f %.1f), dist %.0f m, length %.2f s\n",
+                emit("[ps3] sound: ambient play '%s' at (%.1f %.1f %.1f), dist %.0f m, vol %.2f, length %.2f s\n",
                     name != nullptr ? name : "?", position.x, position.y, position.z, distance,
-                    sound.get_length_sec());
+                    kAmbientVolumeScale, sound.get_length_sec());
             }
         }
         const u32 length_ms = (u32)(sound.get_length_sec() * 1000.0f);
@@ -5705,15 +5760,15 @@ int main()
         kFreeSpawnPosition[0], kFreeSpawnPosition[1], kFreeSpawnPosition[2],
         kFreeSpawnYaw * 180.0f / 3.14159265f);
 
-    /* PS3-DEMO: 19 - the same weather_09 density/colour with the demo's view
-     * distance (2 x the level extent); see the constants above for the probe. */
+    /* PS3-DEMO: 19/74 - the same weather_09 density/colour with the demo's view
+     * distance (0.7 x the level extent); see the constants above for the probe. */
     const float fog_distance = kFogDistanceScale * extent;
     const float fog_near = (1.0f - kFogDensity) * 0.85f * fog_distance;
     const float fog_far = 0.99f * fog_distance;
     emit("[ps3] fog: weather_09 colour (%.3f %.3f %.3f) x1.1 -> (%.3f %.3f %.3f); density %.1f, "
-         "demo distance %.0f m (2 x extent) -> near %.1f m, far %.1f m\n",
+         "demo distance %.0f m (%.1f x extent) -> near %.1f m, far %.1f m\n",
         kFogWeather[0], kFogWeather[1], kFogWeather[2], kFogColour[0], kFogColour[1], kFogColour[2],
-        kFogDensity, fog_distance, fog_near, fog_far);
+        kFogDensity, fog_distance, kFogDistanceScale, fog_near, fog_far);
 
     DemoAudio audio;
     init_audio(audio);
@@ -5809,8 +5864,8 @@ int main()
         clear_frame(kClearColour);
 
         const u64 draw_begin = now_us();
-        draw_frame(groups, view_projection, eye, fog_plane, windows, trees, baked_trees, sky_forward,
-            sky_right, sky_up);
+        draw_frame(groups, view_projection, eye, fog_plane, fog_far, windows, trees, baked_trees,
+            sky_forward, sky_right, sky_up);
         draw_us += now_us() - draw_begin;
         ++draw_frames;
 
@@ -5833,11 +5888,12 @@ int main()
         {
             const float elapsed = (float)(now - last_report) / 1000.0f;
             emit("[ps3] frame %lu: %.1f fps, %lu draws, %lu triangles, %lu MT2 at the coarsest LOD, "
-                 "%lu too small, %lu off frustum, %lu past the tree cap, %lu texture binds, draw loop %.2f ms of %.1f ms\n",
+                 "%lu too small, %lu off frustum, %lu past fog, %lu past the tree cap, %lu texture binds, "
+                 "draw loop %.2f ms of %.1f ms\n",
                 (unsigned long)frames, (float)frames / elapsed, (unsigned long)g_frame_draws,
                 (unsigned long)g_frame_triangles, (unsigned long)g_frame_lod_coarsest,
                 (unsigned long)g_frame_discarded, (unsigned long)g_frame_frustum_culled,
-                (unsigned long)g_frame_cut,
+                (unsigned long)g_frame_fog_culled, (unsigned long)g_frame_cut,
                 (unsigned long)g_frame_binds,
                 draw_frames != 0 ? (float)draw_us / (float)draw_frames / 1000.0f : 0.0f,
                 elapsed * 1000.0f / (float)frames);
