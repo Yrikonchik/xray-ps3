@@ -164,8 +164,9 @@ small slices. Candidate next slices (pick one, split if large):
    complete the LZO archiver (LZO1X-999/dictionary) in `ps3/lzo`.
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
    such as raising the tree bake budget need an explicit maintainer decision.
-4. Maintainer/release items: host the tested ps3dev `nightly-2026-06-16`
-   archive as a CI release asset; a second console-scene texture check.
+4. Maintainer/release items: the tested ps3dev `nightly-2026-06-16` archive is
+   now hosted as a CI release asset (`ps3dev-nightly-2026-06-16`, SHA-256
+   `76b1b3bc...`); a second console-scene texture check still remains.
 Runtime per-category volume controls and runtime fog/draw/culling distance
 controls remain parked in `IDEAS.md` for a future pass by user request. Record
 measured results in `docs/ps3/log/2026-12.md` and update this file when state
