@@ -70,10 +70,13 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
                      std::vector<FloatVertex>& out, std::string& error);
 
 // One tree-model vertex as the flora vertex program needs it: the same position
-// and diffuse UV as FloatVertex, plus the **packed normal** (D3DCOLOR, decoded
-// to -1..1 with the engine's unpack_normal = 2*v-1), its alpha, which is the
-// per-vertex hemisphere base `L_base` (xrRender's tree_wave.vs: `v.nc.w`), and
-// the wind rigidity/fraction from TEXCOORD0.z (`v.misc.z`, raw, in units of
+// as FloatVertex, the model-space diffuse UV (`misc.xy` from the SHORT4
+// texcoord, scaled by 1/FTreeVisual_quant = 1/2048 as tree.vs does - model
+// vertices are the mu_model_vert layout and carry no tangent/binormal alpha UV
+// fraction), plus the **packed normal** (D3DCOLOR, decoded to -1..1 with the
+// engine's unpack_normal = 2*v-1), its alpha, which is the per-vertex hemisphere
+// base `L_base` (xrRender's tree_wave.vs: `v.nc.w`), and the wind
+// rigidity/fraction from TEXCOORD0.z (`v.misc.z`, raw, in units of
 // 1/kTreeWindQuant). 40 bytes: position 0, uv 12, normal 20, hemi 32, frac 36.
 //
 // The vertices are model space; OGF_TREEDEF2 places the instance (see
@@ -98,6 +101,10 @@ static_assert(sizeof(TreeVertex) == kTreeVertexStride, "the flora vertex program
 // Measured on l01_escape (docs/ps3/log/2026-10.md step 46): 5..3398 over 279,266 vertices, so the
 // engine value can exceed 1 and is deliberately not clamped.
 constexpr float kTreeWindQuant = 2048.0f;
+
+// FTreeVisual_tile = 16 -> FTreeVisual_quant = 32768 / 16 = 2048; tree.vs uses
+// `(v.misc * consts).xy` for the model UV and `consts.x = 1/2048`.
+constexpr float kTreeDiffuseUVScale = 1.0f / 2048.0f;
 
 // Repacks `count` vertices starting at `first` of a tree model out of a payload
 // that is already in big-endian order. The range form is what the demo needs:

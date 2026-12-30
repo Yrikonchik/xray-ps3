@@ -963,9 +963,9 @@ void test_vertex_repack()
           "a huge vertex_count * stride payload size is rejected");
 
     // The tree-model layout: position float3, NORMAL D3DCOLOR (packed normal and
-    // the hemisphere base in the alpha), tangent/binormal alpha as the diffuse UV
-    // fraction, SHORT4 texcoord (u, v, wind fraction, unused). 32 bytes, two
-    // vertices.
+    // the hemisphere base in the alpha), SHORT4 texcoord (u, v, wind fraction,
+    // unused). Model UVs are misc.xy / 2048 (FTreeVisual_quant); tangent/binormal
+    // alpha bytes are not part of the UV. 32 bytes, two vertices.
     {
         ps3geom::VertexBuffer tree;
         tree.stride = 32;
@@ -999,9 +999,9 @@ void test_vertex_repack()
             "a tree vertex buffer converts to the flora layout");
         check(tree_vertices.size() == 2 && tree_vertices[0].position[2] == 6.0f,
             "  the tree position is copied as floats");
-        check(tree_vertices.size() == 2 && std::fabs(tree_vertices[0].uv[0] - 1.0f) < 1e-6f &&
-                  std::fabs(tree_vertices[0].uv[1] - (2048.0f + 128.0f) / 1024.0f) < 1e-6f,
-            "  the tree diffuse UV follows the same fraction rule");
+        check(tree_vertices.size() == 2 && std::fabs(tree_vertices[0].uv[0] - 1024.0f / 2048.0f) < 1e-6f &&
+                  std::fabs(tree_vertices[0].uv[1] - 2048.0f / 2048.0f) < 1e-6f,
+            "  the model diffuse UV is misc.xy / 2048 (no tangent/binormal alpha fraction)");
         check(tree_vertices.size() == 2 && tree_vertices[0].hemi == 1.0f,
             "  the normal's alpha is L_base");
         check(tree_vertices.size() == 2 && tree_vertices[0].frac == 1536.0f,
