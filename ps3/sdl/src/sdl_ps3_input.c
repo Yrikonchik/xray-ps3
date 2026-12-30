@@ -74,16 +74,19 @@ static void scan_pads(int emit_device_events)
     if (!g_pad_initialized)
         return;
 
-    padInfo info;
+    // Use the newer padInfo2 port_status table (bit 0 = connected): the old
+    // padInfo.status snapshot reported a spurious slot at SDL_Init time and a
+    // second real slot on the first pump on hardware.
+    padInfo2 info;
     memset(&info, 0, sizeof(info));
-    if (ioPadGetInfo(&info) != 0)
+    if (ioPadGetInfo2(&info) != 0)
         return;
 
     const Uint32 now = SDL_GetTicks();
 
     for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
     {
-        const int connected = info.status[port] != 0;
+        const int connected = (info.port_status[port] & 1u) != 0;
 
         if (connected && g_instance_id[port] == 0)
         {
