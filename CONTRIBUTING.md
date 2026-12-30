@@ -56,7 +56,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \
   -o /tmp/dds-selftest && /tmp/dds-selftest
 g++ -std=c++17 -O2 -Wall -Wextra \
   tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
-  ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
+  ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp \
   -o /tmp/geom-selftest && /tmp/geom-selftest
 ```
 

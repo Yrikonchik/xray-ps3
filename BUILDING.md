@@ -156,7 +156,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/tex \
 # Level / geometry parser
 g++ -std=c++17 -O2 -Wall -Wextra \
   tools/geom-selftest.cpp ps3/geom/level_format.cpp ps3/geom/endian_swap.cpp \
-  ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
+  ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp \
   -o /tmp/geom-selftest && /tmp/geom-selftest
 
 # Optional screenshot trigger parser + PNG encoder
@@ -173,9 +173,10 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
 CI also runs bounded mutation fuzz harnesses under ASan/UBSan:
 
 - `tools/geom-fuzz.cpp` covers `parse_level`/`parse_level_geometry` (compiled
-  with `ps3/geom/level_format.cpp`, `ps3/geom/level_textures.cpp` and
-  `ps3/geom/vertex_repack.cpp`) plus `parse_detail_associations`,
-  `repack_vertices` and `repack_tree_vertices`;
+  with `ps3/geom/level_format.cpp`, `ps3/geom/level_textures.cpp`,
+  `ps3/geom/vertex_repack.cpp` and `ps3/geom/level_sounds.cpp`) plus
+  `parse_detail_associations`, `parse_level_sounds`, `repack_vertices` and
+  `repack_tree_vertices`;
 - `tools/tex-fuzz.cpp` covers DDS `parse_header`/`alpha_coverage`,
   `chain_layout`/`repack_chain` and `swap_payload` (include `-I ps3/tex`, build
   with `ps3/tex/dds.cpp`, `ps3/tex/chain.cpp` and `ps3/tex/rsx_texture.cpp`).
@@ -192,8 +193,8 @@ geom fuzz: seed 12345, 20000 iterations completed
 
 Replay any seed deterministically with `--seed 12345` (decimal or `0x` hex), or
 ask for a new one explicitly with `--seed=random`. `--dump-corpus DIR` writes the
-valid synthetic seeds (`geometry.bin`, `level.bin`, `detail.ltx` for geom;
-four `.dds` files for tex) for fuzzer use.
+valid synthetic seeds (`geometry.bin`, `level.bin`, `detail.ltx`, `sounds.bin`
+for geom; four `.dds` files for tex) for fuzzer use.
 
 Optional coverage-guided libFuzzer target (clang/LLVM, host only; the g++
 mutation steps above stay the always-on CI check):
@@ -203,18 +204,19 @@ clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
   -fno-sanitize-recover=all -I ps3/geom \
   tools/geom-fuzzer.cpp ps3/geom/level_format.cpp \
   ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
-  -o /tmp/geom-fuzzer
+  ps3/geom/level_sounds.cpp -o /tmp/geom-fuzzer
 
 g++ -std=c++17 -O2 -Wall -Wextra \
   tools/geom-fuzz.cpp ps3/geom/level_format.cpp ps3/geom/level_textures.cpp \
-  ps3/geom/vertex_repack.cpp -o /tmp/geom-fuzz
+  ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp -o /tmp/geom-fuzz
 /tmp/geom-fuzz --dump-corpus /tmp/geom-corpus
 /tmp/geom-fuzzer /tmp/geom-corpus -max_total_time=60
 ```
 
 `LLVMFuzzerTestOneInput` feeds inputs to `parse_level_geometry()`,
-`parse_level()`, `parse_detail_associations()`, `repack_vertices()` and
-`repack_tree_vertices()`; the corpus is synthetic and contains no game data.
+`parse_level()`, `parse_detail_associations()`, `parse_level_sounds()`,
+`repack_vertices()` and `repack_tree_vertices()`; the corpus is synthetic and
+contains no game data.
 `.github/workflows/host-libfuzzer.yml` runs this target weekly and on manual
 dispatch for a bounded time (120 s by default) and uploads crash artifacts on
 failure:
