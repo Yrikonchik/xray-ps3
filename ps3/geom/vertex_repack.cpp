@@ -143,12 +143,14 @@ bool repack_vertices(const std::uint8_t* payload, std::size_t size, const Vertex
         for (int axis = 0; axis < 3; ++axis)
             target.position[axis] = read_float(at + position->offset + axis * 4);
 
-        /* The fraction is a byte per axis, added to the s16 before scaling:
-         * uv = (primary + fraction) * 32 / 32768. */
+        /* The fraction is a byte per axis stored in the D3DCOLOR alpha channel,
+         * which the shader receives normalized to 0..1 (the engine's
+         * unpack_tc_base adds T.w/B.w in that range):
+         *   uv = (primary + alpha_byte / 255) * 32 / 32768. */
         const float primary_u = float(read_s16(at + texcoord->offset + 0));
         const float primary_v = float(read_s16(at + texcoord->offset + 2));
-        const float fraction_u = float(alpha_byte(at, tangent));
-        const float fraction_v = float(alpha_byte(at, binormal));
+        const float fraction_u = float(alpha_byte(at, tangent)) / 255.0f;
+        const float fraction_v = float(alpha_byte(at, binormal)) / 255.0f;
 
         target.uv[0] = (primary_u + fraction_u) * kDiffuseUVScale;
         target.uv[1] = (primary_v + fraction_v) * kDiffuseUVScale;
