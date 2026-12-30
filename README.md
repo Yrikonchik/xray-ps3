@@ -23,11 +23,12 @@ PS3 with HEN/CFW and is measured step by step; the current state is summarized
 in [`docs/ps3/CURRENT.md`](docs/ps3/CURRENT.md) and the full history is in
 [`docs/ps3/log/`](docs/ps3/log/).
 
-The step-50a sky-brightness fix has been verified on hardware: the fixed
-package's frame corner is `0xff6d83aa`, matching the host-predicted
-`0xff6d82aa`. The PS3 fork has also been synced with upstream OpenXRay `dev`
-through `2a8e51405` (see the current state and monthly logs for measured
-details).
+The `ps3-demo` finish line (milestone 6) is verified on retail PS3 hardware:
+geometry/textures/lighting, sky, weather fog, trees, transparency, pad-driven
+orbit and free/player cameras, and PS3 `xrSound` audio (positional
+`level.snd_static` loops plus weather `env_ambient` channels). The PS3 fork has
+also been synced with upstream OpenXRay `dev` through `2a8e51405` (see the
+current state and monthly logs for measured details).
 
 ## Scope and finish line
 
@@ -53,7 +54,7 @@ The project has two related targets:
 | 3. Video + RSX init, clear, flip | Done |
 | 4. Filesystem and `.db` archive reading (LZO1X) | Done |
 | 5. One level's geometry parsed and drawn on RSX | Done (`l01_escape`, 60 fps at the demo camera) |
-| 6. Everything else | In progress: textured/lit demo, trees, fog, transparency, sky, pad-controlled orbit/free cameras, PS3 audio backend (`xrSound` compiles); no audio in the demo, physics, AI, or full gameplay yet |
+| 6. `ps3-demo` finish line / PS3 audio | Done on `ps3-demo`: textured/lit level, trees, fog, transparency, sky, pad-controlled orbit/free cameras and `xrSound` audio in the demo; full `xrEngine`/gameplay/archiver work continues on `master` |
 
 What the demo does today:
 
@@ -66,8 +67,13 @@ What the demo does today:
   transparent pass.
 - Draws the real R1 `sky_19_cube` cubemap with the `sky2` rule and the engine's
   half-box sky UV projection, and uses the weather's real fog colour.
-- Stubs: minimal SDL2, LZO1X-1 compressor/decompressor (LZO 999 is a stub),
-  empty OpenAL/Ogg/Vorbis/Theora targets, and the unported engine subsystems.
+- Plays positional `level.snd_static` loops and weather `env_ambient` channels
+  through the PS3 `xrSound` backend (dedicated libaudio feeder thread,
+  128-block RAM mix queue, little-endian Ogg comment metadata).
+- Stubs: minimal SDL2, LZO1X-1 compressor/decompressor (LZO 999 and dictionary
+  forms are still stubs), empty OpenAL/Theora interface targets (`xrSound`
+  uses the PS3 backend; Ogg/Vorbis are real ps3libraries portlibs), and the
+  unported engine subsystems.
 
 ## Demo controls (PS3 pad)
 
@@ -96,7 +102,7 @@ Press **Triangle** to toggle between orbit and a near-ground free/player camera
 | Input | Action |
 |---|---|
 | Left stick / D-pad | Move forward/back/strafe (horizontal, yaw-relative) |
-| Right stick | Look yaw/pitch (pitch clamped to +/-85 deg) |
+| Right stick | Look yaw/pitch (stick right turns right; pitch clamped to +/-85 deg) |
 | R1 / L1 | Ascend / descend |
 | R2 / L2 | Fast (x8) / slow (x0.25) movement |
 | Cross | Reset to spawn position/yaw/pitch |
