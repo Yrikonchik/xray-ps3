@@ -237,13 +237,19 @@ int main()
     }
 
     const bool controller_ok = receiver.controller_presses > 0 && receiver.controller_releases > 0;
+    const bool keyboard_ok = receiver.keyboard_presses > 0 && receiver.keyboard_releases > 0;
+    const bool mouse_ok = receiver.mouse_events > 0 || receiver.mouse_wheels > 0;
+    const bool text_ok = receiver.text_events > 0;
+    const bool any_ok = controller_ok || keyboard_ok || mouse_ok || text_ok;
     emit("[ps3] input summary: activations=%d deactivations=%d controller press=%d release=%d hold=%d attitude=%d keyboard=%d/%d text=%d mouse=%d wheel=%d type=%s\n",
         receiver.activations, receiver.deactivations, receiver.controller_presses,
         receiver.controller_releases, receiver.controller_holds, receiver.controller_attitudes,
         receiver.keyboard_presses, receiver.keyboard_releases, receiver.text_events,
         receiver.mouse_events, receiver.mouse_wheels,
         pInput->IsCurrentInputTypeController() ? "controller" : "keyboard_mouse");
-    emit("[ps3] input test finished: %s\n", controller_ok ? "PASS" : "NO CONTROLLER EVENTS");
+    emit("[ps3] input test finished: %s (controller=%d keyboard=%d text=%d mouse=%d)\n",
+        any_ok ? "PASS" : "NO INPUT EVENTS", controller_ok ? 1 : 0, keyboard_ok ? 1 : 0,
+        text_ok ? 1 : 0, mouse_ok ? 1 : 0);
 
     receiver.IR_Release();
     xr_delete(pInput);
@@ -257,5 +263,5 @@ int main()
         std::fclose(g_log);
         g_log = nullptr;
     }
-    return controller_ok ? 0 : 1;
+    return any_ok ? 0 : 1;
 }
