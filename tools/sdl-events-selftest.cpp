@@ -112,6 +112,59 @@ void test_queue()
 }
 
 
+
+void test_mouse_mapping()
+{
+    ps3_sdl_events_reset();
+    Ps3SdlMouseState prev;
+    Ps3SdlMouseState next;
+    ps3_sdl_mouse_state_reset(&prev);
+    ps3_sdl_mouse_state_reset(&next);
+    check(ps3_sdl_mouse_sdl_mask(0) == 0, "no mouse buttons -> empty SDL mask");
+    check(ps3_sdl_mouse_sdl_mask(1) == (1u << (1 - 1)), "PS3 left -> SDL left mask");
+    check(ps3_sdl_mouse_sdl_mask(2) == (1u << (3 - 1)), "PS3 right -> SDL right mask");
+    check(ps3_sdl_mouse_sdl_mask(4) == (1u << (2 - 1)), "PS3 middle -> SDL middle mask");
+    check(ps3_sdl_mouse_sdl_mask(8) == (1u << (4 - 1)), "PS3 X1 -> SDL X1 mask");
+    check(ps3_sdl_mouse_sdl_mask(16) == (1u << (5 - 1)), "PS3 X2 -> SDL X2 mask");
+
+    next.x = 10;
+    next.y = -5;
+    ps3_sdl_events_emit_mouse_change(&prev, &next, 10, -5, 0, 0, 3, 5555);
+    check(peek_count(SDL_MOUSEMOTION, SDL_MOUSEMOTION) == 1,
+        "mouse motion emits one SDL_MOUSEMOTION");
+    SDL_Event out[8];
+    int count = ps3_sdl_events_peep(out, 8, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION);
+    check(count == 1 && out[0].motion.x == 10 && out[0].motion.y == -5 &&
+              out[0].motion.xrel == 10 && out[0].motion.yrel == -5 &&
+              out[0].motion.which == 3 && out[0].motion.timestamp == 5555,
+        "motion event carries position/delta/which/timestamp");
+
+    prev = next;
+    next.buttons = 1u | 4u; // PS3 left + middle
+    ps3_sdl_events_emit_mouse_change(&prev, &next, 0, 0, 0, 0, 3, 5556);
+    count = ps3_sdl_events_peep(out, 8, SDL_GETEVENT, SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONDOWN);
+    check(count == 2, "left+middle presses emit two down events");
+    check(count == 2 &&
+              ((out[0].button.button == 1 && out[1].button.button == 2) ||
+               (out[0].button.button == 2 && out[1].button.button == 1)),
+        "PS3 left maps to SDL button 1 and middle to SDL button 2");
+    check(count == 2 && out[0].button.state == 1 && out[1].button.state == 1 &&
+              out[0].button.x == 10 && out[0].button.y == -5,
+        "mouse button down carries state and position");
+
+    Ps3SdlMouseState wheel = next;
+    ps3_sdl_events_emit_mouse_change(&next, &wheel, 0, 0, -1, 2, 3, 5557);
+    count = ps3_sdl_events_peep(out, 8, SDL_GETEVENT, SDL_MOUSEWHEEL, SDL_MOUSEWHEEL);
+    check(count == 1 && out[0].wheel.x == -1 && out[0].wheel.y == 2 &&
+              out[0].wheel.preciseX == -1.0f && out[0].wheel.preciseY == 2.0f,
+        "wheel event carries tilt/vertical deltas and precise values");
+
+    Ps3SdlMouseState released = wheel;
+    released.buttons = 0;
+    ps3_sdl_events_emit_mouse_change(&wheel, &released, 0, 0, 0, 0, 3, 5558);
+    count = ps3_sdl_events_peep(out, 8, SDL_GETEVENT, SDL_MOUSEBUTTONUP, SDL_MOUSEBUTTONUP);
+    check(count == 2, "releasing left+middle emits two up events");
+}
 void test_keyboard_mapping()
 {
     ps3_sdl_events_reset();
@@ -243,6 +296,7 @@ int main()
     test_queue();
     test_pad_mapping();
     test_keyboard_mapping();
+    test_mouse_mapping();
     if (g_failures == 0)
         std::printf("-- all checks passed --\n");
     else
