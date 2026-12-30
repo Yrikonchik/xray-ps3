@@ -28,7 +28,7 @@ by month under [`log/`](log/) and should be searched on demand.
 - **`master`** is the long-term proper port target: shared code, no demo
   shortcuts, upstream-platform-correct changes.
 
-## Verified state (as of 2026-12-24)
+## Verified state (as of 2026-12-30)
 
 - Milestones 1–5 are closed: `xrCore` builds/links with `ppu-g++`/PSL1GHT,
   boots on retail PS3, RSX init/clear/flip works, `.db` archives/LZO read, and
@@ -42,7 +42,9 @@ by month under [`log/`](log/) and should be searched on demand.
   block, copies once into a 32-block (170.7 ms) libaudio ring, and starts the
   port only on the first active voice. `ps3_sound_test` plays the embedded
   1.5 s Ogg tone cleanly (~20/20 consecutive runs after a clean PS3 boot; see
-  `log/2026-12.md` step 76f). Audio is **not yet wired into `ps3_demo`**.
+  `log/2026-12.md` step 76f), and the final diagnostic-stripped build was
+  re-run on hardware 2026-12-30 and logged `sound test passed` (91 frames,
+  0 ring underruns). Audio is **not yet wired into `ps3_demo`**.
 - Still unported/stubbed: full `xrEngine` gameplay, physics, A-Life, scripting,
   OpenAL compatibility (not needed for PS3 backend), LZO 999, and the rest of
   milestone 6's long-term scope.
@@ -101,16 +103,16 @@ All code issues from the 2026-12-24 repository review are addressed:
   release/`build.txt` and warn when PSL1GHT/ps3libraries pins differ or cannot
   be verified; #11 closed: `.github/workflows/host-libfuzzer.yml` runs the
   libFuzzer target weekly and on manual dispatch, uploading crash artifacts.
-  Remaining review items need the console: run the current texture-hardened
-  `ps3_demo` once and compare texture loading, and run the final
-  diagnostic-stripped `ps3_sound_test` build.
+  Both manual hardware checks from the review were completed on 2026-12-30:
+  the texture-hardened clean `ps3_demo` package uploaded the same 304 textures /
+  102557 KiB with 0 missing/unreadable/too-big and 9 alpha cut-outs (identical
+  to the pre-hardening snapshot) and exited 0; the final diagnostic-stripped
+  `ps3_sound_test` logged `sound test passed` with 0 ring underruns.
 
 ## Next step
 
 Milestone 6: integrate `xrSound` into `ps3_demo` and/or add a dedicated audio
 feeder thread for arbitrary game frame stalls (the current backend pumps from
-the main 60 Hz render loop). Manual hardware checks pending from the 2026-12-30
-review: current `ps3_demo` texture loading on the console and the final
-diagnostic-stripped `ps3_sound_test` build. Always update this file when
-current state or next step changes, and append a dated entry to
-`log/YYYY-MM.md` for each completed step.
+the main 60 Hz render loop). Always update this file when current state or next
+step changes, and append a dated entry to `log/YYYY-MM.md` for each completed
+step.
