@@ -73,12 +73,21 @@ target_compile_options(ps3compat PRIVATE -Wall)
 add_library(dl INTERFACE)
 
 # --- SDL2 -----------------------------------------------------------------
+# Stub API surface + a real pad-backed event queue/gamecontroller backend.
 add_library(ps3sdl STATIC
     "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_stub.c"
+    "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_events.c"
+    "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_input.c"
 )
 target_include_directories(ps3sdl PUBLIC
     "${PS3_PLATFORM_DIR}/sdl/include/SDL2"
 )
+target_include_directories(ps3sdl PRIVATE
+    "${PS3_PLATFORM_DIR}/sdl/src"
+)
+# The pad backend uses PSL1GHT libio (ioPad*) and a pthread mutex for the
+# shared event queue.
+target_link_libraries(ps3sdl PUBLIC io pthread)
 # gcc 7.2 does not know -Wno-attributes for the C++ specific warning set; keep
 # the stub warnings visible instead of inheriting OpenXRay's x86-oriented flags.
 target_compile_options(ps3sdl PRIVATE -Wall)
@@ -344,6 +353,27 @@ function(ps3_add_engine_link_test)
     )
 
     ps3_package_executable(ps3_engine_link_test "xrEngine link test" "XREngine1")
+endfunction()
+
+# --- SDL2 event/input backend smoke test -----------------------------------
+# Exercises SDL_Init(GAMECONTROLLER), SDL_PumpEvents and controller events from
+# the PSL1GHT pad backend. Logs events for 10 s; no RSX/xrCore involved.
+function(ps3_add_sdl_test)
+    add_executable(ps3_sdl_test "${PS3_PLATFORM_DIR}/sdltest/main.cpp")
+
+    target_link_libraries(ps3_sdl_test PRIVATE
+        ps3sdl
+        ps3compat
+        io
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    target_compile_options(ps3_sdl_test PRIVATE -Wall)
+
+    ps3_package_executable(ps3_sdl_test "SDL input test" "SDLTEST01")
 endfunction()
 
 # --- RSX clear-screen test (milestone 3) -----------------------------------
@@ -651,6 +681,7 @@ endfunction()
 
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_engine_link_test)
+cmake_language(DEFER CALL ps3_add_sdl_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
 cmake_language(DEFER CALL ps3_add_geom_test)

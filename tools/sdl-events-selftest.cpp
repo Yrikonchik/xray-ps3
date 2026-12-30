@@ -1,0 +1,207 @@
+/*
+ * Host self-test for the portable PS3 SDL event queue and pad->controller
+ * event mapper (ps3/sdl/src/sdl_ps3_events.c). No PSL1GHT headers needed.
+ *
+ * Build:
+ *   g++ -std=c++17 -O2 -Wall -Wextra -I ps3/sdl/include/SDL2 \
+ *       -I ps3/sdl/src tools/sdl-events-selftest.cpp \
+ *       ps3/sdl/src/sdl_ps3_events.c -pthread -o /tmp/sdl-events-selftest
+ */
+#include <SDL.h>
+#include "sdl_ps3_events.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace
+{
+int g_checks = 0;
+int g_failures = 0;
+
+void check(bool condition, const char* name)
+{
+    ++g_checks;
+    if (condition)
+    {
+        std::printf("ok     %s\n", name);
+    }
+    else
+    {
+        ++g_failures;
+        std::printf("FAILED %s\n", name);
+    }
+}
+
+SDL_Event make_event(Uint32 type, int marker = 0)
+{
+    SDL_Event event;
+    std::memset(&event, 0, sizeof(event));
+    event.type = type;
+    event.cbutton.which = marker;
+    return event;
+}
+
+int peek_count(Uint32 min_type, Uint32 max_type)
+{
+    return ps3_sdl_events_peep(nullptr, 0, SDL_PEEKEVENT, min_type, max_type);
+}
+
+int push_event(Uint32 type, int marker)
+{
+    SDL_Event event = make_event(type, marker);
+    return ps3_sdl_events_push(&event);
+}
+
+void test_queue()
+{
+    ps3_sdl_events_reset();
+
+    check(push_event(0x100, 1) == 1, "push adds an event");
+    check(push_event(0x200, 2) == 1, "push adds a second event");
+    check(push_event(0x100, 3) == 1, "push adds a third event");
+    check(ps3_sdl_events_push(nullptr) == -1, "push rejects null");
+    check(peek_count(SDL_USEREVENT, SDL_LASTEVENT) == 0, "range above events is empty");
+    check(ps3_sdl_events_has_type(0x100), "has_type finds queued type");
+    check(!ps3_sdl_events_has_type(0x999), "has_type misses absent type");
+    check(peek_count(0x100, 0x200) == 3, "peep count matches range");
+
+    SDL_Event out[4];
+    check(ps3_sdl_events_peep(out, 1, SDL_PEEKEVENT, 0x200, 0x200) == 1,
+        "peek filters by type");
+    check(out[0].cbutton.which == 2, "peek returns the matching event");
+    check(peek_count(0x100, 0x200) == 3, "peek does not remove");
+
+    check(ps3_sdl_events_peep(out, 4, SDL_GETEVENT, 0x100, 0x100) == 2,
+        "get returns matching events");
+    check(out[0].cbutton.which == 1 && out[1].cbutton.which == 3,
+        "get preserves FIFO order");
+    check(peek_count(0x100, 0x200) == 1, "get removes only matching events");
+    check(ps3_sdl_events_peep(out, 4, SDL_GETEVENT, 0x100, 0x200) == 1 &&
+          out[0].cbutton.which == 2, "remaining event is returned");
+
+    ps3_sdl_events_reset();
+    for (int i = 0; i < 5; ++i)
+        push_event(0x300, i);
+    check(ps3_sdl_events_peep(out, 2, SDL_GETEVENT, 0x300, 0x300) == 2 &&
+          out[0].cbutton.which == 0 && out[1].cbutton.which == 1,
+        "get honours numevents limit");
+    check(peek_count(0x300, 0x300) == 3, "get leaves events beyond the limit");
+    check(ps3_sdl_events_peep(nullptr, 0, SDL_PEEKEVENT, 0x300, 0x300) == 3,
+        "peep count with numevents=0 works");
+    check(ps3_sdl_events_peep(out, 0, SDL_GETEVENT, 0x300, 0x300) == 3,
+        "get count with numevents=0 works");
+    check(peek_count(0x300, 0x300) == 3, "get with numevents=0 removes nothing");
+
+    SDL_Event bulk[2] = { make_event(0x400, 7), make_event(0x500, 8) };
+    check(ps3_sdl_events_peep(bulk, 2, SDL_ADDEVENT, 0, SDL_LASTEVENT) == 2,
+        "SDL_ADDEVENT appends events");
+    check(ps3_sdl_events_peep(nullptr, 1, SDL_ADDEVENT, 0, SDL_LASTEVENT) == -1,
+        "SDL_ADDEVENT rejects null events");
+
+    ps3_sdl_events_flush_type(0x400);
+    check(peek_count(0x400, 0x400) == 0, "flush_type removes that type");
+    check(peek_count(0x300, 0x300) == 3, "flush_type leaves other types");
+    ps3_sdl_events_flush_range(0x300, 0x500);
+    check(peek_count(0x300, 0x500) == 0, "flush_range removes the range");
+
+    ps3_sdl_events_reset();
+    check(ps3_sdl_events_peep(out, 1, 99, 0, SDL_LASTEVENT) == -1,
+        "unknown action is rejected");
+    check(ps3_sdl_events_peep(out, -1, SDL_PEEKEVENT, 0, SDL_LASTEVENT) == -1,
+        "negative numevents is rejected");
+}
+
+void test_pad_mapping()
+{
+    Ps3SdlPadState prev;
+    Ps3SdlPadState next;
+    ps3_sdl_pad_state_reset(&prev);
+    ps3_sdl_pad_state_reset(&next);
+
+    check(ps3_sdl_pad_get_axis(&prev, SDL_CONTROLLER_AXIS_LEFTX) == 0 &&
+          ps3_sdl_pad_get_axis(&prev, SDL_CONTROLLER_AXIS_LEFTY) == 0,
+        "centred stick maps to 0");
+    check(ps3_sdl_pad_get_axis(&prev, SDL_CONTROLLER_AXIS_TRIGGERLEFT) == 0,
+        "released trigger maps to 0");
+
+    Ps3SdlPadState edge;
+    ps3_sdl_pad_state_reset(&edge);
+    edge.left_x = 255;
+    edge.left_y = 0;
+    edge.right_x = 0;
+    edge.right_y = 255;
+    edge.left_trigger = 255;
+    edge.right_trigger = 0;
+    check(ps3_sdl_pad_get_axis(&edge, SDL_CONTROLLER_AXIS_LEFTX) == SDL_JOYSTICK_AXIS_MAX,
+        "stick max maps to JOYSTICK_AXIS_MAX");
+    check(ps3_sdl_pad_get_axis(&edge, SDL_CONTROLLER_AXIS_LEFTY) == SDL_JOYSTICK_AXIS_MIN,
+        "stick min maps to JOYSTICK_AXIS_MIN");
+    check(ps3_sdl_pad_get_axis(&edge, SDL_CONTROLLER_AXIS_RIGHTX) == SDL_JOYSTICK_AXIS_MIN,
+        "right stick x min maps to JOYSTICK_AXIS_MIN");
+    check(ps3_sdl_pad_get_axis(&edge, SDL_CONTROLLER_AXIS_RIGHTY) == SDL_JOYSTICK_AXIS_MAX,
+        "right stick y max maps to JOYSTICK_AXIS_MAX");
+    check(ps3_sdl_pad_get_axis(&edge, SDL_CONTROLLER_AXIS_TRIGGERLEFT) == SDL_JOYSTICK_AXIS_MAX,
+        "full trigger maps to JOYSTICK_AXIS_MAX");
+
+    ps3_sdl_events_reset();
+    next = edge;
+    next.buttons = PS3_SDL_PAD_CROSS | PS3_SDL_PAD_UP;
+    ps3_sdl_events_emit_pad_change(&prev, &next, 7, 1234);
+
+    check(peek_count(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERAXISMOTION) == 5,
+        "five changed axes emit five axis events");
+    check(peek_count(SDL_CONTROLLERBUTTONDOWN, SDL_CONTROLLERBUTTONDOWN) == 2,
+        "two pressed buttons emit two button-down events");
+    check(peek_count(SDL_CONTROLLERBUTTONUP, SDL_CONTROLLERBUTTONUP) == 0,
+        "no button-up events on press");
+
+    SDL_Event out[16];
+    int count = ps3_sdl_events_peep(out, 16, SDL_GETEVENT, SDL_CONTROLLERAXISMOTION,
+        SDL_CONTROLLERSENSORUPDATE);
+    check(count == 7, "get returns all pad events");
+    bool saw_axis = false;
+    bool saw_cross = false;
+    bool saw_up = false;
+    for (int i = 0; i < count; ++i)
+    {
+        if (out[i].type == SDL_CONTROLLERAXISMOTION)
+        {
+            saw_axis = true;
+            check(out[i].caxis.timestamp == 1234 && out[i].caxis.which == 7,
+                "axis event carries timestamp and instance id");
+        }
+        else if (out[i].type == SDL_CONTROLLERBUTTONDOWN)
+        {
+            if (out[i].cbutton.button == SDL_CONTROLLER_BUTTON_A) saw_cross = true;
+            if (out[i].cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) saw_up = true;
+            check(out[i].cbutton.state == 1 && out[i].cbutton.which == 7,
+                "button event carries state and instance id");
+        }
+    }
+    check(saw_axis && saw_cross && saw_up, "button mapping Cross->A and Up->DPAD_UP");
+
+    ps3_sdl_events_emit_pad_change(&next, &next, 7, 1235);
+    check(peek_count(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERSENSORUPDATE) == 0,
+        "unchanged pad state emits no events");
+
+    Ps3SdlPadState released;
+    ps3_sdl_pad_state_reset(&released);
+    ps3_sdl_events_emit_pad_change(&next, &released, 7, 1236);
+    check(peek_count(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERAXISMOTION) == 5,
+        "releasing sticks/triggers emits five axis events");
+    check(peek_count(SDL_CONTROLLERBUTTONUP, SDL_CONTROLLERBUTTONUP) == 2,
+        "releasing buttons emits two button-up events");
+}
+} // namespace
+
+int main()
+{
+    std::printf("-- SDL event queue / pad mapping self-test --\n");
+    test_queue();
+    test_pad_mapping();
+    if (g_failures == 0)
+        std::printf("-- all checks passed --\n");
+    else
+        std::printf("-- FAILED: %d of %d checks --\n", g_failures, g_checks);
+    return g_failures == 0 ? 0 : 1;
+}

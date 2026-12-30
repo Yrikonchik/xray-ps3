@@ -51,6 +51,13 @@ jobs:
             -o /tmp/audio-selftest
           /tmp/audio-selftest
 
+      - name: SDL event queue / pad mapping self-test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -I ps3/sdl/include/SDL2 \
+            -I ps3/sdl/src tools/sdl-events-selftest.cpp \
+            ps3/sdl/src/sdl_ps3_events.c -pthread -o /tmp/sdl-events-selftest
+          /tmp/sdl-events-selftest
+
       - name: Optional screenshot encoder self-test
         run: |
           if [ -f ps3/demo/screenshot.cpp ]; then
