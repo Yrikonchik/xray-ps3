@@ -147,8 +147,15 @@ by month under [`log/`](log/) and should be searched on demand.
   FOCUS_LOST/MINIMIZED window events, and support show/hide/raise/minimize/
   fullscreen/resize/move/title/display-mode calls. No RSX surface or GL context
   is created (future renderer module); `SDL_GetWindowSurface`/`WMInfo` still
-  fail. `ps3_sdl_test` now also exercises modes/window creation and events;
-  new package **100,848 B** built, hardware run pending.
+  fail. `ps3_sdl_test` (100,848 B) is **hardware-verified** (snapshot
+  `20261230-233904`): displays=1, 8 modes (720x480, 720x576, 1280x720,
+  960x1080, 1280x1080, 1440x1080, 1600x1080, 1920x1080 @60Hz), current
+  1920x1080@60, bounds 1920x1080+0+0, closest 1024x768@60 -> 1280x720@60;
+  window 640x480 centered at pos 640,300 flags `0x624` (shown/focus/
+  resizable), resize 800x600, min clamp 320x240, move 10,20, 6 window events
+  (`shown/focus_gained/focus_lost/hidden/shown/focus_gained`), `video test ok`;
+  pad again 368 events (311 axis, 56 button, 1 device) with the same slot 6/0
+  observation.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -229,10 +236,10 @@ hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it now compiles and links, the
    `ps3_engine_link_test` smoke run passes on hardware, and the SDL event queue
-   and pad/gamecontroller backend passed its `ps3_sdl_test` console run; SDL
-   display-mode/window state is implemented (console run pending). Next slices
-   are a real PPC64 big-endian Lua interpreter/replacement and
-   `CRenderDevice`/renderer-module bring-up (plus the keyboard/mouse backend).
+   and pad/gamecontroller backend passed its `ps3_sdl_test` console run, and
+   SDL display-mode/window state passed its console run. Next slices are a real
+   PPC64 big-endian Lua interpreter/replacement and `CRenderDevice`/renderer-
+   module bring-up (plus the keyboard/mouse backend).
 2. Continue shared demo-independent engine work: sector/portal traversal
    (LZO1X-999/dictionary support is now implemented and host-tested).
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
