@@ -7,10 +7,11 @@
  * than typedefs - that is what makes `const lzo_bytep` mean `const unsigned
  * char*` (const pointee) and keeps xrCore's `(const lzo_byte*)` casts valid.
  *
- * lzo1x_decompress() is implemented for real in src/lzo1x_decompress.c (the
- * engine needs it to read .db archives and savegames). Everything that
- * produces a stream still fails with LZO_E_NOT_YET_IMPLEMENTED - only the PC
- * archiver compresses. See docs/ps3/log/2026-10.md, milestone 4.
+ * lzo1x_decompress()/lzo1x_decompress_dict_safe() and the 1x/999 compressors
+ * are implemented in ps3/lzo/src (the engine needs decompression for .db
+ * archives/savegames and compression for savegames/network packets). The
+ * 999 compressors emit valid standard LZO1X streams (currently the same
+ * dictionary-independent encoder as 1x). See docs/ps3/log/2026-12.md.
  */
 #ifndef PS3_STUB_LZO_LZO1X_H
 #define PS3_STUB_LZO_LZO1X_H

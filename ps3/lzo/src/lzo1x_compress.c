@@ -46,6 +46,12 @@
  * A null work memory falls back to a literals-only stream, which is valid and
  * still fits the rtc_csize() bound (n + n/255 + 4 <= n + n/64 + 19).
  *
+ * lzo1x_999_compress() and lzo1x_999_compress_dict() share this encoder: the
+ * output is a standard dictionary-independent LZO1X stream (the dictionary
+ * argument is accepted for API compatibility but not referenced), so any
+ * LZO1X decoder - including the dictionary-safe path with or without the same
+ * dictionary - can read it.
+ *
  * Verified on the host against real liblzo2 by tools/lzo-selftest.c: this file
  * compresses, liblzo2's lzo1x_decompress_safe decompresses, and the bytes are
  * compared - both directions, plus truncated and too-small-buffer cases.
@@ -286,4 +292,22 @@ int lzo1x_1_compress(const lzo_bytep src, lzo_uint src_len,
 
     *dst_len = (lzo_uint)(o.op - dst);
     return o.err;
+}
+
+
+int lzo1x_999_compress(const lzo_bytep src, lzo_uint src_len,
+                       lzo_bytep dst, lzo_uintp dst_len,
+                       lzo_voidp wrkmem)
+{
+    return lzo1x_1_compress(src, src_len, dst, dst_len, wrkmem);
+}
+
+int lzo1x_999_compress_dict(const lzo_bytep src, lzo_uint src_len,
+                            lzo_bytep dst, lzo_uintp dst_len,
+                            lzo_voidp wrkmem,
+                            const lzo_bytep dict, lzo_uint dict_len)
+{
+    (void)dict;
+    (void)dict_len;
+    return lzo1x_1_compress(src, src_len, dst, dst_len, wrkmem);
 }
