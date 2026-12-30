@@ -128,8 +128,11 @@ by month under [`log/`](log/) and should be searched on demand.
   Triangle->Y, sticks/triggers, D-pad/L1/R1/L2/R2/L3/R3/Select/Start),
   controller open/axis/rumble and sensor-mode calls. Pad scanning now uses
   `ioPadGetInfo2().port_status` (bit 0 connected) instead of the older
-  `padInfo.status` snapshot that reported a spurious slot at init; rebuilt
-  `ps3_sdl_test` (103,664 B) console check pending. Keyboard backend:
+  `padInfo.status` snapshot that reported a spurious slot at init. Hardware
+  snapshot `20261231-011728`: `SDL_NumJoysticks()=7`, all 0..6 reported
+  `gamecontroller=0` at init, first pump added only `index=0`,
+  `controllers=1`, 521 events (468 axis / 52 button / 1 device), no spurious
+  slot 6. Keyboard backend:
   `SDL_Init` calls `ioKbInit(MAX_KB_PORT_NUM)`; connected `ioKb` ports are set
   to raw HID code type + input-char mode, and `SDL_PumpEvents()` diffs the
   `KbData` raw-key snapshot (codes are USB HID == SDL scancodes) plus
