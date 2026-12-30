@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-30. This is the short session entry point and the only
+Last updated: 2026-12-30 (milestone 6 audio/visual fixes in progress). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -38,13 +38,21 @@ by month under [`log/`](log/) and should be searched on demand.
   and pad-controlled orbit + free/player cameras. `ps3_demo` runs ~60 fps at
   the demo camera in measured runs; see the monthly logs for measurements.
 - PS3 audio (milestone 6): Option B `xrSound` backend over libaudio is
-  implemented. It uses synchronous PS3 Ogg prefill, mixes into a RAM scratch
-  block, copies once into a 32-block (170.7 ms) libaudio ring, and starts the
-  port only on the first active voice. `ps3_sound_test` plays the embedded
-  1.5 s Ogg tone cleanly (~20/20 consecutive runs after a clean PS3 boot; see
-  `log/2026-12.md` step 76f), and the final diagnostic-stripped build was
-  re-run on hardware 2026-12-30 and logged `sound test passed` (91 frames,
-  0 ring underruns). Audio is **not yet wired into `ps3_demo`**.
+  implemented. It uses synchronous PS3 Ogg prefill, RAM scratch mixing, a
+  dedicated libaudio feeder thread with a 64-block (341 ms, 128 KiB) RAM mix
+  queue feeding the 32-block (170.7 ms) hardware ring, and little-endian Ogg
+  comment metadata (`minDist`/`maxDist`/`baseVolume`/`gameType`/`maxAIDist`).
+  `ps3_sound_test` plays the embedded 1.5 s Ogg tone cleanly and passed on
+  hardware (final diagnostic-stripped build 2026-12-30). Audio is now wired
+  into `ps3_demo`: `level.snd_static` positional sounds plus weather
+  `env_ambient` channels (fallback `[sounds_random]`), with a main-loop
+  listener/update/render pump. The latest `ps3_demo` package (**998,704 B**,
+  uploaded) still needs a hardware run to verify the world-UV `/255` fix,
+  weather ambient loading and per-sound Ogg comment volumes/ranges; feeder
+  ring-underrun gaps (1022 in a long run) also remain to inspect.
+- Demo visual fixes now in `ps3-demo`: left-handed X-Ray camera basis (map is no
+  longer mirrored), model/tree/prop UVs use `mu_model_vert` `misc.xy / 2048`
+  without T/B alpha, world UVs normalize D3DCOLOR alpha fraction bytes by 255.
 - Still unported/stubbed: full `xrEngine` gameplay, physics, A-Life, scripting,
   OpenAL compatibility (not needed for PS3 backend), LZO 999, and the rest of
   milestone 6's long-term scope.
@@ -111,8 +119,10 @@ All code issues from the 2026-12-24 repository review are addressed:
 
 ## Next step
 
-Milestone 6: integrate `xrSound` into `ps3_demo` and/or add a dedicated audio
-feeder thread for arbitrary game frame stalls (the current backend pumps from
-the main 60 Hz render loop). Always update this file when current state or next
-step changes, and append a dated entry to `log/YYYY-MM.md` for each completed
-step.
+Milestone 6: run the latest uploaded `ps3_demo` package on hardware and verify
+weather ambient playback, per-sound Ogg comment volume/range behavior
+(flies/fan/radio vs music), signs/wagons/railroad and wall UVs; then inspect
+the feeder ring-underrun gaps (1022 in the long run) and decide whether to
+increase the mix queue or reduce synchronous Ogg prefill stalls. Always update
+this file when current state or next step changes, and append a dated entry to
+`log/YYYY-MM.md` for each completed step.
