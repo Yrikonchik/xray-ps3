@@ -38,7 +38,7 @@ by month under [`log/`](log/) and should be searched on demand.
   trees, alpha/transparent pass, sky/weather/fog, orbit and free/player pad
   cameras, positional static + weather ambient PS3 audio, and all shortcuts
   documented in `docs/ps3/DEMO.md`. The latest clean default-OFF package is
-  `ps3_demo.gnpdrm.pkg` **998,512 B** (EBOOT 982,896 B).
+  `ps3_demo.gnpdrm.pkg` **999,152 B** (EBOOT 983,536 B).
 - `ps3-demo` draws the level with diffuse/lightmap textures, tree lighting and
   detail, fog, alpha blending, the R1 sky cubemap with half-box UV projection,
   and pad-controlled orbit + free/player cameras. `ps3_demo` runs ~60 fps at
