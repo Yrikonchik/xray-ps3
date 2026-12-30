@@ -126,7 +126,10 @@ by month under [`log/`](log/) and should be searched on demand.
   seven ports, hotplug `CONTROLLERDEVICEADDED/REMOVED`, PS3 pad to
   `SDL_GameController` axis/button events (Cross->A, Circle->B, Square->X,
   Triangle->Y, sticks/triggers, D-pad/L1/R1/L2/R2/L3/R3/Select/Start),
-  controller open/axis/rumble and sensor-mode calls. Keyboard backend:
+  controller open/axis/rumble and sensor-mode calls. Pad scanning now uses
+  `ioPadGetInfo2().port_status` (bit 0 connected) instead of the older
+  `padInfo.status` snapshot that reported a spurious slot at init; rebuilt
+  `ps3_sdl_test` (103,664 B) console check pending. Keyboard backend:
   `SDL_Init` calls `ioKbInit(MAX_KB_PORT_NUM)`; connected `ioKb` ports are set
   to raw HID code type + input-char mode, and `SDL_PumpEvents()` diffs the
   `KbData` raw-key snapshot (codes are USB HID == SDL scancodes) plus
