@@ -43,6 +43,7 @@
 #include "stream_reader.h"
 
 #include "level_format.h"
+#include "portal_graph.h"
 
 namespace
 {
@@ -607,6 +608,68 @@ int main()
             drawable_indices / 3, leaves);
 
         emit("[ps3] portals with >=3 vertices: %lu\n", portals_with_vertices);
+
+        ps3geom::PortalGraph portal_graph;
+        const bool graph_ok = ps3geom::build_portal_graph(level, portal_graph);
+        emit("[ps3] portal graph: %s, portals %lu valid of %lu (invalid %lu), sectors %lu, components %lu, warnings %lu\n",
+            graph_ok ? "ok" : "FAILED", static_cast<unsigned long>(portal_graph.portals.size() - portal_graph.invalid_portals),
+            static_cast<unsigned long>(portal_graph.portals.size()),
+            static_cast<unsigned long>(portal_graph.invalid_portals),
+            static_cast<unsigned long>(portal_graph.sector_portals.size()),
+            static_cast<unsigned long>(portal_graph.component_count),
+            static_cast<unsigned long>(portal_graph.warnings.size()));
+        if (!portal_graph.error.empty())
+            emit("[ps3] portal graph error: %s\n", portal_graph.error.c_str());
+        for (std::size_t i = 0; i < portal_graph.warnings.size() && i < 20; ++i)
+            emit("[ps3] portal graph warning: %s\n", portal_graph.warnings[i].c_str());
+        if (portal_graph.warnings.size() > 20)
+            emit("[ps3] ... %lu more portal graph warnings\n",
+                static_cast<unsigned long>(portal_graph.warnings.size() - 20));
+
+        if (graph_ok)
+        {
+            // Walk from the first valid portal's front side with a fully open
+            // frustum: the entry portal must be traversed to its back sector.
+            const ps3geom::PortalGeometry* entry = nullptr;
+            for (const ps3geom::PortalGeometry& portal : portal_graph.portals)
+            {
+                if (portal.valid)
+                {
+                    entry = &portal;
+                    break;
+                }
+            }
+            if (entry != nullptr)
+            {
+                ps3geom::Frustum open = {};
+                for (int plane = 0; plane < 6; ++plane)
+                    open.planes[plane][3] = 1.0f;
+                const float scale = entry->radius > 1.0f ? entry->radius : 1.0f;
+                const float view[3] = {
+                    entry->center[0] + entry->normal[0] * scale,
+                    entry->center[1] + entry->normal[1] * scale,
+                    entry->center[2] + entry->normal[2] * scale,
+                };
+                ps3geom::PortalTraversalResult traversal;
+                const bool traversed = ps3geom::traverse_portal_graph(portal_graph,
+                    entry->sector_front, view, open, {}, traversal);
+                bool saw_front = false;
+                bool saw_back = false;
+                for (std::uint32_t sector : traversal.sectors)
+                {
+                    if (sector == entry->sector_front)
+                        saw_front = true;
+                    if (sector == entry->sector_back)
+                        saw_back = true;
+                }
+                emit("[ps3] portal graph traversal from sector %u: %s, sectors %lu, portals %lu, entry back %s\n",
+                    static_cast<unsigned int>(entry->sector_front),
+                    traversed ? "ok" : "FAILED",
+                    static_cast<unsigned long>(traversal.sectors.size()),
+                    static_cast<unsigned long>(traversal.portals.size()),
+                    saw_front && saw_back ? "reached" : "MISSED");
+            }
+        }
 
         if (level.has_bbox)
         {

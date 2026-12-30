@@ -24,7 +24,7 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra \
             tools/geom-selftest.cpp ps3/geom/level_format.cpp \
             ps3/geom/endian_swap.cpp ps3/geom/level_textures.cpp \
-            ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp \
+            ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp ps3/geom/portal_graph.cpp \
             -o /tmp/geom-selftest
           /tmp/geom-selftest
 
@@ -40,7 +40,7 @@ jobs:
           g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
             -fno-omit-frame-pointer -Wall -Wextra \
             tools/geom-fuzz.cpp ps3/geom/level_format.cpp ps3/geom/level_textures.cpp \
-            ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp -o /tmp/geom-fuzz
+            ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp ps3/geom/portal_graph.cpp -o /tmp/geom-fuzz
           /tmp/geom-fuzz --iterations 20000
 
       - name: DDS / mip-chain parser mutation fuzz (ASan/UBSan)

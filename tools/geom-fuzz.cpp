@@ -19,6 +19,7 @@
  */
 
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/portal_graph.h"
 #include "../ps3/geom/level_sounds.h"
 #include "../ps3/geom/level_textures.h"
 #include "../ps3/geom/vertex_repack.h"
@@ -241,6 +242,19 @@ void run_parser(const std::vector<std::uint8_t>& data)
     parse_level_geometry(ptr, data.size(), geometry);
     Level level;
     parse_level(ptr, data.size(), level);
+
+    PortalGraph graph;
+    if (build_portal_graph(level, graph) && !graph.sector_portals.empty())
+    {
+        Frustum open = {};
+        for (int plane = 0; plane < 6; ++plane)
+            open.planes[plane][3] = 1.0f;
+        const float view[3] = {0.0f, 0.0f, 0.0f};
+        PortalTraversalParams params;
+        params.max_stack = 64;
+        PortalTraversalResult result;
+        traverse_portal_graph(graph, 0, view, open, params, result);
+    }
 }
 
 std::vector<std::uint8_t> make_ltx_seed()

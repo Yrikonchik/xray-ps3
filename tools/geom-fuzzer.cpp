@@ -19,6 +19,7 @@
  */
 
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/portal_graph.h"
 #include "../ps3/geom/level_sounds.h"
 #include "../ps3/geom/level_textures.h"
 #include "../ps3/geom/vertex_repack.h"
@@ -82,6 +83,19 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     ps3geom::parse_level_geometry(ptr, size, geometry);
     ps3geom::Level level;
     ps3geom::parse_level(ptr, size, level);
+
+    ps3geom::PortalGraph portal_graph;
+    if (ps3geom::build_portal_graph(level, portal_graph) && !portal_graph.sector_portals.empty())
+    {
+        ps3geom::Frustum open = {};
+        for (int plane = 0; plane < 6; ++plane)
+            open.planes[plane][3] = 1.0f;
+        const float view[3] = {0.0f, 0.0f, 0.0f};
+        ps3geom::PortalTraversalParams params;
+        params.max_stack = 64;
+        ps3geom::PortalTraversalResult result;
+        ps3geom::traverse_portal_graph(portal_graph, 0, view, open, params, result);
+    }
 
     std::map<std::string, ps3geom::DetailAssociation> associations;
     std::string error;

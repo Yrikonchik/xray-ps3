@@ -29,11 +29,11 @@ jobs:
             -I ps3/geom \
             tools/geom-fuzzer.cpp ps3/geom/level_format.cpp \
             ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
-            ps3/geom/level_sounds.cpp -o /tmp/geom-fuzzer
+            ps3/geom/level_sounds.cpp ps3/geom/portal_graph.cpp -o /tmp/geom-fuzzer
           g++ -std=c++17 -O2 -Wall -Wextra \
             tools/geom-fuzz.cpp ps3/geom/level_format.cpp \
             ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
-            ps3/geom/level_sounds.cpp -o /tmp/geom-fuzz
+            ps3/geom/level_sounds.cpp ps3/geom/portal_graph.cpp -o /tmp/geom-fuzz
 
       - name: Restore fuzzer corpus
         uses: actions/cache@v4
