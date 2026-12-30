@@ -243,10 +243,16 @@ bool repack_tree_vertices(const std::uint8_t* payload, std::size_t size, const V
         for (int axis = 0; axis < 3; ++axis)
             target.position[axis] = read_float(at + position->offset + axis * 4);
 
+        /* Model vertices use mu_model_vert (TEXCOORD0 SHORT4: u, v, wind
+         * fraction, unused) and tree.vs reads only `(v.misc * consts).xy` with
+         * consts.x = 1/FTreeVisual_quant = 1/2048. Unlike the world-space
+         * r1v_lmap/r1v_vert vertices there is no tangent/binormal alpha UV
+         * fraction here; adding those bytes corrupts model/prop UVs (cars,
+         * signs, trees). */
         const float primary_u = float(read_s16(at + texcoord->offset + 0));
         const float primary_v = float(read_s16(at + texcoord->offset + 2));
-        target.uv[0] = (primary_u + float(alpha_byte(at, tangent))) * kDiffuseUVScale;
-        target.uv[1] = (primary_v + float(alpha_byte(at, binormal))) * kDiffuseUVScale;
+        target.uv[0] = primary_u * kTreeDiffuseUVScale;
+        target.uv[1] = primary_v * kTreeDiffuseUVScale;
 
         /* The wind rigidity (tree_wave.vs: v.misc.z). level.geom stores all of
          * the tree models on l01_escape as SHORT4 (u, v, frac, 0), so the third
