@@ -126,10 +126,14 @@ by month under [`log/`](log/) and should be searched on demand.
   seven ports, hotplug `CONTROLLERDEVICEADDED/REMOVED`, PS3 pad to
   `SDL_GameController` axis/button events (Cross->A, Circle->B, Square->X,
   Triangle->Y, sticks/triggers, D-pad/L1/R1/L2/R2/L3/R3/Select/Start),
-  controller open/axis/rumble and sensor-mode calls. Still PS3-STUB: no
-  keyboard/mouse hardware backend, no gyro/sensor event forwarding, no trigger
-  rumble. Portable mapper/queue is covered by `tools/sdl-events-selftest.cpp`
-  (49 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
+  controller open/axis/rumble and sensor-mode calls. Keyboard backend:
+  `SDL_Init` calls `ioKbInit(MAX_KB_PORT_NUM)`; connected `ioKb` ports are set
+  to raw HID code type + input-char mode, and `SDL_PumpEvents()` diffs the
+  `KbData` raw-key snapshot (codes are USB HID == SDL scancodes) plus
+  `KbMkey` modifiers into `SDL_KEYDOWN/UP` events and `SDL_GetModState()`.
+  Still PS3-STUB: no mouse hardware backend, no text-input translation, no
+  gyro/sensor event forwarding, no trigger rumble. Portable mapper/queue is
+  covered by `tools/sdl-events-selftest.cpp` (56 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
   (snapshot `20261230-231520`): `SDL_Init(GAMECONTROLLER)=0`,
   `SDL_NumJoysticks()=7`, controller opened, **491 events** (413 axis, 77
   button, 1 device added) with stick extrema -32768/32767, L2/R2 32767/0, and
@@ -176,12 +180,13 @@ by month under [`log/`](log/) and should be searched on demand.
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
   every controller/keyboard/mouse callback to `/dev_hdd0/tmp/ps3_input_test.log`.
-  Package `ps3_input_test.gnpdrm.pkg` **2,206,576 B** (app id `INPUTTST1`) is
-  **hardware-verified** (snapshot `20261231-002510`): `CInput constructed:
-  joysticks=7 controller_available=1`, receiver activate, 30 controller
-  presses / 29 releases / 267 holds, input type switched to `controller`,
-  `input test finished: PASS`, receiver deactivate; 0 keyboard/mouse events
-  (no hardware keyboard/mouse backend; sensor attitude stays 0).
+  Package `ps3_input_test.gnpdrm.pkg` **2,206,576 B** was hardware-verified
+  (snapshot `20261231-002510`): `CInput constructed: joysticks=7
+  controller_available=1`, receiver activate, 30 controller presses / 29
+  releases / 267 holds, input type switched to `controller`, `input test
+  finished: PASS`, receiver deactivate; 0 keyboard/mouse events then. Rebuilt
+  package **2,207,728 B** now includes the keyboard backend; console run
+  pending (USB keyboard optional).
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -262,9 +267,10 @@ hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
-   hardware (CInput callbacks work end to end with the PS3 pad backend). Next
-   slices are a real PPC64 big-endian Lua interpreter/replacement and
-   `CRenderDevice`/renderer-module bring-up (plus the keyboard/mouse backend).
+   hardware (CInput callbacks work end to end with the PS3 pad backend); the
+   ioKb keyboard backend is implemented and awaits the rebuilt input-test run.
+   Next slices are a real PPC64 big-endian Lua interpreter/replacement and
+   `CRenderDevice`/renderer-module bring-up (plus mouse/text-input backend).
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core is implemented, host-tested and hardware-verified on
    `l01_escape` by `ps3_geom_test`; next steps are renderer/draw integration or

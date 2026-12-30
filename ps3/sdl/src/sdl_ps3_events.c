@@ -264,3 +264,72 @@ void ps3_sdl_events_emit_pad_change(const Ps3SdlPadState* prev,
         }
     }
 }
+
+void ps3_sdl_keyboard_state_reset(Ps3SdlKeyboardState* state)
+{
+    if (state == NULL)
+        return;
+    memset(state, 0, sizeof(*state));
+}
+
+static void push_key_event(Uint32 type, SDL_Scancode scancode, Uint16 modifiers, Uint32 timestamp)
+{
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = type;
+    event.key.timestamp = timestamp;
+    event.key.state = type == SDL_KEYDOWN ? 1 : 0;
+    event.key.repeat = 0;
+    event.key.keysym.scancode = scancode;
+    event.key.keysym.sym = (SDL_Keycode)scancode;
+    event.key.keysym.mod = modifiers;
+    ps3_sdl_events_push(&event);
+}
+
+void ps3_sdl_events_emit_keyboard_change(const Ps3SdlKeyboardState* prev,
+    const Ps3SdlKeyboardState* next, Uint32 timestamp)
+{
+    if (prev == NULL || next == NULL)
+        return;
+
+    typedef struct ps3_sdl_modifier_map
+    {
+        Uint16 flag;
+        SDL_Scancode scancode;
+    } ps3_sdl_modifier_map;
+
+    static const ps3_sdl_modifier_map kModifiers[] =
+    {
+        { KMOD_LCTRL,  SDL_SCANCODE_LCTRL },
+        { KMOD_RSHIFT, SDL_SCANCODE_RSHIFT },
+        { KMOD_LSHIFT, SDL_SCANCODE_LSHIFT },
+        { KMOD_RCTRL,  SDL_SCANCODE_RCTRL },
+        { KMOD_LALT,   SDL_SCANCODE_LALT },
+        { KMOD_RALT,   SDL_SCANCODE_RALT },
+        { KMOD_LGUI,   SDL_SCANCODE_LGUI },
+        { KMOD_RGUI,   SDL_SCANCODE_RGUI },
+    };
+
+    const Uint16 changed_modifiers = (Uint16)(prev->modifiers ^ next->modifiers);
+    if (changed_modifiers != 0)
+    {
+        for (size_t i = 0; i < sizeof(kModifiers) / sizeof(kModifiers[0]); ++i)
+        {
+            if (changed_modifiers & kModifiers[i].flag)
+            {
+                const int pressed = (next->modifiers & kModifiers[i].flag) != 0;
+                push_key_event(pressed ? SDL_KEYDOWN : SDL_KEYUP, kModifiers[i].scancode,
+                    next->modifiers, timestamp);
+            }
+        }
+    }
+
+    for (int code = 0; code < 256; ++code)
+    {
+        if (prev->keys[code] == next->keys[code])
+            continue;
+        const int pressed = next->keys[code] != 0;
+        push_key_event(pressed ? SDL_KEYDOWN : SDL_KEYUP, (SDL_Scancode)code,
+            next->modifiers, timestamp);
+    }
+}
