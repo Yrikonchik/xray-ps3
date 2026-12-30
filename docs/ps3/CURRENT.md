@@ -156,6 +156,17 @@ by month under [`log/`](log/) and should be searched on demand.
   (`shown/focus_gained/focus_lost/hidden/shown/focus_gained`), `video test ok`;
   pad again 368 events (311 axis, 56 button, 1 device) with the same slot 6/0
   observation.
+- Sector/portal traversal core on `master` (`ps3/geom/portal_graph.{h,cpp}`):
+  builds a validated portal graph from the parsed level (portal plane normal/
+  plane_d matching `CPortal::setup`, bbox sphere, sector adjacency from portal
+  records, incident-reference warnings, connected components) and a
+  conservative traversal with portal plane facing, bounding-sphere frustum
+  rejection, SSA discard, portal polygon clipping and child frustums narrowed
+  through the clipped portal (use `frustum_from_view_projection`). Host
+  `tools/portal-selftest.cpp` covers graph setup, malformed portals, partial
+  clipping, narrowed-frustum culling, SSA and facing: **42 checks pass**; PS3
+  `ps3_geom_test` compiles/links with it. No renderer integration yet (no
+  scissor/HOM/dual-render-portal handling).
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -240,8 +251,9 @@ small slices. Candidate next slices (pick one, split if large):
    SDL display-mode/window state passed its console run. Next slices are a real
    PPC64 big-endian Lua interpreter/replacement and `CRenderDevice`/renderer-
    module bring-up (plus the keyboard/mouse backend).
-2. Continue shared demo-independent engine work: sector/portal traversal
-   (LZO1X-999/dictionary support is now implemented and host-tested).
+2. Continue shared demo-independent engine work: the sector/portal graph and
+   traversal core is implemented and host-tested; next steps are renderer/draw
+   integration or traversal extensions (scissor/HOM/dual-render portals).
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
    such as raising the tree bake budget need an explicit maintainer decision.
 4. Toolchain hosting and the second-scene uncompressed-texture check are now

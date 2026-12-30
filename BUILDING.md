@@ -178,6 +178,11 @@ g++ -std=c++17 -O2 -Wall -Wextra \
   ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp \
   -o /tmp/geom-selftest && /tmp/geom-selftest
 
+# Sector/portal graph + visibility traversal
+g++ -std=c++17 -O2 -Wall -Wextra -I ps3/geom \
+  tools/portal-selftest.cpp ps3/geom/portal_graph.cpp ps3/geom/level_format.cpp \
+  -o /tmp/portal-selftest && /tmp/portal-selftest
+
 # Optional screenshot trigger parser + PNG encoder
 g++ -std=c++17 -O2 -Wall -Wextra -I ps3/demo \
   tools/screenshot-selftest.cpp ps3/demo/screenshot.cpp \
@@ -193,6 +198,10 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/sdl/include/SDL2 -I ps3/sdl/src \
   tools/sdl-events-selftest.cpp ps3/sdl/src/sdl_ps3_events.c -pthread \
   -o /tmp/sdl-events-selftest && /tmp/sdl-events-selftest
 ```
+
+`tools/portal-selftest.cpp` covers the shared portal graph and traversal
+(`ps3/geom/portal_graph.cpp`: portal planes/spheres, sector adjacency,
+components, frustum clipping/narrowing, SSA and facing).
 
 CI also runs bounded mutation fuzz harnesses under ASan/UBSan:
 

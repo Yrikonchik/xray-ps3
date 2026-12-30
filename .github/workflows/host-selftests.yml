@@ -28,6 +28,13 @@ jobs:
             -o /tmp/geom-selftest
           /tmp/geom-selftest
 
+      - name: Portal graph and traversal self-test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -I ps3/geom \
+            tools/portal-selftest.cpp ps3/geom/portal_graph.cpp \
+            ps3/geom/level_format.cpp -o /tmp/portal-selftest
+          /tmp/portal-selftest
+
       - name: Level / geometry parser mutation fuzz (ASan/UBSan)
         run: |
           g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
