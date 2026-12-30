@@ -27,7 +27,9 @@ Milestones, in order:
    shortcuts. Full gameplay (A-Life, physics, scripting, complete `xrEngine`)
    is outside the demo finish line and belongs to the long-term `master` port.
 
-Milestones 1–5 are closed; milestone 6 is in progress. Do not skip ahead.
+Milestones 1–5 and the milestone 6 `ps3-demo` finish line are closed and
+hardware-verified; the long-term proper-port work (full `xrEngine`/gameplay,
+archiver LZO 999, etc.) continues on `master`.
 
 ## Toolchain and build
 

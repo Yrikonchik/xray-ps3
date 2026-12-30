@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-30 (milestone 6 tuning and right-stick fix verified). This is the short session entry point and the only
+Last updated: 2026-12-30 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -33,6 +33,12 @@ by month under [`log/`](log/) and should be searched on demand.
 - Milestones 1–5 are closed: `xrCore` builds/links with `ppu-g++`/PSL1GHT,
   boots on retail PS3, RSX init/clear/flip works, `.db` archives/LZO read, and
   `l01_escape` geometry + textures render on the RSX.
+- Milestone 6 / the `ps3-demo` finish line is complete and hardware-verified:
+  controllable `l01_escape` rendering with textures/lightmaps/terrain detail,
+  trees, alpha/transparent pass, sky/weather/fog, orbit and free/player pad
+  cameras, positional static + weather ambient PS3 audio, and all shortcuts
+  documented in `docs/ps3/DEMO.md`. The latest clean default-OFF package is
+  `ps3_demo.gnpdrm.pkg` **998,512 B** (EBOOT 982,896 B).
 - `ps3-demo` draws the level with diffuse/lightmap textures, tree lighting and
   detail, fog, alpha blending, the R1 sky cubemap with half-box UV projection,
   and pad-controlled orbit + free/player cameras. `ps3_demo` runs ~60 fps at
@@ -79,9 +85,10 @@ by month under [`log/`](log/) and should be searched on demand.
   is no longer mirrored), model/tree/prop UVs (`mu_model_vert` `misc.xy / 2048`,
   no T/B alpha), world UVs normalized D3DCOLOR alpha fraction bytes by 255
   (signs, railway road, wagons and wall corners confirmed good).
-- Still unported/stubbed: full `xrEngine` gameplay, physics, A-Life, scripting,
-  OpenAL compatibility (not needed for PS3 backend), LZO 999, and the rest of
-  milestone 6's long-term scope.
+- Still unported/stubbed on the long-term `master` port: full `xrEngine`
+  compile/gameplay loop, physics, A-Life, scripting, OpenAL compatibility (not
+  needed for the PS3 `xrSound` backend), LZO 999/dictionary archiver forms, and
+  the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -145,13 +152,21 @@ All code issues from the 2026-12-24 repository review are addressed:
 
 ## Next step
 
-Milestone 6 demo verification is current: audio balance, fog/culling distance,
-128-block feeder queue and the free-camera right-stick yaw fix are all verified
-on hardware. No code bug or hardware check is pending; residual feeder
-underruns were 19 blocks in the short right-stick run (282 in the longer tuning
-run). Runtime per-category volume controls and runtime fog/draw/culling
-distance controls (performance vs render-distance option) are parked in
-`IDEAS.md` for a future pass by user request. Next session can pick the next
-milestone 6 polish/closeout item or move to the remaining long-term port scope.
-Record measured results in `docs/ps3/log/2026-12.md` and update this file when
-state or next step changes. Always append a dated entry for each completed step.
+The `ps3-demo` finish line is complete and verified; no demo code bug or
+hardware check is pending. Continue on the long-term proper port (`master`) as
+small slices. Candidate next slices (pick one, split if large):
+1. Make the existing `xrEngine` target compile on PS3. A probe build on
+   2026-12-30 failed first on the minimal SDL2 stub (missing `SDL_Event`,
+   `SDL_Rect`, `SDL_GameController`, `SDL_Cursor`/`SDL_SystemCursor`,
+   `SDL_SCANCODE_UNKNOWN`, `SDL_CreateWindow`/`SDL_PumpEvents` etc.); extend
+   the stub and fix compile errors in small steps.
+2. Continue shared demo-independent engine work: sector/portal traversal or
+   complete the LZO archiver (LZO1X-999/dictionary) in `ps3/lzo`.
+3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
+   such as raising the tree bake budget need an explicit maintainer decision.
+4. Maintainer/release items: host the tested ps3dev `nightly-2026-06-16`
+   archive as a CI release asset; a second console-scene texture check.
+Runtime per-category volume controls and runtime fog/draw/culling distance
+controls remain parked in `IDEAS.md` for a future pass by user request. Record
+measured results in `docs/ps3/log/2026-12.md` and update this file when state
+or next step changes. Always append a dated entry for each completed step.
