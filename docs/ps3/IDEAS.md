@@ -55,8 +55,9 @@ game-loop work is mostly system RAM/SPU, not RSX), but not for a full
    `// PS3-DEMO:`.
 
 
-## Audio / UX ideas
+## Audio / UX / visual-range ideas
 
 | idea | notes |
 |---|---|
 | Runtime volume controls (slider or pad button combinations, per category) | The current demo balance is hard-coded in `ps3/demo/main.cpp` (`kAmbientVolumeScale = 0.6`, `kStaticFliesVolumeScale = 0.5`) because those values were a personal listening preference after the 2026-12-30 hardware run, not engine behaviour. A future pass could expose category volumes (master / effects / music / ambient / level sounds) through an on-screen or pad-combo control and store them, replacing the demo constants. Parked by the user for later; not scheduled now. |
+| Runtime fog / draw / culling distance control (performance vs render-distance option) | The demo hard-codes `kFogDistanceScale = 0.7` (1,692 m, near 144 m, far 1,675 m) and culls bounding spheres wholly beyond `fog_far`; the 2,000 m tree cap is also fixed. A future pass could expose a user-selectable draw/culling distance (quality preset or slider, productivity -> longer render distance) tied to the fog far plane and tree/level cull radii, with the chosen value saved. Also parked by the user for later; not scheduled now. |
