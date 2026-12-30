@@ -900,8 +900,9 @@ ambient channels are the only always-around-the-player audio. Feeder ring
 underruns were observed in long runs (1022 and 2416 blocks). The PS3 `xrSound`
 backend now raises the RAM mix queue from 64 to 128 blocks (256 KiB, 682.7 ms)
 and keeps only a one-block (100 ms) Ogg prefill lookahead, decoding on demand
-in `obtain_block()`; the per-sound demo balance scales are in entry 29. This
-backend change was host/PS3-built but not yet hardware-verified.
+in `obtain_block()`; the per-sound demo balance scales are in entry 29.
+Hardware run (2026-12-30, 19,397 frames) confirmed `max queue 128` and
+`ring underruns 282`, down from 2416.
 
 Replaced by: the engine's sound scene/level sound manager and music/ambient
 systems once `xrGame`/`xrEngine` are ported.
@@ -933,6 +934,13 @@ systems once `xrGame`/`xrEngine` are ported.
   listener while the radio/`magnitofon_2` is ~13 m away. All other static
   volumes/frequencies and the little-endian Ogg comment `minDist`/`maxDist`/
   `baseVolume` stay unchanged.
+
+Hardware run (2026-12-30, 19,397 frames, exit 0): user liked the quieter
+ambient (logged `vol 0.60`) and flies (`vol 0.15`), and saw no popping from
+the 0.7 x extent fog/culler (`past fog` counter was 0-183 per report); the
+volume values are a personal preference, so runtime per-category volume
+controls are parked in `IDEAS.md`. The same run reported `max queue 128` and
+`ring underruns 282` (down from 2416).
 
 Cost: a foggier level view, and a name-based volume exception for the flies
 loop. Replaced by: the engine's real weather-range/fog plane, music/ambient
