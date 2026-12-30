@@ -77,8 +77,9 @@ by month under [`log/`](log/) and should be searched on demand.
   `ps3-demo` commit `6ccda56` and hardware-verified in a later run (snapshot
   `20261230-201615`, remote mtime `20261230180837`, 2,296 frames, exit 0,
   `max queue 128`, `ring underruns 19`; user confirmed stick-left/right now
-  turns naturally). The same package **998,512 B** (EBOOT 982,896 B) is on
-  `/dev_hdd0/packages`. User also asked to park runtime fog/draw/culling
+  turns naturally). That build was **998,512 B** (EBOOT 982,896 B); after the
+  later xrEngine/level-override merge the default package was rebuilt as
+  **999,152 B** and is on `/dev_hdd0/packages`. User also asked to park runtime fog/draw/culling
   distance controls (performance vs render-distance option) alongside the
   volume controls in `IDEAS.md` for a future pass.
 - Demo visual fixes verified on hardware: left-handed X-Ray camera basis (map
