@@ -357,13 +357,6 @@ void SDL_SetTextInputRect(const SDL_Rect* rect) { (void)rect; }
 SDL_Window* SDL_GetKeyboardFocus(void) { return NULL; }
 SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode) { return (SDL_Keycode)scancode; }
 const char* SDL_GetKeyName(SDL_Keycode key) { (void)key; return ""; }
-Uint32 SDL_GetMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }
-Uint32 SDL_GetGlobalMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }
-void SDL_WarpMouseInWindow(SDL_Window* window, int x, int y) { (void)window; (void)x; (void)y; }
-int SDL_WarpMouseGlobal(int x, int y) { (void)x; (void)y; return -1; }
-int SDL_SetRelativeMouseMode(SDL_bool enabled) { (void)enabled; return -1; }
-int SDL_CaptureMouse(SDL_bool enabled) { (void)enabled; return -1; }
-int SDL_ShowCursor(int toggle) { (void)toggle; return 0; }
 SDL_Cursor* SDL_CreateSystemCursor(SDL_SystemCursor id) { (void)id; return NULL; }
 void SDL_SetCursor(SDL_Cursor* cursor) { (void)cursor; }
 void SDL_FreeCursor(SDL_Cursor* cursor) { (void)cursor; }

@@ -333,3 +333,105 @@ void ps3_sdl_events_emit_keyboard_change(const Ps3SdlKeyboardState* prev,
             next->modifiers, timestamp);
     }
 }
+
+void ps3_sdl_mouse_state_reset(Ps3SdlMouseState* state)
+{
+    if (state == NULL)
+        return;
+    memset(state, 0, sizeof(*state));
+}
+
+static int ps3_button_to_sdl(unsigned int bit)
+{
+    switch (bit)
+    {
+    case 0: return 1; // PS3 left -> SDL button 1
+    case 1: return 3; // PS3 right -> SDL button 3
+    case 2: return 2; // PS3 middle -> SDL button 2
+    case 3: return 4; // side X1
+    case 4: return 5; // side X2
+    default: return 0;
+    }
+}
+
+Uint32 ps3_sdl_mouse_sdl_mask(unsigned int ps3_buttons)
+{
+    Uint32 mask = 0;
+    if (ps3_buttons & (1u << 0)) mask |= 1u << (1 - 1); // SDL_BUTTON_LEFT = 1
+    if (ps3_buttons & (1u << 1)) mask |= 1u << (3 - 1); // SDL_BUTTON_RIGHT = 3
+    if (ps3_buttons & (1u << 2)) mask |= 1u << (2 - 1); // SDL_BUTTON_MIDDLE = 2
+    if (ps3_buttons & (1u << 3)) mask |= 1u << (4 - 1); // SDL_BUTTON_X1 = 4
+    if (ps3_buttons & (1u << 4)) mask |= 1u << (5 - 1); // SDL_BUTTON_X2 = 5
+    return mask;
+}
+
+static void push_mouse_button_event(Uint32 type, int button, int state, int x, int y,
+    Uint32 which, Uint32 timestamp)
+{
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = type;
+    event.button.timestamp = timestamp;
+    event.button.which = which;
+    event.button.button = (Uint8)button;
+    event.button.state = (Uint8)state;
+    event.button.clicks = 1;
+    event.button.x = x;
+    event.button.y = y;
+    ps3_sdl_events_push(&event);
+}
+
+void ps3_sdl_events_emit_mouse_change(const Ps3SdlMouseState* prev,
+    const Ps3SdlMouseState* next, int rel_x, int rel_y, int wheel_x, int wheel_y,
+    Uint32 which, Uint32 timestamp)
+{
+    if (next == NULL)
+        return;
+    const Ps3SdlMouseState empty = {0, 0, 0};
+    if (prev == NULL)
+        prev = &empty;
+
+    const unsigned int changed = prev->buttons ^ next->buttons;
+    for (unsigned int bit = 0; bit < 5; ++bit)
+    {
+        if ((changed & (1u << bit)) == 0)
+            continue;
+        const int sdl_button = ps3_button_to_sdl(bit);
+        if (sdl_button == 0)
+            continue;
+        const int pressed = (next->buttons & (1u << bit)) != 0;
+        push_mouse_button_event(pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP,
+            sdl_button, pressed ? 1 : 0, next->x, next->y, which, timestamp);
+    }
+
+    if (rel_x != 0 || rel_y != 0)
+    {
+        SDL_Event event;
+        memset(&event, 0, sizeof(event));
+        event.type = SDL_MOUSEMOTION;
+        event.motion.timestamp = timestamp;
+        event.motion.which = which;
+        event.motion.state = ps3_sdl_mouse_sdl_mask(next->buttons);
+        event.motion.x = next->x;
+        event.motion.y = next->y;
+        event.motion.xrel = rel_x;
+        event.motion.yrel = rel_y;
+        ps3_sdl_events_push(&event);
+    }
+
+    if (wheel_x != 0 || wheel_y != 0)
+    {
+        SDL_Event event;
+        memset(&event, 0, sizeof(event));
+        event.type = SDL_MOUSEWHEEL;
+        event.wheel.timestamp = timestamp;
+        event.wheel.which = which;
+        event.wheel.x = wheel_x;
+        event.wheel.y = wheel_y;
+        event.wheel.preciseX = (float)wheel_x;
+        event.wheel.preciseY = (float)wheel_y;
+        event.wheel.mouseX = next->x;
+        event.wheel.mouseY = next->y;
+        ps3_sdl_events_push(&event);
+    }
+}

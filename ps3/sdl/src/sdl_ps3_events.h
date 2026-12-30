@@ -83,6 +83,21 @@ void ps3_sdl_keyboard_state_reset(Ps3SdlKeyboardState* state);
 void ps3_sdl_events_emit_keyboard_change(const Ps3SdlKeyboardState* prev,
     const Ps3SdlKeyboardState* next, Uint32 timestamp);
 
+/* Mouse snapshot: PS3 button bits (bit0 left, bit1 right, bit2 middle,
+ * bit3 X1, bit4 X2) and cursor position. */
+typedef struct Ps3SdlMouseState
+{
+    unsigned int buttons;
+    int x;
+    int y;
+} Ps3SdlMouseState;
+
+void ps3_sdl_mouse_state_reset(Ps3SdlMouseState* state);
+Uint32 ps3_sdl_mouse_sdl_mask(unsigned int ps3_buttons);
+void ps3_sdl_events_emit_mouse_change(const Ps3SdlMouseState* prev,
+    const Ps3SdlMouseState* next, int rel_x, int rel_y, int wheel_x, int wheel_y,
+    Uint32 which, Uint32 timestamp);
+
 #ifdef __cplusplus
 }
 #endif

@@ -113,6 +113,7 @@ public:
     int keyboard_presses = 0;
     int keyboard_releases = 0;
     int mouse_events = 0;
+    int mouse_wheels = 0;
 
     void IR_OnActivate() override
     {
@@ -174,6 +175,12 @@ public:
         if (mouse_events <= 8)
             emit("[ps3] mouse: move %d %d\n", x, y);
     }
+    void IR_OnMouseWheel(float x, float y) override
+    {
+        ++mouse_wheels;
+        if (mouse_wheels <= 8)
+            emit("[ps3] mouse: wheel %.3f %.3f\n", (double)x, (double)y);
+    }
 };
 } // namespace
 
@@ -223,11 +230,11 @@ int main()
     }
 
     const bool controller_ok = receiver.controller_presses > 0 && receiver.controller_releases > 0;
-    emit("[ps3] input summary: activations=%d deactivations=%d controller press=%d release=%d hold=%d attitude=%d keyboard=%d/%d mouse=%d type=%s\n",
+    emit("[ps3] input summary: activations=%d deactivations=%d controller press=%d release=%d hold=%d attitude=%d keyboard=%d/%d mouse=%d wheel=%d type=%s\n",
         receiver.activations, receiver.deactivations, receiver.controller_presses,
         receiver.controller_releases, receiver.controller_holds, receiver.controller_attitudes,
         receiver.keyboard_presses, receiver.keyboard_releases, receiver.mouse_events,
-        pInput->IsCurrentInputTypeController() ? "controller" : "keyboard_mouse");
+        receiver.mouse_wheels, pInput->IsCurrentInputTypeController() ? "controller" : "keyboard_mouse");
     emit("[ps3] input test finished: %s\n", controller_ok ? "PASS" : "NO CONTROLLER EVENTS");
 
     receiver.IR_Release();

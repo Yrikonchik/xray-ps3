@@ -133,9 +133,14 @@ by month under [`log/`](log/) and should be searched on demand.
   `KbMkey` modifiers into `SDL_KEYDOWN/UP` events and `SDL_GetModState()`.
   Keyboard backend is **hardware-verified** (snapshot `20261231-005223`):
   26 key presses + 26 releases reached xrEngine `CInput` through `ioKb`.
-  Still PS3-STUB: no mouse hardware backend, no text-input translation, no
-  gyro/sensor event forwarding, no trigger rumble. Portable mapper/queue is
-  covered by `tools/sdl-events-selftest.cpp` (56 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
+  Mouse backend: `SDL_Init` calls `ioMouseInit(7)`; `SDL_PumpEvents()` reads
+  `ioMouseGetDataList` deltas (buttons bits 0..4 left/right/middle/X1/X2,
+  relative x/y, tilt/wheel) and pushes SDL mouse motion/button/wheel events,
+  maps PS3 buttons to SDL button numbers/masks, and tracks cursor position,
+  `SDL_GetMouseState`/`WarpMouse*`/relative mode/show-cursor state. Still
+  PS3-STUB: no text-input translation, no gyro/sensor event forwarding, no
+  trigger rumble. Portable mapper/queue is covered by
+  `tools/sdl-events-selftest.cpp` (69 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
   (snapshot `20261230-231520`): `SDL_Init(GAMECONTROLLER)=0`,
   `SDL_NumJoysticks()=7`, controller opened, **491 events** (413 axis, 77
   button, 1 device added) with stick extrema -32768/32767, L2/R2 32767/0, and
@@ -272,9 +277,10 @@ small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad and ioKb
-   keyboard backends). Next slices are a real PPC64 big-endian Lua
+   keyboard backends); the `ioMouse` backend is implemented and awaits the
+   rebuilt input-test run. Next slices are a real PPC64 big-endian Lua
    interpreter/replacement and `CRenderDevice`/renderer-module bring-up (plus
-   the mouse/text-input backend).
+   the text-input backend).
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core is implemented, host-tested and hardware-verified on
    `l01_escape` by `ps3_geom_test`; next steps are renderer/draw integration or

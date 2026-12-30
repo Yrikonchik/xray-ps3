@@ -8,13 +8,13 @@
  * SDL_NumJoysticks() reports the fixed seven PS3 ports so index-based opens
  * stay stable.
  *
- * SDL_Init() also initialises the PSL1GHT keyboard subsystem when SDL video/
- * events/gamecontroller is requested; SDL_PumpEvents() reads ioKb raw key
- * snapshots and pushes SDL_KEYDOWN/UP events plus modifier state (raw codes are
- * USB HID usage codes, the same values as SDL_Scancode).
+ * SDL_Init() also initialises the PSL1GHT keyboard/mouse subsystems when SDL
+ * video/events/gamecontroller is requested; SDL_PumpEvents() reads ioKb raw
+ * key snapshots and ioMouse movement/button/wheel deltas and pushes the
+ * matching SDL events plus modifier/mouse state.
  *
- * Still PS3-STUB: no mouse hardware backend, no text input translation, no
- * sensor/gyro events, no trigger rumble.
+ * Still PS3-STUB: no text-input translation, no sensor/gyro events, no
+ * trigger rumble.
  */
 #include "sdl_ps3_events.h"
 #include "sdl_ps3_internal.h"
@@ -22,6 +22,7 @@
 #include <SDL.h>
 
 #include <io/kb.h>
+#include <io/mouse.h>
 #include <io/pad.h>
 #include <string.h>
 
@@ -44,6 +45,14 @@ static int g_kb_initialized = 0;
 static int g_kb_configured[PS3_SDL_PAD_SLOTS];
 static Ps3SdlKeyboardState g_kb_prev[PS3_SDL_PAD_SLOTS];
 static SDL_Keymod g_mod_state = KMOD_NONE;
+
+static int g_mouse_initialized = 0;
+static Ps3SdlMouseState g_mouse_prev[PS3_SDL_PAD_SLOTS];
+static int g_mouse_x = 0;
+static int g_mouse_y = 0;
+static unsigned int g_mouse_buttons = 0;
+static int g_mouse_relative = 0;
+static int g_mouse_cursor_visible = 1;
 
 static unsigned char clamp_byte(unsigned int value)
 {
@@ -238,6 +247,62 @@ static void scan_keyboards(Uint32 now)
     }
 }
 
+static void scan_mice(Uint32 now)
+{
+    if (!g_mouse_initialized)
+        return;
+
+    mouseInfo info;
+    memset(&info, 0, sizeof(info));
+    if (ioMouseGetInfo(&info) != 0)
+        return;
+
+    for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
+    {
+        if (info.status[port] == 0)
+        {
+            if (g_mouse_prev[port].buttons != 0)
+            {
+                Ps3SdlMouseState next;
+                ps3_sdl_mouse_state_reset(&next);
+                next.x = g_mouse_x;
+                next.y = g_mouse_y;
+                ps3_sdl_events_emit_mouse_change(&g_mouse_prev[port], &next, 0, 0, 0, 0,
+                    (Uint32)port, now);
+                g_mouse_prev[port] = next;
+            }
+            continue;
+        }
+
+        mouseDataList list;
+        memset(&list, 0, sizeof(list));
+        if (ioMouseGetDataList((u32)port, &list) != 0)
+            continue;
+        if (list.count > MOUSE_MAX_DATA_LIST)
+            continue;
+
+        for (u32 i = 0; i < list.count; ++i)
+        {
+            const mouseData* data = &list.list[i];
+            if (data->update == 0 && data->x_axis == 0 && data->y_axis == 0 &&
+                data->wheel == 0 && data->tilt == 0 && data->buttons == 0)
+                continue;
+
+            Ps3SdlMouseState next;
+            ps3_sdl_mouse_state_reset(&next);
+            next.buttons = data->buttons & 0x1Fu;
+            next.x = g_mouse_x + data->x_axis;
+            next.y = g_mouse_y + data->y_axis;
+            ps3_sdl_events_emit_mouse_change(&g_mouse_prev[port], &next,
+                data->x_axis, data->y_axis, data->tilt, data->wheel, (Uint32)port, now);
+            g_mouse_prev[port] = next;
+            g_mouse_x = next.x;
+            g_mouse_y = next.y;
+            g_mouse_buttons = next.buttons;
+        }
+    }
+}
+
 int SDL_Init(Uint32 flags)
 {
     if ((flags & (SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK)) && !g_pad_initialized)
@@ -268,6 +333,19 @@ int SDL_Init(Uint32 flags)
             g_mod_state = KMOD_NONE;
         }
     }
+    if ((flags & (SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS)) &&
+        !g_mouse_initialized)
+    {
+        if (ioMouseInit(PS3_SDL_PAD_SLOTS) == 0)
+        {
+            g_mouse_initialized = 1;
+            for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
+                ps3_sdl_mouse_state_reset(&g_mouse_prev[port]);
+            g_mouse_x = 0;
+            g_mouse_y = 0;
+            g_mouse_buttons = 0;
+        }
+    }
 
     return 0;
 }
@@ -284,8 +362,20 @@ void SDL_Quit(void)
         ioKbEnd();
         g_kb_initialized = 0;
     }
+    if (g_mouse_initialized)
+    {
+        ioMouseEnd();
+        g_mouse_initialized = 0;
+    }
     memset(g_kb_configured, 0, sizeof(g_kb_configured));
     g_mod_state = KMOD_NONE;
+    for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
+        ps3_sdl_mouse_state_reset(&g_mouse_prev[port]);
+    g_mouse_x = 0;
+    g_mouse_y = 0;
+    g_mouse_buttons = 0;
+    g_mouse_relative = 0;
+    g_mouse_cursor_visible = 1;
 
     memset(g_instance_id, 0, sizeof(g_instance_id));
     memset(g_controllers, 0, sizeof(g_controllers));
@@ -303,11 +393,58 @@ void SDL_PumpEvents(void)
     const Uint32 now = SDL_GetTicks();
     scan_pads(1);
     scan_keyboards(now);
+    scan_mice(now);
 }
 
 SDL_Keymod SDL_GetModState(void)
 {
     return g_mod_state;
+}
+
+Uint32 SDL_GetMouseState(int* x, int* y)
+{
+    if (x) *x = g_mouse_x;
+    if (y) *y = g_mouse_y;
+    return ps3_sdl_mouse_sdl_mask(g_mouse_buttons);
+}
+
+Uint32 SDL_GetGlobalMouseState(int* x, int* y)
+{
+    return SDL_GetMouseState(x, y);
+}
+
+void SDL_WarpMouseInWindow(SDL_Window* window, int x, int y)
+{
+    (void)window;
+    g_mouse_x = x;
+    g_mouse_y = y;
+}
+
+int SDL_WarpMouseGlobal(int x, int y)
+{
+    g_mouse_x = x;
+    g_mouse_y = y;
+    return 0;
+}
+
+int SDL_SetRelativeMouseMode(SDL_bool enabled)
+{
+    g_mouse_relative = enabled != SDL_FALSE;
+    return 0;
+}
+
+int SDL_CaptureMouse(SDL_bool enabled)
+{
+    (void)enabled;
+    return 0;
+}
+
+int SDL_ShowCursor(int toggle)
+{
+    const int previous = g_mouse_cursor_visible ? 1 : 0;
+    if (toggle >= 0)
+        g_mouse_cursor_visible = toggle ? 1 : 0;
+    return previous;
 }
 
 int SDL_PeepEvents(SDL_Event* events, int numevents, int action, Uint32 minType, Uint32 maxType)
