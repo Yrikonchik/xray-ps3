@@ -208,8 +208,13 @@ by month under [`log/`](log/) and should be searched on demand.
   (package **2,214,064 B**, app id `RENDTST01`) exercises
   `CEngineAPI::CreateRendererList`, SetupEnv, window flags, device
   `Create/Reset/Begin/Clear/End`, resource/ImGui factory calls and ClearEnv;
-  added to PS3 CI target list; **console run pending**. No RSX rendering or
-  device/gameplay loop yet.
+  added to PS3 CI target list. **Hardware-verified** (snapshot
+  `20261231-013008`): mode `renderer_ps3_headless`, CEngineAPI renderer list
+  created, SetupEnv/GEnv wired, generation 1, window created flags `0x28`,
+  `Render::Create -> 640x480 half=320,240`, device frame calls + ImGui factory
+  lifecycle + ClearEnv all ok, `renderer test finished: PASS`. No RSX rendering
+  or device/gameplay loop yet (`GetBackendAPI` reports the D3D9 enum value as a
+  placeholder).
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -312,8 +317,8 @@ small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
-   ioMouse mouse and text-input paths); the headless renderer-module stub
-   awaits its console run. Next slices are a real PPC64 big-endian Lua
+   ioMouse mouse and text-input paths), and the headless renderer-module stub
+   passed its console run. Next slices are a real PPC64 big-endian Lua
    interpreter/replacement and real RSX renderer/CRenderDevice bring-up.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
