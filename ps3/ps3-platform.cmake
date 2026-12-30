@@ -78,6 +78,7 @@ add_library(ps3sdl STATIC
     "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_stub.c"
     "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_events.c"
     "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_input.c"
+    "${PS3_PLATFORM_DIR}/sdl/src/sdl_ps3_video.c"
 )
 target_include_directories(ps3sdl PUBLIC
     "${PS3_PLATFORM_DIR}/sdl/include/SDL2"
@@ -85,9 +86,9 @@ target_include_directories(ps3sdl PUBLIC
 target_include_directories(ps3sdl PRIVATE
     "${PS3_PLATFORM_DIR}/sdl/src"
 )
-# The pad backend uses PSL1GHT libio (ioPad*) and a pthread mutex for the
-# shared event queue.
-target_link_libraries(ps3sdl PUBLIC io pthread)
+# The pad backend uses PSL1GHT libio (ioPad*), display modes query libsysutil
+# video*, and the event queue uses a pthread mutex.
+target_link_libraries(ps3sdl PUBLIC io pthread sysutil)
 # gcc 7.2 does not know -Wno-attributes for the C++ specific warning set; keep
 # the stub warnings visible instead of inheriting OpenXRay's x86-oriented flags.
 target_compile_options(ps3sdl PRIVATE -Wall)

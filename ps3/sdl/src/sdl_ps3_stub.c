@@ -343,80 +343,12 @@ char* SDL_itoa(int value, char* str, int radix)
 
 /* --- xrEngine SDL2 surface (PS3-STUB) ----------------------------------- */
 /* SDL_Init/Quit, the event queue and the gamecontroller/pad backend live in
- * sdl_ps3_events.c and sdl_ps3_input.c. There is still no real window/video
- * mode, keyboard/mouse hardware or GL context on the PS3; these satisfy the
- * xrEngine compile/link target with documented failure/no-op values. */
+ * sdl_ps3_events.c / sdl_ps3_input.c; display modes and SDL_Window state live
+ * in sdl_ps3_video.c. There is still no real RSX/GL context, keyboard/mouse
+ * hardware or graphics surface on the PS3; these remaining helpers keep
+ * documented failure/no-op values. */
 const char* SDL_GetCurrentVideoDriver(void) { return "ps3"; }
 
-SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, Uint32 flags)
-{
-    (void)title; (void)x; (void)y; (void)w; (void)h; (void)flags;
-    ps3_sdl_set_error("SDL video window is not implemented on the PS3");
-    return NULL;
-}
-void SDL_DestroyWindow(SDL_Window* window) { (void)window; }
-Uint32 SDL_GetWindowFlags(SDL_Window* window) { (void)window; return 0; }
-SDL_Window* SDL_GetWindowFromID(Uint32 id) { (void)id; return NULL; }
-SDL_Surface* SDL_GetWindowSurface(SDL_Window* window) { (void)window; return NULL; }
-int SDL_UpdateWindowSurface(SDL_Window* window) { (void)window; return -1; }
-int SDL_SetWindowDisplayMode(SDL_Window* window, const SDL_DisplayMode* mode) { (void)window; (void)mode; return -1; }
-int SDL_GetWindowDisplayMode(SDL_Window* window, SDL_DisplayMode* mode) { (void)window; (void)mode; return -1; }
-void SDL_SetWindowPosition(SDL_Window* window, int x, int y) { (void)window; (void)x; (void)y; }
-void SDL_GetWindowPosition(SDL_Window* window, int* x, int* y) { (void)window; if (x) *x = 0; if (y) *y = 0; }
-void SDL_SetWindowSize(SDL_Window* window, int w, int h) { (void)window; (void)w; (void)h; }
-void SDL_GetWindowSize(SDL_Window* window, int* w, int* h) { (void)window; if (w) *w = 0; if (h) *h = 0; }
-int SDL_GetWindowBordersSize(SDL_Window* window, int* top, int* left, int* bottom, int* right)
-{
-    (void)window;
-    if (top) *top = 0; if (left) *left = 0; if (bottom) *bottom = 0; if (right) *right = 0;
-    return 0;
-}
-int SDL_GetWindowDisplayIndex(SDL_Window* window) { (void)window; return 0; }
-void SDL_SetWindowTitle(SDL_Window* window, const char* title) { (void)window; (void)title; }
-void SDL_SetWindowIcon(SDL_Window* window, SDL_Surface* icon) { (void)window; (void)icon; }
-int SDL_SetWindowOpacity(SDL_Window* window, float opacity) { (void)window; (void)opacity; return -1; }
-int SDL_SetWindowModalFor(SDL_Window* modal, SDL_Window* parent) { (void)modal; (void)parent; return -1; }
-void SDL_SetWindowResizable(SDL_Window* window, SDL_bool resizable) { (void)window; (void)resizable; }
-void SDL_SetWindowBordered(SDL_Window* window, SDL_bool bordered) { (void)window; (void)bordered; }
-void SDL_SetWindowAlwaysOnTop(SDL_Window* window, SDL_bool on_top) { (void)window; (void)on_top; }
-void SDL_SetWindowGrab(SDL_Window* window, SDL_bool grabbed) { (void)window; (void)grabbed; }
-int SDL_SetWindowFullscreen(SDL_Window* window, Uint32 flags) { (void)window; (void)flags; return -1; }
-void SDL_SetWindowMinimumSize(SDL_Window* window, int min_w, int min_h) { (void)window; (void)min_w; (void)min_h; }
-int SDL_SetWindowHitTest(SDL_Window* window, SDL_HitTest callback, void* callback_data)
-{
-    (void)window; (void)callback; (void)callback_data;
-    return -1;
-}
-void SDL_ShowWindow(SDL_Window* window) { (void)window; }
-void SDL_HideWindow(SDL_Window* window) { (void)window; }
-void SDL_RaiseWindow(SDL_Window* window) { (void)window; }
-void SDL_MinimizeWindow(SDL_Window* window) { (void)window; }
-SDL_bool SDL_GetWindowWMInfo(SDL_Window* window, SDL_SysWMinfo* info) { (void)window; (void)info; return SDL_FALSE; }
-int SDL_GetNumVideoDisplays(void) { return 0; }
-const char* SDL_GetDisplayName(int display_index) { (void)display_index; return ""; }
-int SDL_GetNumDisplayModes(int display_index) { (void)display_index; return 0; }
-int SDL_GetDisplayMode(int display_index, int mode_index, SDL_DisplayMode* mode)
-{
-    (void)display_index; (void)mode_index; (void)mode;
-    return -1;
-}
-int SDL_GetCurrentDisplayMode(int display_index, SDL_DisplayMode* mode)
-{
-    (void)display_index; (void)mode;
-    return -1;
-}
-SDL_DisplayMode* SDL_GetClosestDisplayMode(int display_index, const SDL_DisplayMode* mode, SDL_DisplayMode* closest)
-{
-    (void)display_index; (void)mode; (void)closest;
-    return NULL;
-}
-int SDL_GetDisplayBounds(int display_index, SDL_Rect* rect) { (void)display_index; (void)rect; return -1; }
-int SDL_GetDisplayUsableBounds(int display_index, SDL_Rect* rect) { (void)display_index; (void)rect; return -1; }
-int SDL_GetDisplayDPI(int display_index, float* ddpi, float* hdpi, float* vdpi)
-{
-    (void)display_index; (void)ddpi; (void)hdpi; (void)vdpi;
-    return -1;
-}
 int SDL_SetHint(const char* name, const char* value) { (void)name; (void)value; return 0; }
 const char* SDL_GetHint(const char* name) { (void)name; return NULL; }
 void SDL_StartTextInput(void) {}
