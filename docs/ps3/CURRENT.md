@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-30 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
+Last updated: 2026-12-31 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -171,9 +171,12 @@ by month under [`log/`](log/) and should be searched on demand.
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
   every controller/keyboard/mouse callback to `/dev_hdd0/tmp/ps3_input_test.log`.
-  Built/package (`ps3_input_test` 5,605,240 B,
-  `ps3_input_test.gnpdrm.pkg` **2,206,576 B**, app id `INPUTTST1`); added to
-  PS3 CI target list; **hardware run pending**.
+  Package `ps3_input_test.gnpdrm.pkg` **2,206,576 B** (app id `INPUTTST1`) is
+  **hardware-verified** (snapshot `20261231-002510`): `CInput constructed:
+  joysticks=7 controller_available=1`, receiver activate, 30 controller
+  presses / 29 releases / 267 holds, input type switched to `controller`,
+  `input test finished: PASS`, receiver deactivate; 0 keyboard/mouse events
+  (no hardware keyboard/mouse backend; sensor attitude stays 0).
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -252,13 +255,11 @@ All code issues from the 2026-12-24 repository review are addressed:
 The `ps3-demo` finish line is complete and verified; no demo code bug or
 hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
-1. Continue `xrEngine` proper-port bring-up: it now compiles and links, the
-   `ps3_engine_link_test` smoke run passes on hardware, the SDL event
-   queue/pad/gamecontroller backend and display-mode/window state passed their
-   `ps3_sdl_test` console runs, and `ps3_input_test` awaits its console run to
-   validate `CInput` end to end. Next slices are a real PPC64 big-endian Lua
-   interpreter/replacement and `CRenderDevice`/renderer-module bring-up (plus
-   the keyboard/mouse backend).
+1. Continue `xrEngine` proper-port bring-up: it compiles and links,
+   `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
+   hardware (CInput callbacks work end to end with the PS3 pad backend). Next
+   slices are a real PPC64 big-endian Lua interpreter/replacement and
+   `CRenderDevice`/renderer-module bring-up (plus the keyboard/mouse backend).
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core is implemented and host-tested; next steps are renderer/draw
    integration or traversal extensions (scissor/HOM/dual-render portals).
