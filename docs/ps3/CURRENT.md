@@ -140,9 +140,14 @@ by month under [`log/`](log/) and should be searched on demand.
   `SDL_GetMouseState`/`WarpMouse*`/relative mode/show-cursor state. Mouse
   backend is **hardware-verified** (snapshot `20261231-010145`): 99 mouse
   callbacks (press/release of left/right/middle, 6 move deltas, 33 wheel
-  events) reached xrEngine `CInput`. Still PS3-STUB: no text-input
-  translation, no gyro/sensor event forwarding, no trigger rumble. Portable mapper/queue is covered by
-  `tools/sdl-events-selftest.cpp` (69 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
+  events) reached xrEngine `CInput`. Text input: `SDL_StartTextInput`/
+  `StopTextInput` state is tracked; newly pressed `ioKb` keys are converted
+  with `ioKbCnvRawCode` (layout mapping from `ioKbGetConfiguration`) into
+  `SDL_TEXTINPUT` events. Text conversion is **hardware-verified** (snapshot
+  `20261231-010821`): 9 `IR_OnTextInput` events `'2','3','5','6','7','8','9',
+  ' ',' '`. Still PS3-STUB: no gyro/sensor event forwarding, no trigger rumble.
+  Portable mapper/queue is covered by `tools/sdl-events-selftest.cpp`
+  (71 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
   (snapshot `20261230-231520`): `SDL_Init(GAMECONTROLLER)=0`,
   `SDL_NumJoysticks()=7`, controller opened, **491 events** (413 axis, 77
   button, 1 device added) with stick extrema -32768/32767, L2/R2 32767/0, and
@@ -201,8 +206,12 @@ by month under [`log/`](log/) and should be searched on demand.
   **2,209,072 B** with the `ioMouse` backend is **hardware-verified** (snapshot
   `20261231-010145`): controller 3 presses / 3 releases / 18 holds plus 99
   mouse callbacks (buttons 513/514/515, moves, 33 wheel events), `PASS` +
-  receiver deactivate. New package **2,209,584 B** adds keyboard text-input
-  conversion and logs `IR_OnTextInput`; console run pending.
+  receiver deactivate. Package **2,209,584 B** with keyboard text-input
+  conversion is **hardware-verified** (snapshot `20261231-010821`): keyboard
+  33/33, text 9 (`2 3 5 6 7 8 9 SPACE SPACE`), mouse 48, type `keyboard_mouse`;
+  controller 0 because the pad was not used that run, so the old
+  controller-only pass condition printed `NO CONTROLLER EVENTS`/exit 1; the
+  test now passes when any input path delivers callbacks.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -282,9 +291,8 @@ hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
-   hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard
-   and ioMouse mouse backends); keyboard text-input conversion is implemented
-   and awaits the rebuilt input-test run. Next slices are a real PPC64
+   hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
+   ioMouse mouse and text-input paths). Next slices are a real PPC64
    big-endian Lua interpreter/replacement and `CRenderDevice`/renderer-module
    bring-up.
 2. Continue shared demo-independent engine work: the sector/portal graph and
