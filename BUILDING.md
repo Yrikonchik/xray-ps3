@@ -211,9 +211,10 @@ CI also runs bounded mutation fuzz harnesses under ASan/UBSan:
 
 - `tools/geom-fuzz.cpp` covers `parse_level`/`parse_level_geometry` (compiled
   with `ps3/geom/level_format.cpp`, `ps3/geom/level_textures.cpp`,
-  `ps3/geom/vertex_repack.cpp` and `ps3/geom/level_sounds.cpp`) plus
-  `parse_detail_associations`, `parse_level_sounds`, `repack_vertices` and
-  `repack_tree_vertices`;
+  `ps3/geom/vertex_repack.cpp`, `ps3/geom/level_sounds.cpp` and
+  `ps3/geom/portal_graph.cpp`) plus `parse_detail_associations`,
+  `parse_level_sounds`, `build_portal_graph`/`traverse_portal_graph`,
+  `repack_vertices` and `repack_tree_vertices`;
 - `tools/tex-fuzz.cpp` covers DDS `parse_header`/`alpha_coverage`,
   `chain_layout`/`repack_chain` and `swap_payload` (include `-I ps3/tex`, build
   with `ps3/tex/dds.cpp`, `ps3/tex/chain.cpp` and `ps3/tex/rsx_texture.cpp`).
@@ -241,11 +242,12 @@ clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
   -fno-sanitize-recover=all -I ps3/geom \
   tools/geom-fuzzer.cpp ps3/geom/level_format.cpp \
   ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
-  ps3/geom/level_sounds.cpp -o /tmp/geom-fuzzer
+  ps3/geom/level_sounds.cpp ps3/geom/portal_graph.cpp -o /tmp/geom-fuzzer
 
 g++ -std=c++17 -O2 -Wall -Wextra \
   tools/geom-fuzz.cpp ps3/geom/level_format.cpp ps3/geom/level_textures.cpp \
-  ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp -o /tmp/geom-fuzz
+  ps3/geom/vertex_repack.cpp ps3/geom/level_sounds.cpp \
+  ps3/geom/portal_graph.cpp -o /tmp/geom-fuzz
 /tmp/geom-fuzz --dump-corpus /tmp/geom-corpus
 /tmp/geom-fuzzer /tmp/geom-corpus -max_total_time=60
 ```
