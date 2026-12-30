@@ -8,10 +8,11 @@ jobs:
   ps3-build:
     runs-on: ubuntu-latest
     env:
-      # Build-only CI pin: the locally hardware-tested nightly-2026-06-16 did
-      # not publish a release asset; nightly-2026-06-17 is the oldest available
-      # Linux X64 release and builds the current PS3 targets. See BUILDING.md.
-      PS3DEV_RELEASE: nightly-2026-06-17
+      # Tested toolchain archive hosted as a release asset on this repository;
+      # nightly-2026-06-16 carries build.txt with the PSL1GHT/ps3libraries pins.
+      PS3DEV_RELEASE: nightly-2026-06-16
+      PS3DEV_URL: https://github.com/Yrikonchik/xray-ps3/releases/download/ps3dev-nightly-2026-06-16/ps3dev-linux-X64.tar.gz
+      PS3DEV_SHA256: 76b1b3bc9ac260a4ece86da520225da7f2f4e334174e37b850093ff925eeb900
       # Tested component pins documented in BUILDING.md section 1.
       PSL1GHT_PIN: f649a08
       PS3LIBRARIES_PIN: b2efde5
@@ -25,14 +26,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ps3dev
-          key: ps3dev-${{ runner.os }}-${{ env.PS3DEV_RELEASE }}-v1
+          key: ps3dev-${{ runner.os }}-${{ env.PS3DEV_RELEASE }}-${{ env.PS3DEV_SHA256 }}-v1
 
       - name: Download ps3dev ${{ env.PS3DEV_RELEASE }}
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ps3dev.tar.gz" \
-            "https://github.com/ps3dev/ps3dev/releases/download/${PS3DEV_RELEASE}/ps3dev-linux-X64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ps3dev.tar.gz" "$PS3DEV_URL"
+          printf '%s  %s\n' "$PS3DEV_SHA256" "$RUNNER_TEMP/ps3dev.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/ps3dev.tar.gz" -C "$RUNNER_TEMP"
           rm -f "$RUNNER_TEMP/ps3dev.tar.gz"
           test -x "$RUNNER_TEMP/ps3dev/ppu/bin/ppu-g++"

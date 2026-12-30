@@ -21,18 +21,23 @@ The tested configuration is the **ps3dev release `nightly-2026-06-16`** with
 `ppu-g++` **7.2.0**, **PSL1GHT `f649a08`**, and **ps3libraries `b2efde5`**.
 That is the installation under `/usr/local/ps3dev` used for the builds and
 hardware measurements recorded in [`docs/ps3/CURRENT.md`](docs/ps3/CURRENT.md)
-and [`docs/ps3/log/`](docs/ps3/log/). CI uses the published
-`nightly-2026-06-17` Linux X64 release for its cross-build check because the
-locally tested `nightly-2026-06-16` has no GitHub release asset; hardware
-results remain tied to the tested configuration above.
+and [`docs/ps3/log/`](docs/ps3/log/). The exact archive is hosted as a release
+asset on this repository:
+
+<https://github.com/Yrikonchik/xray-ps3/releases/download/ps3dev-nightly-2026-06-16/ps3dev-linux-X64.tar.gz>
+
+with SHA-256
+`76b1b3bc9ac260a4ece86da520225da7f2f4e334174e37b850093ff925eeb900`
+(also published as `ps3dev-linux-X64.tar.gz.sha256` beside it). CI downloads
+this archive, verifies the checksum before extracting, and therefore builds
+with the same tested toolchain as the hardware runs.
 
 Before configure, CI runs `tools/ps3-toolchain-info.sh`: it prints the release
 marker, `ppu-g++` version and `$PS3DEV/build.txt` when present, compares the
 PSL1GHT/ps3libraries commits with the pins above, and emits an advisory
-`::warning::` on a mismatch or when `build.txt` is missing. The published
-`nightly-2026-06-17` tarball has no `build.txt`, so CI logs a warning that its
-component commits cannot be verified; the locally tested installation carries
-`build.txt` and matches both pins. Run it on any toolchain with:
+`::warning::` on a mismatch or when `build.txt` is missing. The hosted
+`nightly-2026-06-16` archive carries `build.txt` and matches both pins, so CI
+reports matching pins without warnings. Run it on any toolchain with:
 
 ```sh
 sh tools/ps3-toolchain-info.sh "$PS3DEV" f649a08 b2efde5
