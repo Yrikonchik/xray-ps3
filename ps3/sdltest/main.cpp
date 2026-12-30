@@ -94,6 +94,145 @@ const char* axis_name(int axis)
     default: return "?";
     }
 }
+
+const char* window_event_name(int event)
+{
+    switch (event)
+    {
+    case SDL_WINDOWEVENT_SHOWN: return "shown";
+    case SDL_WINDOWEVENT_HIDDEN: return "hidden";
+    case SDL_WINDOWEVENT_MOVED: return "moved";
+    case SDL_WINDOWEVENT_RESIZED: return "resized";
+    case SDL_WINDOWEVENT_SIZE_CHANGED: return "size_changed";
+    case SDL_WINDOWEVENT_MINIMIZED: return "minimized";
+    case SDL_WINDOWEVENT_FOCUS_GAINED: return "focus_gained";
+    case SDL_WINDOWEVENT_FOCUS_LOST: return "focus_lost";
+    default: return "?";
+    }
+}
+
+bool test_video()
+{
+    bool ok = true;
+
+    const int displays = SDL_GetNumVideoDisplays();
+    emit("[ps3] video: displays=%d\n", displays);
+    ok = ok && displays == 1;
+    if (displays > 0)
+    {
+        emit("[ps3] video: display 0 name=\"%s\"\n", SDL_GetDisplayName(0));
+        const int modes = SDL_GetNumDisplayModes(0);
+        emit("[ps3] video: modes=%d\n", modes);
+        ok = ok && modes > 0;
+        for (int i = 0; i < modes; ++i)
+        {
+            SDL_DisplayMode mode;
+            std::memset(&mode, 0, sizeof(mode));
+            if (SDL_GetDisplayMode(0, i, &mode) == 0)
+                emit("[ps3] video: mode %d: %dx%d @%dHz\n", i, mode.w, mode.h, mode.refresh_rate);
+            else
+                ok = false;
+        }
+
+        SDL_DisplayMode current;
+        std::memset(&current, 0, sizeof(current));
+        if (SDL_GetCurrentDisplayMode(0, &current) == 0)
+            emit("[ps3] video: current %dx%d @%dHz\n", current.w, current.h, current.refresh_rate);
+        else
+            ok = false;
+
+        SDL_Rect bounds;
+        std::memset(&bounds, 0, sizeof(bounds));
+        if (SDL_GetDisplayBounds(0, &bounds) == 0)
+            emit("[ps3] video: bounds %dx%d+%d+%d\n", bounds.w, bounds.h, bounds.x, bounds.y);
+        else
+            ok = false;
+
+        SDL_DisplayMode want;
+        SDL_DisplayMode closest;
+        std::memset(&want, 0, sizeof(want));
+        std::memset(&closest, 0, sizeof(closest));
+        want.w = 1024;
+        want.h = 768;
+        want.refresh_rate = 60;
+        if (SDL_GetClosestDisplayMode(0, &want, &closest) != nullptr)
+            emit("[ps3] video: closest to 1024x768@60 = %dx%d @%dHz\n",
+                closest.w, closest.h, closest.refresh_rate);
+        else
+            ok = false;
+
+        if (SDL_GetDisplayMode(0, 999, &current) == 0)
+            ok = false;
+    }
+
+    SDL_Window* window = SDL_CreateWindow("ps3 sdl test", SDL_WINDOWPOS_CENTERED,
+        SDL_WINDOWPOS_CENTERED, 640, 480, SDL_WINDOW_RESIZABLE);
+    emit("[ps3] window: create 640x480 = %s\n", window ? "ok" : "failed");
+    if (window == nullptr)
+        return false;
+
+    int x = 0, y = 0, w = 0, h = 0;
+    SDL_GetWindowPosition(window, &x, &y);
+    SDL_GetWindowSize(window, &w, &h);
+    Uint32 flags = SDL_GetWindowFlags(window);
+    emit("[ps3] window: pos=%d,%d size=%dx%d flags=0x%x (shown=%d focus=%d resizable=%d) display=%d\n",
+        x, y, w, h, flags,
+        (flags & SDL_WINDOW_SHOWN) != 0,
+        (flags & SDL_WINDOW_INPUT_FOCUS) != 0,
+        (flags & SDL_WINDOW_RESIZABLE) != 0,
+        SDL_GetWindowDisplayIndex(window));
+    ok = ok && w == 640 && h == 480 && (flags & SDL_WINDOW_SHOWN) != 0 &&
+         (flags & SDL_WINDOW_INPUT_FOCUS) != 0 && (flags & SDL_WINDOW_RESIZABLE) != 0;
+
+    SDL_SetWindowMinimumSize(window, 320, 240);
+    SDL_SetWindowSize(window, 800, 600);
+    SDL_GetWindowSize(window, &w, &h);
+    emit("[ps3] window: resize -> %dx%d\n", w, h);
+    ok = ok && w == 800 && h == 600;
+
+    SDL_SetWindowSize(window, 100, 100);
+    SDL_GetWindowSize(window, &w, &h);
+    emit("[ps3] window: min clamp -> %dx%d\n", w, h);
+    ok = ok && w == 320 && h == 240;
+
+    SDL_SetWindowPosition(window, 10, 20);
+    SDL_GetWindowPosition(window, &x, &y);
+    emit("[ps3] window: move -> %d,%d\n", x, y);
+    ok = ok && x == 10 && y == 20;
+
+    SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN);
+    flags = SDL_GetWindowFlags(window);
+    ok = ok && (flags & SDL_WINDOW_FULLSCREEN) != 0;
+    SDL_SetWindowFullscreen(window, SDL_DISABLE);
+    flags = SDL_GetWindowFlags(window);
+    ok = ok && (flags & SDL_WINDOW_FULLSCREEN) == 0;
+
+    SDL_DisplayMode window_mode;
+    std::memset(&window_mode, 0, sizeof(window_mode));
+    ok = ok && SDL_GetWindowDisplayMode(window, &window_mode) == 0;
+    ok = ok && SDL_SetWindowDisplayMode(window, &window_mode) == 0;
+
+    SDL_HideWindow(window);
+    flags = SDL_GetWindowFlags(window);
+    ok = ok && (flags & SDL_WINDOW_HIDDEN) != 0 && (flags & SDL_WINDOW_SHOWN) == 0;
+    SDL_ShowWindow(window);
+    flags = SDL_GetWindowFlags(window);
+    ok = ok && (flags & SDL_WINDOW_SHOWN) != 0 && (flags & SDL_WINDOW_HIDDEN) == 0;
+
+    SDL_Event events[32];
+    const int count = SDL_PeepEvents(events, 32, SDL_GETEVENT, SDL_WINDOWEVENT, SDL_WINDOWEVENT);
+    emit("[ps3] window: events=%d\n", count);
+    for (int i = 0; i < count; ++i)
+    {
+        emit("[ps3] window: event %s id=%u\n",
+            window_event_name(events[i].window.event), (unsigned)events[i].window.windowID);
+    }
+    ok = ok && count > 0;
+
+    SDL_DestroyWindow(window);
+    emit("[ps3] window: video test %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
 } // namespace
 
 int main()
@@ -101,8 +240,10 @@ int main()
     open_log();
     emit("[ps3] SDL2 event/input test\n");
 
-    const int init = SDL_Init(SDL_INIT_GAMECONTROLLER);
-    emit("[ps3] SDL_Init(GAMECONTROLLER) = %d%s\n", init, init == 0 ? "" : " (failed)");
+    const int init = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER);
+    emit("[ps3] SDL_Init(VIDEO|GAMECONTROLLER) = %d%s\n", init, init == 0 ? "" : " (failed)");
+
+    const bool video_ok = init == 0 ? test_video() : false;
 
     SDL_GameController* controllers[7] = {};
     const int joysticks = SDL_NumJoysticks();
@@ -207,5 +348,5 @@ int main()
         std::fclose(g_log);
         g_log = nullptr;
     }
-    return init == 0 ? 0 : 1;
+    return (init == 0 && video_ok) ? 0 : 1;
 }
