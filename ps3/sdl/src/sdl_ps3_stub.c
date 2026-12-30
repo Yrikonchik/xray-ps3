@@ -24,7 +24,7 @@
 /* --- error state -------------------------------------------------------- */
 static char g_sdlError[256] = "no error";
 
-static void ps3_sdl_set_error(const char* msg)
+void ps3_sdl_set_error(const char* msg)
 {
     if (!msg)
         msg = "";
@@ -239,13 +239,8 @@ void SDL_LogGetOutputFunction(SDL_LogOutputFunction* callback, void** userdata)
         *userdata = g_logUserData;
 }
 
-/* --- events ------------------------------------------------------------- */
-/* PS3-STUB: nothing to pump until a real input backend exists. */
-void SDL_PumpEvents(void)
-{
-}
-
-/* --- dynamic loading ---------------------------------------------------- */void* SDL_LoadObject(const char* sofile)
+/* --- dynamic loading ---------------------------------------------------- */
+void* SDL_LoadObject(const char* sofile)
 {
     ps3_sdl_set_error("SDL_LoadObject: dynamic loading is not supported on the PS3");
     (void)sofile;
@@ -347,17 +342,10 @@ char* SDL_itoa(int value, char* str, int radix)
 
 
 /* --- xrEngine SDL2 surface (PS3-STUB) ----------------------------------- */
-/* No windowing/input/gamecontroller backend exists on the PS3 yet; these
- * satisfy the xrEngine compile/link target with documented failure/no-op
- * values. Replace with a real backend one subsystem at a time. */
-int SDL_Init(Uint32 flags)
-{
-    (void)flags;
-    return 0;
-}
-
-void SDL_Quit(void) {}
-SDL_bool SDL_QuitRequested(void) { return SDL_FALSE; }
+/* SDL_Init/Quit, the event queue and the gamecontroller/pad backend live in
+ * sdl_ps3_events.c and sdl_ps3_input.c. There is still no real window/video
+ * mode, keyboard/mouse hardware or GL context on the PS3; these satisfy the
+ * xrEngine compile/link target with documented failure/no-op values. */
 const char* SDL_GetCurrentVideoDriver(void) { return "ps3"; }
 
 SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, Uint32 flags)
@@ -438,14 +426,6 @@ SDL_Window* SDL_GetKeyboardFocus(void) { return NULL; }
 SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
 SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode) { return (SDL_Keycode)scancode; }
 const char* SDL_GetKeyName(SDL_Keycode key) { (void)key; return ""; }
-int SDL_PeepEvents(SDL_Event* events, int numevents, int action, Uint32 minType, Uint32 maxType)
-{
-    (void)events; (void)numevents; (void)action; (void)minType; (void)maxType;
-    return 0;
-}
-int SDL_PushEvent(SDL_Event* event) { (void)event; return 0; }
-int SDL_FlushEvent(Uint32 type) { (void)type; return 0; }
-void SDL_FlushEvents(Uint32 minType, Uint32 maxType) { (void)minType; (void)maxType; }
 Uint32 SDL_GetMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }
 Uint32 SDL_GetGlobalMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }
 void SDL_WarpMouseInWindow(SDL_Window* window, int x, int y) { (void)window; (void)x; (void)y; }
@@ -456,34 +436,6 @@ int SDL_ShowCursor(int toggle) { (void)toggle; return 0; }
 SDL_Cursor* SDL_CreateSystemCursor(SDL_SystemCursor id) { (void)id; return NULL; }
 void SDL_SetCursor(SDL_Cursor* cursor) { (void)cursor; }
 void SDL_FreeCursor(SDL_Cursor* cursor) { (void)cursor; }
-int SDL_NumJoysticks(void) { return 0; }
-SDL_bool SDL_IsGameController(int joystick_index) { (void)joystick_index; return SDL_FALSE; }
-SDL_GameController* SDL_GameControllerOpen(int joystick_index) { (void)joystick_index; return NULL; }
-void SDL_GameControllerClose(SDL_GameController* gamecontroller) { (void)gamecontroller; }
-SDL_GameController* SDL_GameControllerFromInstanceID(SDL_JoystickID joyid) { (void)joyid; return NULL; }
-Sint16 SDL_GameControllerGetAxis(SDL_GameController* gamecontroller, SDL_GameControllerAxis axis)
-{
-    (void)gamecontroller; (void)axis;
-    return 0;
-}
-int SDL_GameControllerRumble(SDL_GameController* gamecontroller, Uint16 low_frequency_rumble,
-    Uint16 high_frequency_rumble, Uint32 duration_ms)
-{
-    (void)gamecontroller; (void)low_frequency_rumble; (void)high_frequency_rumble; (void)duration_ms;
-    return -1;
-}
-int SDL_GameControllerRumbleTriggers(SDL_GameController* gamecontroller, Uint16 left_rumble,
-    Uint16 right_rumble, Uint32 duration_ms)
-{
-    (void)gamecontroller; (void)left_rumble; (void)right_rumble; (void)duration_ms;
-    return -1;
-}
-int SDL_GameControllerSetSensorEnabled(SDL_GameController* gamecontroller, SDL_SensorType type,
-    SDL_bool enabled)
-{
-    (void)gamecontroller; (void)type; (void)enabled;
-    return -1;
-}
 SDL_Surface* SDL_CreateRGBSurfaceFrom(void* pixels, int width, int height, int depth, int pitch,
     Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask)
 {

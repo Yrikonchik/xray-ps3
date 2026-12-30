@@ -120,9 +120,12 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 ```
 
 Other targets built by the same configuration:
-`ps3_xrcore_link_test`, `ps3_engine_link_test`, `ps3_rsx_clear_test`,
-`ps3_fs_test`, `ps3_geom_test`, `ps3_tex_test`, `ps3_audio_test`,
-`ps3_audio_mix_test`, `ps3_sound_test`.
+`ps3_xrcore_link_test`, `ps3_engine_link_test`, `ps3_sdl_test`,
+`ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`, `ps3_tex_test`,
+`ps3_audio_test`, `ps3_audio_mix_test`, `ps3_sound_test`.
+`ps3_sdl_test` exercises the PS3 SDL event queue/gamecontroller backend over
+`ioPad` for 10 s (logs to `/dev_hdd0/tmp/ps3_sdl_test.log`); the SDL stub still
+has no real window/video-mode or keyboard/mouse backend.
 `xrEngine` now compiles and links on PS3 (`xrEngine.a` + `xrScriptEngine.a`):
 the PS3 Externals build includes `xrLuaFix`, `xrLuabind`, the ImGui core and
 the real Theora portlib, with a PS3-STUB Lua C API (`ps3/lua/lua_ps3_stub.c`)
@@ -183,6 +186,11 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/demo \
 g++ -std=c++17 -O2 -Wall -Wextra -I ps3/audio \
   tools/audio-selftest.cpp ps3/audio/ps3_pcm.cpp ps3/audio/ps3_mix.cpp \
   -o /tmp/audio-selftest && /tmp/audio-selftest
+
+# SDL event queue / PS3 pad -> SDL_GameController mapping
+g++ -std=c++17 -O2 -Wall -Wextra -I ps3/sdl/include/SDL2 -I ps3/sdl/src \
+  tools/sdl-events-selftest.cpp ps3/sdl/src/sdl_ps3_events.c -pthread \
+  -o /tmp/sdl-events-selftest && /tmp/sdl-events-selftest
 ```
 
 CI also runs bounded mutation fuzz harnesses under ASan/UBSan:
