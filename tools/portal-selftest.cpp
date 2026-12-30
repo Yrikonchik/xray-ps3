@@ -1,0 +1,278 @@
+/*
+ * Host self-test for ps3/geom/portal_graph.cpp: portal normal/center/radius
+ * setup, sector adjacency/components, portal plane facing, frustum clipping,
+ * narrowed child frustums, SSA rejection and malformed-portal validation.
+ *
+ * Build:
+ *   g++ -std=c++17 -O2 -Wall -Wextra -I ps3/geom \
+ *       tools/portal-selftest.cpp ps3/geom/portal_graph.cpp \
+ *       ps3/geom/level_format.cpp -o /tmp/portal-selftest
+ */
+#include "portal_graph.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace ps3geom;
+
+namespace
+{
+int g_checks = 0;
+int g_failures = 0;
+
+void check(bool condition, const char* name)
+{
+    ++g_checks;
+    if (condition)
+        std::printf("ok     %s\n", name);
+    else
+    {
+        ++g_failures;
+        std::printf("FAILED %s\n", name);
+    }
+}
+
+Portal make_quad(std::uint16_t front, std::uint16_t back, float x0, float x1,
+    float y0, float y1, float z, bool flip_normal = false)
+{
+    Portal p;
+    p.sector_front = front;
+    p.sector_back = back;
+    p.vertex_count = 4;
+    const float xv[4] = {x0, x1, x1, x0};
+    const float yv[4] = {y0, y0, y1, y1};
+    for (int i = 0; i < 4; ++i)
+    {
+        p.vertices[i][0] = xv[i];
+        p.vertices[i][1] = yv[i];
+        p.vertices[i][2] = z;
+    }
+    if (flip_normal)
+    {
+        p.vertices[1][0] = x0;
+        p.vertices[1][1] = y1;
+        p.vertices[2][0] = x1;
+        p.vertices[2][1] = y1;
+        p.vertices[3][0] = x1;
+        p.vertices[3][1] = y0;
+    }
+    return p;
+}
+
+Frustum make_perspective(float near_plane, float far_plane)
+{
+    const float fov = 90.0f * 3.14159265f / 180.0f;
+    const float f = 1.0f / std::tan(fov * 0.5f);
+    float m[16] = {};
+    m[0] = f;
+    m[5] = f;
+    m[10] = (far_plane + near_plane) / (near_plane - far_plane);
+    m[11] = (2.0f * far_plane * near_plane) / (near_plane - far_plane);
+    m[14] = -1.0f;
+    return frustum_from_view_projection(m);
+}
+
+Frustum make_open_frustum()
+{
+    // Six planes with distance +1 everywhere: nothing is culled, so portal
+    // facing/adjacency can be tested without viewing-angle interactions.
+    Frustum f = {};
+    for (int i = 0; i < 6; ++i)
+        f.planes[i][3] = 1.0f;
+    return f;
+}
+
+Level make_scene()
+{
+    Level level;
+    level.sectors.resize(5);
+    level.sectors[0].portals = {0, 2, 3, 4};
+    level.sectors[1].portals = {0, 1};
+    level.sectors[2].portals = {1, 4};
+    level.sectors[3].portals = {2};
+    level.sectors[4].portals = {3};
+
+    // 0: room 0 -> room 1, 2x2 portal at z=-10 (normal +Z, viewer at 0 is
+    // on sector_front side).
+    level.portals.push_back(make_quad(0, 1, -1.0f, 1.0f, -1.0f, 1.0f, -10.0f));
+    // 1: room 1 -> room 2 at z=-20, just outside the narrowed cone through
+    // portal 0 (cone half-width at z=-20 is 2.0; this portal starts at 2.05).
+    level.portals.push_back(make_quad(1, 2, 2.05f, 2.45f, -0.5f, 0.5f, -20.0f));
+    // 2: room 0 -> room 3 at z=-10, straddling the 90-degree side plane x=10.
+    level.portals.push_back(make_quad(0, 3, 9.0f, 11.0f, -1.0f, 1.0f, -10.0f));
+    // 3: room 0 -> room 4 at z=+5 behind the camera; normal -Z so the viewer
+    // is on the sector_front side.
+    level.portals.push_back(make_quad(0, 4, -1.0f, 1.0f, -1.0f, 1.0f, 5.0f, true));
+    // 4: room 2 back to room 0 (cycle); viewer at 0 sees sector_back == 0.
+    level.portals.push_back(make_quad(2, 0, -1.0f, 1.0f, -1.0f, 1.0f, -30.0f));
+    return level;
+}
+
+bool has_sector(const PortalTraversalResult& r, std::uint32_t sector)
+{
+    return std::find(r.sectors.begin(), r.sectors.end(), sector) != r.sectors.end();
+}
+
+void test_graph()
+{
+    Level level = make_scene();
+    PortalGraph graph;
+    check(build_portal_graph(level, graph), "graph builds");
+    check(graph.error.empty(), "graph has no error");
+    check(graph.invalid_portals == 0, "all portals are valid");
+    check(graph.portals.size() == 5, "graph keeps portal count");
+    check(graph.warnings.empty(), "no warnings for a valid scene");
+    check(graph.sector_portals.size() == 5, "sector list matches level");
+
+    const PortalGeometry& p0 = graph.portals[0];
+    check(p0.valid, "portal 0 valid");
+    check(std::fabs(p0.normal[0]) < 1e-6f && std::fabs(p0.normal[1]) < 1e-6f &&
+              p0.normal[2] > 0.999f,
+        "portal 0 normal points +Z");
+    check(std::fabs(p0.plane_d - 10.0f) < 1e-5f, "portal 0 plane d is 10");
+    check(std::fabs(p0.center[0]) < 1e-6f && std::fabs(p0.center[2] + 10.0f) < 1e-6f,
+        "portal 0 center is (0,0,-10)");
+    check(std::fabs(p0.radius - std::sqrt(2.0f)) < 1e-5f, "portal 0 radius is sqrt(2)");
+
+    const PortalGeometry& p3 = graph.portals[3];
+    check(p3.normal[2] < -0.999f, "portal 3 normal points -Z");
+    check(std::fabs(p3.plane_d - 5.0f) < 1e-5f, "portal 3 plane d is 5");
+
+    check(graph.sector_portals[0].size() == 4 && graph.sector_portals[1].size() == 2 &&
+              graph.sector_portals[2].size() == 2 && graph.sector_portals[3].size() == 1 &&
+              graph.sector_portals[4].size() == 1,
+        "incident portal lists are built for all sectors");
+    check(graph.component_count == 1, "all sectors are one connected component");
+}
+
+void test_traversal()
+{
+    Level level = make_scene();
+    PortalGraph graph;
+    build_portal_graph(level, graph);
+
+    const Frustum perspective = make_perspective(1.0f, 100.0f);
+    const float view[3] = {0.0f, 0.0f, 0.0f};
+    PortalTraversalResult result;
+    check(traverse_portal_graph(graph, 0, view, perspective, {}, result),
+        "traverse from sector 0 succeeds");
+    check(has_sector(result, 0) && has_sector(result, 1) && has_sector(result, 3),
+        "visible sectors are 0, 1 and the partially clipped 3");
+    check(!has_sector(result, 2), "sector 2 is culled by the narrowed portal-0 frustum");
+    check(!has_sector(result, 4), "sector 4 behind the camera is culled");
+    check(result.sectors.size() == 3, "exactly three sectors are returned");
+    check(result.sectors[0] == 0, "start sector is first");
+    check(result.portals.size() == 2, "portals 0 and 2 are traversed");
+    if (result.portals.size() == 2)
+    {
+        check(result.portals[0].portal == 0 || result.portals[1].portal == 0,
+            "portal 0 appears in visits");
+        check(result.portals[0].portal == 2 || result.portals[1].portal == 2,
+            "partially clipped portal 2 appears in visits");
+    }
+
+    // SSA threshold: portal 0 has ssa ~= 0.02 from the origin; portal 1 was
+    // already culled; the small-portal test with a high threshold keeps only
+    // the start sector.
+    PortalTraversalParams params;
+    params.ssa_discard = 0.05f;
+    check(traverse_portal_graph(graph, 0, view, perspective, params, result),
+        "traverse with strict SSA succeeds");
+    check(result.sectors.size() == 1 && result.sectors[0] == 0,
+        "strict SSA leaves only the start sector");
+    params.ssa_discard = 0.01f;
+    traverse_portal_graph(graph, 0, view, perspective, params, result);
+    check(result.sectors.size() == 2 && has_sector(result, 1) && !has_sector(result, 3),
+        "SSA 0.01 keeps portal 0 but drops the smaller portal 2");
+
+    // Facing test: one portal between sectors 0 (front) and 1 (back). A
+    // viewer in sector 1 at z=-15 is on the negative side of the +Z plane, so
+    // traversal must select sector_front (0); from sector 0 it selects
+    // sector_back (1).
+    Level facing_level;
+    facing_level.sectors.resize(2);
+    facing_level.sectors[0].portals = {0};
+    facing_level.sectors[1].portals = {0};
+    facing_level.portals.push_back(make_quad(0, 1, -1.0f, 1.0f, -1.0f, 1.0f, -10.0f));
+    PortalGraph facing_graph;
+    build_portal_graph(facing_level, facing_graph);
+    const Frustum open = make_open_frustum();
+    const float view_back[3] = {0.0f, 0.0f, -15.0f};
+    check(traverse_portal_graph(facing_graph, 1, view_back, open, {}, result) &&
+              result.sectors.size() == 2 && has_sector(result, 0),
+        "portal facing traverses from the back side to sector_front");
+    const float view_front[3] = {0.0f, 0.0f, -5.0f};
+    check(traverse_portal_graph(facing_graph, 0, view_front, open, {}, result) &&
+              result.sectors.size() == 2 && has_sector(result, 1),
+        "portal facing traverses from the front side to sector_back");
+    check(traverse_portal_graph(facing_graph, 0, view_front, open, {}, result) &&
+              result.portals.size() == 1 && result.portals[0].portal == 0,
+        "portal is traversed once and returned in the visit list");
+
+    // Invalid arguments.
+    PortalTraversalResult bad;
+    check(!traverse_portal_graph(graph, 99, view, perspective, {}, bad),
+        "invalid start sector is rejected");
+    check(!traverse_portal_graph(graph, 0, nullptr, perspective, {}, bad),
+        "null view is rejected");
+
+    PortalGraph empty;
+    empty.sector_portals.resize(2);
+    check(traverse_portal_graph(empty, 1, view, perspective, {}, result) &&
+              result.sectors.size() == 1 && result.sectors[0] == 1,
+        "a sector with no portals returns only itself");
+}
+
+void test_invalid()
+{
+    Level level;
+    level.sectors.resize(2);
+    level.sectors[0].portals = {0, 1, 2, 3, 99};
+
+    Portal missing = make_quad(0, 5, -1.0f, 1.0f, -1.0f, 1.0f, -10.0f);
+    level.portals.push_back(missing);
+
+    Portal few = make_quad(0, 1, -1.0f, 1.0f, -1.0f, 1.0f, -10.0f);
+    few.vertex_count = 2;
+    level.portals.push_back(few);
+
+    Portal degenerate = make_quad(0, 1, -1.0f, 1.0f, -1.0f, 1.0f, -10.0f);
+    for (int i = 0; i < 4; ++i)
+    {
+        degenerate.vertices[i][0] = 0.0f;
+        degenerate.vertices[i][1] = 0.0f;
+        degenerate.vertices[i][2] = -10.0f;
+    }
+    level.portals.push_back(degenerate);
+
+    Portal self = make_quad(1, 1, -1.0f, 1.0f, -1.0f, 1.0f, -10.0f);
+    level.portals.push_back(self);
+
+    PortalGraph graph;
+    check(build_portal_graph(level, graph), "graph with malformed portals still builds");
+    check(graph.invalid_portals == 4, "four malformed portals are counted");
+    check(graph.warnings.size() >= 6, "malformed portals and references produce warnings");
+    check(graph.sector_portals[0].empty() && graph.sector_portals[1].empty(),
+        "no malformed portal is added to sector adjacency");
+    check(graph.component_count == 2, "isolated sectors are separate components");
+    for (const PortalGeometry& p : graph.portals)
+        check(!p.valid, "malformed portal is marked invalid");
+}
+} // namespace
+
+int main()
+{
+    std::printf("-- portal graph / traversal self-test --\n");
+    test_graph();
+    test_traversal();
+    test_invalid();
+    if (g_failures == 0)
+        std::printf("-- all %d checks passed --\n", g_checks);
+    else
+        std::printf("-- FAILED: %d of %d checks --\n", g_failures, g_checks);
+    return g_failures == 0 ? 0 : 1;
+}
