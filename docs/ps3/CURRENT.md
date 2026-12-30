@@ -113,10 +113,13 @@ by month under [`log/`](log/) and should be searched on demand.
   (`xrLuaJIT` 55,108 B): state/stack calls are safe, chunk loading fails with
   `LUA_ERRSYNTAX`, and **no Lua script executes yet**. `ps3/platform` now has
   `lstat()`->`stat()`, failing `readlink`/`execvp`/`waitpid` stubs and a
-  `sys/stat.h` compat header. New whole-archive link smoke target
-  `ps3_engine_link_test` builds/packages (`ps3_engine_link_test.gnpdrm.pkg`
-  2,365,424 B; built, **not hardware-run yet**); it exercises perlin noise,
-  `Engine.OnFrame()` and the Lua C API stub. Added to PS3 CI target list.
+  `sys/stat.h` compat header. Whole-archive link smoke target
+  `ps3_engine_link_test` builds/packages and is **hardware-verified**:
+  uploaded `ps3_engine_link_test.gnpdrm.pkg` 2,365,488 B to
+  `/dev_hdd0/packages`, console run snapshot `20261230-225615` (remote mtime
+  `20261230205530`) logged `perlin 1D=-0.1162 2D=0.0882 3D=-0.3012 -> ok`,
+  `Engine.OnFrame() ok`, `lua stub -> ok`, `engine link test finished: PASS`.
+  Added to PS3 CI target list.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -194,9 +197,9 @@ All code issues from the 2026-12-24 repository review are addressed:
 The `ps3-demo` finish line is complete and verified; no demo code bug or
 hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
-1. Continue `xrEngine` proper-port bring-up: it now compiles and links (link
-   smoke `ps3_engine_link_test` built, awaiting console run). Next slices are a
-   real PPC64 big-endian Lua interpreter/replacement, a real SDL
+1. Continue `xrEngine` proper-port bring-up: it now compiles and links, and the
+   `ps3_engine_link_test` smoke run passes on hardware. Next slices are a real
+   PPC64 big-endian Lua interpreter/replacement, a real SDL
    window/input/event backend, and `CRenderDevice`/renderer-module bring-up.
 2. Continue shared demo-independent engine work: sector/portal traversal
    (LZO1X-999/dictionary support is now implemented and host-tested).
