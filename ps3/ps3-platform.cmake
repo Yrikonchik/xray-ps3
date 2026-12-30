@@ -400,6 +400,53 @@ function(ps3_add_input_test)
     ps3_package_executable(ps3_input_test "xrEngine input test" "INPUTTST1")
 endfunction()
 
+# --- headless renderer module smoke test -----------------------------------
+# Exercises the RendererModule contract plus the no-op IRender/IRenderFactory
+# stub (ps3/render/headless_renderer.cpp) through CEngineAPI, window flags and
+# device create/destroy calls; no RSX rendering yet.
+function(ps3_add_renderer_test)
+    if (NOT TARGET xrEngine OR NOT TARGET xrScriptEngine)
+        return()
+    endif()
+
+    add_executable(ps3_renderer_test
+        "${PS3_PLATFORM_DIR}/renderertest/main.cpp"
+        "${PS3_PLATFORM_DIR}/render/headless_renderer.cpp"
+    )
+
+    target_include_directories(ps3_renderer_test PRIVATE
+        "${PS3_PLATFORM_DIR}/render"
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/imgui"
+        "${XRAY_SOURCE_DIR}/Externals/OpenAutomate/inc"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_renderer_test PRIVATE
+        xrEngine
+        xrScriptEngine
+        xrMiscMath
+        xrCore
+        ps3audio
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        Theora::Theora
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_renderer_test "xrEngine renderer test" "RENDTST01")
+endfunction()
+
 # --- SDL2 event/input backend smoke test -----------------------------------
 # Exercises SDL_Init(GAMECONTROLLER), SDL_PumpEvents and controller events from
 # the PSL1GHT pad backend. Logs events for 10 s; no RSX/xrCore involved.
@@ -727,6 +774,7 @@ endfunction()
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_engine_link_test)
 cmake_language(DEFER CALL ps3_add_input_test)
+cmake_language(DEFER CALL ps3_add_renderer_test)
 cmake_language(DEFER CALL ps3_add_sdl_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)

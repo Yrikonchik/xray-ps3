@@ -121,12 +121,17 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 
 Other targets built by the same configuration:
 `ps3_xrcore_link_test`, `ps3_engine_link_test`, `ps3_input_test`,
-`ps3_sdl_test`, `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
+`ps3_renderer_test`, `ps3_sdl_test`, `ps3_rsx_clear_test`, `ps3_fs_test`,
+`ps3_geom_test`,
 `ps3_tex_test`, `ps3_audio_test`, `ps3_audio_mix_test`, `ps3_sound_test`.
 `ps3_input_test` links the real xrEngine `CInput` object path with the PS3 SDL
 backend, creates its own `/dev_hdd0/tmp/xrtest/inputtest.ltx` tree, runs an
 8 s input loop and logs `IR_OnController*`/keyboard/mouse callbacks to
 `/dev_hdd0/tmp/ps3_input_test.log`.
+`ps3_renderer_test` exercises the headless `RendererModule`/`IRender`/
+`IRenderFactory` stub through `CEngineAPI::CreateRendererList`, SetupEnv,
+window flags and device create/frame/destroy calls (log:
+`/dev_hdd0/tmp/ps3_renderer_test.log`); no RSX rendering yet.
 `ps3_sdl_test` exercises the PS3 SDL event queue/gamecontroller, keyboard and
 mouse backend over `ioPad`/`ioKb`/`ioMouse`, display-mode queries and window
 state events for 10 s (logs to `/dev_hdd0/tmp/ps3_sdl_test.log`); the SDL stub
