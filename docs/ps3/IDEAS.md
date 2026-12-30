@@ -53,3 +53,10 @@ game-loop work is mostly system RAM/SPU, not RSX), but not for a full
    rebuild, lazy maps, geometry remap) before raising budgets.
 3. Keep `docs/ps3/DEMO.md` updated for every shortcut and mark the source with
    `// PS3-DEMO:`.
+
+
+## Audio / UX ideas
+
+| idea | notes |
+|---|---|
+| Runtime volume controls (slider or pad button combinations, per category) | The current demo balance is hard-coded in `ps3/demo/main.cpp` (`kAmbientVolumeScale = 0.6`, `kStaticFliesVolumeScale = 0.5`) because those values were a personal listening preference after the 2026-12-30 hardware run, not engine behaviour. A future pass could expose category volumes (master / effects / music / ambient / level sounds) through an on-screen or pad-combo control and store them, replacing the demo constants. Parked by the user for later; not scheduled now. |

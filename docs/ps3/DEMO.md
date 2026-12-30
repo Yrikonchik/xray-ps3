@@ -845,7 +845,7 @@ near-ground free/player camera:
 | input | free/player action |
 |---|---|
 | left stick / D-pad | move forward/back/strafe (horizontal, yaw-relative) |
-| right stick | look yaw/pitch (pitch clamped to +/-85 deg) |
+| right stick | look yaw/pitch (stick right turns right in the left-handed world; pitch clamped to +/-85 deg; PS3-DEMO 75) |
 | R1 / L1 | ascend / descend |
 | R2 / L2 | fast (x8) / slow (x0.25) movement |
 | Cross | reset to spawn position/yaw/pitch |

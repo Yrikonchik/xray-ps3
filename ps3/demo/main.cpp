@@ -980,7 +980,11 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
     }
     else
     {
-        free.yaw += free_look_yaw * kFreeLookSpeed * dt;
+        /* PS3-DEMO: 75 - left-handed X-Ray world: at yaw -90 deg forward is +X
+         * and camera-right is cross(up, forward) = -Z, so stick-right (+X)
+         * must decrease yaw to turn toward -Z (the camera's right), and
+         * stick-left must increase it. */
+        free.yaw -= free_look_yaw * kFreeLookSpeed * dt;
         while (free.yaw > 3.14159265f)
             free.yaw -= 2.0f * 3.14159265f;
         while (free.yaw < -3.14159265f)
