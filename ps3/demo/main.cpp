@@ -82,9 +82,11 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <malloc.h>
@@ -98,10 +100,14 @@
 #include "xrCore.h"
 #include "LocatorAPI.h"
 #include "FS.h"
+#include "xrCore/xr_ini.h"
+#include "Include/xrAPI/xrAPI.h"
+#include "xrSound/Sound.h"
 #include "ps3_memory_info.h"
 #include "stream_reader.h"
 
 #include "level_format.h"
+#include "level_sounds.h"
 #include "level_textures.h"
 #include "endian_swap.h"
 #include "vertex_repack.h"
@@ -982,9 +988,11 @@ bool update_camera(CameraOrbit& orbit, FreeCamera& free, CameraMode& mode,
             speed = kFreeSlowSpeed;
         const float sin_yaw = std::sin(free.yaw);
         const float cos_yaw = std::cos(free.yaw);
-        /* forward = (-sin yaw, sin pitch, cos yaw), horizontal move only. */
-        free.position[0] += (-sin_yaw * free_forward - cos_yaw * free_strafe) * speed * dt;
-        free.position[2] += (cos_yaw * free_forward - sin_yaw * free_strafe) * speed * dt;
+        /* forward = (-sin yaw, sin pitch, cos yaw), horizontal move only;
+         * right = cross(up, forward) = (cos yaw, 0, sin yaw) in the
+         * left-handed X-Ray world. */
+        free.position[0] += (-sin_yaw * free_forward + cos_yaw * free_strafe) * speed * dt;
+        free.position[2] += (cos_yaw * free_forward + sin_yaw * free_strafe) * speed * dt;
         free.position[1] += free_vertical * kFreeVerticalSpeed * dt;
 
         const float margin = extent * kFreeBoundMarginFactor;
@@ -1334,16 +1342,20 @@ Mat4 mat4_look_at(const float eye[3], const float target[3])
     for (float& value : forward)
         value /= forward_length;
 
-    float side[3] = {forward[1] * up[2] - forward[2] * up[1], forward[2] * up[0] - forward[0] * up[2],
-        forward[0] * up[1] - forward[1] * up[0]};
+    /* X-Ray is a DirectX left-handed world: camera space has x = right,
+     * y = up and z = forward. Fmatrix::build_camera_dir computes
+     * right = cross(up, forward) (world +X is screen right when facing +Z),
+     * so the opposite cross product mirrors the entire level left/right. */
+    float side[3] = {up[1] * forward[2] - up[2] * forward[1], up[2] * forward[0] - up[0] * forward[2],
+        up[0] * forward[1] - up[1] * forward[0]};
     const float side_length = std::sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
     if (side_length < 1.0e-6f)
         return mat4_identity();
     for (float& value : side)
         value /= side_length;
 
-    const float up_corrected[3] = {side[1] * forward[2] - side[2] * forward[1],
-        side[2] * forward[0] - side[0] * forward[2], side[0] * forward[1] - side[1] * forward[0]};
+    const float up_corrected[3] = {forward[1] * side[2] - forward[2] * side[1],
+        forward[2] * side[0] - forward[0] * side[2], forward[0] * side[1] - forward[1] * side[0]};
 
     const float dot_side = side[0] * eye[0] + side[1] * eye[1] + side[2] * eye[2];
     const float dot_up = up_corrected[0] * eye[0] + up_corrected[1] * eye[1] + up_corrected[2] * eye[2];
@@ -1386,9 +1398,9 @@ void camera_basis(const float eye[3], const float target[3], float forward[3], f
         for (int axis = 0; axis < 3; ++axis)
             forward[axis] /= forward_length;
 
-    right[0] = forward[1] * world_up[2] - forward[2] * world_up[1];
-    right[1] = forward[2] * world_up[0] - forward[0] * world_up[2];
-    right[2] = forward[0] * world_up[1] - forward[1] * world_up[0];
+    right[0] = world_up[1] * forward[2] - world_up[2] * forward[1];
+    right[1] = world_up[2] * forward[0] - world_up[0] * forward[2];
+    right[2] = world_up[0] * forward[1] - world_up[1] * forward[0];
     const float right_length = std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
     if (right_length < 1.0e-6f)
     {
@@ -1400,9 +1412,9 @@ void camera_basis(const float eye[3], const float target[3], float forward[3], f
         for (int axis = 0; axis < 3; ++axis)
             right[axis] /= right_length;
 
-    up[0] = right[1] * forward[2] - right[2] * forward[1];
-    up[1] = right[2] * forward[0] - right[0] * forward[2];
-    up[2] = right[0] * forward[1] - right[1] * forward[0];
+    up[0] = forward[1] * right[2] - forward[2] * right[1];
+    up[1] = forward[2] * right[0] - forward[0] * right[2];
+    up[2] = forward[0] * right[1] - forward[1] * right[0];
 }
 
 /* --- MT2 LOD ------------------------------------------------------------- */
@@ -5027,6 +5039,479 @@ void draw_frame(const std::vector<Group>& groups, const Mat4& view_projection, c
     }
 }
 
+/* PS3-DEMO: 71 - level audio. xrSound uses its dedicated libaudio feeder
+ * thread and 64-block mix queue (SoundRender_CorePS3). l01_escape's positional
+ * static sounds come from level.snd_static through ps3geom::parse_level_sounds();
+ * the engine's CLevelSoundManager also mixes music tracks, which the demo does
+ * not parse. ActiveTime is tested against the weather preset's 09:00;
+ * pause/play windows are ignored (looped sounds keep playing) and logged. */
+struct AmbientChannel
+{
+    std::vector<ref_sound> sounds;
+    float min_distance = 10.0f;
+    float max_distance = 200.0f;
+    u32 first_min_ms = 5000;
+    u32 first_max_ms = 10000;
+    u32 next_min_ms = 5000;
+    u32 next_max_ms = 10000;
+    u32 next_time_ms = 0;
+    u32 played = 0;
+    bool initialized = false;
+};
+
+struct DemoAudio
+{
+    CSoundManager manager;
+    ISoundScene* scene = nullptr;
+    std::vector<ref_sound> sounds;
+    std::vector<AmbientChannel> ambient_channels;
+    bool initialized = false;
+    u32 started = 0;
+    u32 failed = 0;
+    u32 random_state = 0x12345678u;
+};
+
+void shutdown_audio(DemoAudio& audio)
+{
+    if (!audio.initialized)
+        return;
+    if (audio.scene != nullptr)
+        audio.scene->stop_emitters();
+    audio.sounds.clear();
+    audio.ambient_channels.clear();
+    if (DefaultSoundScene == audio.scene)
+        DefaultSoundScene = nullptr;
+    if (audio.scene != nullptr && GEnv.Sound != nullptr)
+        GEnv.Sound->destroy_scene(audio.scene);
+    audio.scene = nullptr;
+    if (GEnv.Sound != nullptr)
+        audio.manager.Destroy();
+    audio.initialized = false;
+}
+
+void init_audio(DemoAudio& audio)
+{
+    emit("[ps3] sound: CreateDevicesList\n");
+    audio.manager.CreateDevicesList();
+    emit("[ps3] sound: Create\n");
+    audio.manager.Create();
+    const bool enabled = audio.manager.IsSoundEnabled() && GEnv.Sound != nullptr;
+    emit("[ps3] sound: enabled %d\n", enabled ? 1 : 0);
+    if (!enabled)
+    {
+        audio.manager.Destroy();
+        return;
+    }
+    audio.initialized = true;
+    audio.scene = GEnv.Sound->create_scene();
+    if (audio.scene == nullptr)
+    {
+        emit("[ps3] sound: no scene, audio disabled\n");
+        audio.manager.Destroy();
+        audio.initialized = false;
+        return;
+    }
+    DefaultSoundScene = audio.scene;
+    emit("[ps3] sound: scene %p\n", (void*)audio.scene);
+}
+
+void load_static_level_sounds(DemoAudio& audio)
+{
+    if (!audio.initialized || audio.scene == nullptr)
+        return;
+
+    std::string filename;
+    if (!find_level_file("level.snd_static", filename))
+    {
+        emit("[ps3] sound: level.snd_static not found under $game_levels$\n");
+        return;
+    }
+
+    IReader* reader = FS.r_open("$game_levels$", filename.c_str());
+    if (reader == nullptr)
+    {
+        emit("[ps3] sound: r_open(%s) failed\n", filename.c_str());
+        return;
+    }
+    std::vector<ps3geom::StaticSound> descriptors;
+    std::string error;
+    const bool parsed = ps3geom::parse_level_sounds(reader->pointer(), reader->length(), descriptors, error);
+    const std::size_t file_bytes = reader->length();
+    FS.r_close(reader);
+    if (!parsed)
+    {
+        emit("[ps3] sound: parse %s (%lu bytes) failed: %s\n", filename.c_str(),
+            (unsigned long)file_bytes, error.c_str());
+        return;
+    }
+    emit("[ps3] sound: %lu static sounds in %s (%lu bytes)\n", (unsigned long)descriptors.size(),
+        filename.c_str(), (unsigned long)file_bytes);
+
+    /* PS3-DEMO: 72 - the weather preset is 09:00; the engine's console game
+     * clock is not ported, so evaluate ActiveTime at 9 h. */
+    constexpr std::uint32_t kDemoGameTimeMs = 9u * 60u * 60u * 1000u;
+    audio.sounds.reserve(descriptors.size());
+    u32 skipped_active = 0;
+    u32 ignored_windows = 0;
+    for (const ps3geom::StaticSound& descriptor : descriptors)
+    {
+        if (descriptor.active_time[0] != 0 || descriptor.active_time[1] != 0)
+        {
+            if (!(kDemoGameTimeMs >= descriptor.active_time[0] &&
+                    kDemoGameTimeMs < descriptor.active_time[1]))
+            {
+                ++skipped_active;
+                continue;
+            }
+        }
+        if (descriptor.pause_time[0] != 0 || descriptor.pause_time[1] != 0)
+            ++ignored_windows;
+
+        ref_sound sound;
+        if (!sound.create(descriptor.name.c_str(), st_Effect, sg_SourceType))
+        {
+            ++audio.failed;
+            emit("[ps3] sound: can't create source '%s'\n", descriptor.name.c_str());
+            continue;
+        }
+        Fvector position;
+        position.set(descriptor.position[0], descriptor.position[1], descriptor.position[2]);
+        sound.play_at_pos(nullptr, position, sm_Looped);
+        if (sound._feedback() == nullptr)
+        {
+            ++audio.failed;
+            emit("[ps3] sound: play failed for '%s'\n", descriptor.name.c_str());
+            continue;
+        }
+        sound.set_volume(descriptor.volume);
+        sound.set_frequency(descriptor.frequency);
+        ++audio.started;
+        if (audio.started <= 8)
+        {
+            emit("[ps3] sound: static '%s' at (%.1f %.1f %.1f), vol %.2f, freq %.2f, length %.2f s\n",
+                descriptor.name.c_str(), descriptor.position[0], descriptor.position[1],
+                descriptor.position[2], descriptor.volume, descriptor.frequency,
+                sound.get_length_sec());
+        }
+        audio.sounds.push_back(std::move(sound));
+    }
+    emit("[ps3] sound: static started %u, skipped by ActiveTime %u, failed %u, "
+         "pause/play windows ignored %u\n",
+        (unsigned)audio.started, (unsigned)skipped_active, (unsigned)audio.failed,
+        (unsigned)ignored_windows);
+    emit("[ps3] sound: level sounds are positional; default orbit is far away, "
+         "Triangle switches to the free/player camera near the level\n");
+}
+
+u32 next_random_u32(DemoAudio& audio)
+{
+    audio.random_state = audio.random_state * 1664525u + 1013904223u;
+    return audio.random_state;
+}
+
+u32 random_range(DemoAudio& audio, u32 lo, u32 hi)
+{
+    if (hi <= lo)
+        return lo;
+    return lo + next_random_u32(audio) % (hi - lo + 1u);
+}
+
+float random_unit(DemoAudio& audio)
+{
+    return (float)(next_random_u32(audio) & 0xffffu) / 65535.0f;
+}
+
+std::string lower_ascii(std::string text)
+{
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z')
+            c = char(c - 'A' + 'a');
+    return text;
+}
+
+std::vector<int> parse_ints(const char* text)
+{
+    std::vector<int> values;
+    if (text == nullptr)
+        return values;
+    const char* p = text;
+    while (*p != '\0' && values.size() < 4)
+    {
+        while (*p != '\0' && (*p < '0' || *p > '9') && *p != '-')
+            ++p;
+        if (*p == '\0')
+            break;
+        char* end = nullptr;
+        const long value = std::strtol(p, &end, 10);
+        if (end == p)
+            break;
+        values.push_back((int)value);
+        p = end;
+    }
+    return values;
+}
+
+/* PS3-DEMO: 73 - weather ambient channels. The engine's 09:00 ShoC preset
+ * names an env_ambient section in user.ltx/system.ltx; CEnvAmbient::SSndChannel
+ * reads its sounds list, min/max distance and sound_period, and
+ * GamePersistent::WeathersUpdate plays a random sound around the camera when the
+ * period elapses. The demo does the same with CInifile. Falls back to the
+ * plain [sounds_random] list if no weather ambient section can be found. */
+void load_ambient_sounds(DemoAudio& audio)
+{
+    if (!audio.initialized || GEnv.Sound == nullptr)
+        return;
+
+    string_path config_path;
+    FS.update_path(config_path, "$game_config$", "system.ltx");
+    if (!FS.exist(config_path))
+    {
+        /* The Shadow of Chernobyl archives keep configs in config\ while the
+         * OpenXRay fsgame alias points at configs\. */
+        FS.update_path(config_path, "$game_data$", "config\\system.ltx");
+    }
+    if (!FS.exist(config_path))
+    {
+        emit("[ps3] sound: system.ltx not found in $game_config$ or "
+             "$game_data$\\config\\system.ltx\n");
+        return;
+    }
+    CInifile ini(config_path, true);
+
+    std::string env_section;
+    if (ini.section_exist("weathers"))
+    {
+        const CInifile::Sect& weathers = ini.r_section("weathers");
+        std::string weather_section;
+        for (const CInifile::Item& item : weathers.Data)
+        {
+            if (item.first.size() != 0 && xr_stricmp(item.first.c_str(), "default") == 0)
+            {
+                weather_section = lower_ascii(item.second.c_str() != nullptr ? item.second.c_str() : "");
+                break;
+            }
+        }
+        if (!weather_section.empty() && ini.section_exist(weather_section.c_str()))
+        {
+            const CInifile::Sect& weather = ini.r_section(weather_section.c_str());
+            for (const CInifile::Item& item : weather.Data)
+            {
+                if (item.first.size() >= 5 && std::strncmp(item.first.c_str(), "09:00", 5) == 0)
+                {
+                    env_section = lower_ascii(item.second.c_str() != nullptr ? item.second.c_str() : "");
+                    break;
+                }
+            }
+        }
+    }
+    if (env_section.empty())
+    {
+        for (CInifile::Sect* section : ini.sections())
+        {
+            if (section == nullptr || section->Name.size() == 0)
+                continue;
+            const std::string name = lower_ascii(section->Name.c_str());
+            if (name.find("09") != std::string::npos && name.find("weather") != std::string::npos)
+            {
+                env_section = name;
+                break;
+            }
+        }
+    }
+
+    std::string ambient_section;
+    if (!env_section.empty() && ini.line_exist(env_section.c_str(), "env_ambient"))
+        ambient_section = lower_ascii(ini.r_string(env_section.c_str(), "env_ambient"));
+    if (!ambient_section.empty() && ini.section_exist(ambient_section.c_str()))
+    {
+        AmbientChannel channel;
+        if (ini.line_exist(ambient_section.c_str(), "sound_dist"))
+        {
+            const Fvector2 dist = ini.r_fvector2(ambient_section.c_str(), "sound_dist");
+            channel.min_distance = dist.x;
+            channel.max_distance = dist.y;
+        }
+        else
+        {
+            if (ini.line_exist(ambient_section.c_str(), "min_distance"))
+                channel.min_distance = ini.r_float(ambient_section.c_str(), "min_distance");
+            if (ini.line_exist(ambient_section.c_str(), "max_distance"))
+                channel.max_distance = ini.r_float(ambient_section.c_str(), "max_distance");
+        }
+        if (channel.min_distance > channel.max_distance)
+            std::swap(channel.min_distance, channel.max_distance);
+
+        int period[4] = {};
+        bool have_period = false;
+        if (ini.line_exist(ambient_section.c_str(), "sound_period"))
+        {
+            const std::vector<int> values = parse_ints(ini.r_string(ambient_section.c_str(), "sound_period"));
+            if (values.size() >= 2)
+            {
+                if (values.size() >= 4)
+                {
+                    period[0] = values[0]; period[1] = values[1];
+                    period[2] = values[2]; period[3] = values[3];
+                }
+                else
+                {
+                    period[0] = period[2] = values[0];
+                    period[1] = period[3] = values[1];
+                }
+                have_period = true;
+            }
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            char line[16];
+            std::snprintf(line, sizeof(line), "period%d", i);
+            if (ini.line_exist(ambient_section.c_str(), line))
+            {
+                period[i] = ini.r_s32(ambient_section.c_str(), line);
+                have_period = true;
+            }
+        }
+        if (have_period)
+        {
+            if (period[0] < 0) period[0] = 0;
+            if (period[1] < period[0]) period[1] = period[0];
+            if (period[2] < 0) period[2] = 0;
+            if (period[3] < period[2]) period[3] = period[2];
+            channel.first_min_ms = (u32)period[0] * 1000u;
+            channel.first_max_ms = (u32)period[1] * 1000u;
+            channel.next_min_ms = (u32)period[2] * 1000u;
+            channel.next_max_ms = (u32)period[3] * 1000u;
+        }
+
+        if (ini.line_exist(ambient_section.c_str(), "sounds"))
+        {
+            const char* sounds_list = ini.r_string(ambient_section.c_str(), "sounds");
+            std::string text = sounds_list != nullptr ? sounds_list : "";
+            std::size_t start = 0;
+            u32 failed = 0;
+            while (start <= text.size())
+            {
+                const std::size_t comma = text.find(',', start);
+                std::string name = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                const std::size_t first = name.find_first_not_of(" \t\r\n");
+                const std::size_t last = name.find_last_not_of(" \t\r\n");
+                if (first != std::string::npos)
+                    name = name.substr(first, last - first + 1);
+                else
+                    name.clear();
+                if (!name.empty())
+                {
+                    ref_sound sound;
+                    if (sound.create(name.c_str(), st_Effect, sg_SourceType))
+                        channel.sounds.push_back(std::move(sound));
+                    else
+                    {
+                        ++failed;
+                        emit("[ps3] sound: ambient can't create '%s'\n", name.c_str());
+                    }
+                }
+                if (comma == std::string::npos)
+                    break;
+                start = comma + 1;
+            }
+            emit("[ps3] sound: ambient %s -> %s: %lu sounds (%u failed), dist %.0f..%.0f, "
+                 "first %.1f..%.1f s, gap %.1f..%.1f s\n",
+                env_section.c_str(), ambient_section.c_str(), (unsigned long)channel.sounds.size(),
+                (unsigned)failed, channel.min_distance, channel.max_distance,
+                channel.first_min_ms / 1000.0, channel.first_max_ms / 1000.0,
+                channel.next_min_ms / 1000.0, channel.next_max_ms / 1000.0);
+        }
+        if (!channel.sounds.empty())
+        {
+            audio.ambient_channels.push_back(std::move(channel));
+            return;
+        }
+        emit("[ps3] sound: weather ambient section '%s' has no usable sounds\n", ambient_section.c_str());
+    }
+    else
+    {
+        emit("[ps3] sound: no 09:00 weather env_ambient section (env '%s', ambient '%s')\n",
+            env_section.c_str(), ambient_section.c_str());
+    }
+
+    if (ini.section_exist("sounds_random"))
+    {
+        AmbientChannel channel;
+        channel.first_min_ms = 1500;
+        channel.first_max_ms = 2500;
+        channel.next_min_ms = 8000;
+        channel.next_max_ms = 15000;
+        const CInifile::Sect& section = ini.r_section("sounds_random");
+        u32 failed = 0;
+        for (const CInifile::Item& item : section.Data)
+        {
+            if (item.first.size() == 0)
+                continue;
+            ref_sound sound;
+            if (sound.create(item.first.c_str(), st_Effect, sg_SourceType))
+                channel.sounds.push_back(std::move(sound));
+            else
+                ++failed;
+        }
+        emit("[ps3] sound: fallback [sounds_random]: %lu sounds (%u failed)\n",
+            (unsigned long)channel.sounds.size(), (unsigned)failed);
+        if (!channel.sounds.empty())
+            audio.ambient_channels.push_back(std::move(channel));
+    }
+}
+
+void update_audio(DemoAudio& audio, const float eye[3], const float forward[3], const float right[3],
+    const float up[3], u32 now_ms)
+{
+    if (!audio.initialized || GEnv.Sound == nullptr)
+        return;
+    Fvector P, D, N, R;
+    P.set(eye[0], eye[1], eye[2]);
+    D.set(forward[0], forward[1], forward[2]);
+    N.set(up[0], up[1], up[2]);
+    R.set(right[0], right[1], right[2]);
+
+    for (AmbientChannel& channel : audio.ambient_channels)
+    {
+        if (channel.sounds.empty())
+            continue;
+        if (!channel.initialized)
+        {
+            channel.next_time_ms = now_ms + random_range(audio, channel.first_min_ms, channel.first_max_ms);
+            channel.initialized = true;
+            continue;
+        }
+        if (now_ms < channel.next_time_ms)
+            continue;
+
+        const u32 index = channel.played % (u32)channel.sounds.size();
+        ref_sound& sound = channel.sounds[index];
+        const float angle = random_unit(audio) * 6.2831853f;
+        const float distance = channel.min_distance +
+            random_unit(audio) * (channel.max_distance - channel.min_distance);
+        Fvector position;
+        position.set(P.x + std::cos(angle) * distance, P.y + 10.0f, P.z + std::sin(angle) * distance);
+        sound.play_at_pos(nullptr, position, 0);
+        if (sound._feedback() != nullptr)
+        {
+            ++channel.played;
+            if (channel.played <= 3)
+            {
+                const char* const name = sound._handle() != nullptr ? sound._handle()->file_name() : "?";
+                emit("[ps3] sound: ambient play '%s' at (%.1f %.1f %.1f), dist %.0f m, length %.2f s\n",
+                    name != nullptr ? name : "?", position.x, position.y, position.z, distance,
+                    sound.get_length_sec());
+            }
+        }
+        const u32 length_ms = (u32)(sound.get_length_sec() * 1000.0f);
+        channel.next_time_ms = now_ms + length_ms +
+            random_range(audio, channel.next_min_ms, channel.next_max_ms);
+    }
+
+    GEnv.Sound->update(P, D, N, R);
+    GEnv.Sound->render();
+}
+
 #ifdef XRAY_PS3_SCREENSHOTS
 #ifndef XRAY_PS3_SCREENSHOT_TRIGGER
 #define XRAY_PS3_SCREENSHOT_TRIGGER "frame:30"
@@ -5230,6 +5715,12 @@ int main()
         kFogWeather[0], kFogWeather[1], kFogWeather[2], kFogColour[0], kFogColour[1], kFogColour[2],
         kFogDensity, fog_distance, fog_near, fog_far);
 
+    DemoAudio audio;
+    init_audio(audio);
+    load_static_level_sounds(audio);
+    load_ambient_sounds(audio);
+    report_memory("after sound");
+
     const Mat4 projection = mat4_perspective(60.0f * 3.14159265f / 180.0f,
         (float)g_display_width / (float)g_display_height, 5.0f, extent * 3.0f);
 
@@ -5304,6 +5795,7 @@ int main()
         float sky_right[3];
         float sky_up[3];
         camera_basis(eye, target, sky_forward, sky_right, sky_up);
+        update_audio(audio, eye, sky_forward, sky_right, sky_up, frame_tick);
         const float sky_tan_half = std::tan(60.0f * kDegToRad * 0.5f);
         const float sky_aspect = (float)g_display_width / (float)g_display_height;
         for (int axis = 0; axis < 3; ++axis)
@@ -5365,6 +5857,7 @@ int main()
 
     emit("[ps3] demo finished after %lu frames\n", (unsigned long)total_frames);
 
+    shutdown_audio(audio);
     emit("[ps3] Core._destroy()\n");
     Core._destroy();
 

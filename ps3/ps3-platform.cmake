@@ -419,14 +419,24 @@ function(ps3_add_demo)
     target_include_directories(ps3_demo PRIVATE
         "${XRAY_SOURCE_DIR}/src"
         "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src/xrSound"
         "${XRAY_SOURCE_DIR}/Externals/tracy/public"
     )
 
     target_link_libraries(ps3_demo PRIVATE
-        xrCore
+        xrSound
+        xrMaterialSystem
+        xrCDB
+        xrAPI
         xrMiscMath
+        xrCore
         ps3geom
         ps3tex
+        ps3audio
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
         ps3sdl
         ps3compat
         ps3lzo
@@ -434,6 +444,7 @@ function(ps3_add_demo)
         gcm_sys
         sysutil
         io
+        audio
         lv2
         rt
         m
