@@ -200,6 +200,16 @@ by month under [`log/`](log/) and should be searched on demand.
   sectors, 1 component, 0 warnings**; open-frustum traversal from sector 16
   reached **4 sectors, 8 portals, entry back reached**. No renderer integration
   yet (no HOM/dual-render-portal handling).
+- Headless renderer-module stub for xrEngine bring-up
+  (`ps3/render/headless_renderer.{h,cpp}`): implements `RendererModule`
+  (`ObtainSupportedModes` -> `renderer_ps3_headless`, `CheckGameRequirements`,
+  `SetupEnv`/`ClearEnv` setting `GEnv.Render`/`GEnv.RenderFactory`) plus no-op
+  `IRender`/`IRenderFactory`/`IImGuiRender` stubs. New `ps3_renderer_test`
+  (package **2,214,064 B**, app id `RENDTST01`) exercises
+  `CEngineAPI::CreateRendererList`, SetupEnv, window flags, device
+  `Create/Reset/Begin/Clear/End`, resource/ImGui factory calls and ClearEnv;
+  added to PS3 CI target list; **console run pending**. No RSX rendering or
+  device/gameplay loop yet.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -231,8 +241,8 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  device/RSX renderer-module bring-up, GameModule), full gameplay loop,
-  physics, A-Life, scripting, and the rest of the full-game subsystems.
+  real RSX renderer module and device/gameplay loop, GameModule), full gameplay
+  loop, physics, A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -302,9 +312,9 @@ small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
-   ioMouse mouse and text-input paths). Next slices are a real PPC64
-   big-endian Lua interpreter/replacement and `CRenderDevice`/renderer-module
-   bring-up.
+   ioMouse mouse and text-input paths); the headless renderer-module stub
+   awaits its console run. Next slices are a real PPC64 big-endian Lua
+   interpreter/replacement and real RSX renderer/CRenderDevice bring-up.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

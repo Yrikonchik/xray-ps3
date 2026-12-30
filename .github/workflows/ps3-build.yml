@@ -64,9 +64,9 @@ jobs:
           export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
           cmake --build build/ci-ps3 --target \
             ps3_xrcore_link_test ps3_engine_link_test ps3_input_test \
-            ps3_sdl_test ps3_rsx_clear_test ps3_fs_test ps3_geom_test \
-            ps3_tex_test ps3_audio_test ps3_audio_mix_test \
-            ps3_sound_test xrEngine -j"$(nproc)"
+            ps3_renderer_test ps3_sdl_test ps3_rsx_clear_test \
+            ps3_fs_test ps3_geom_test ps3_tex_test ps3_audio_test \
+            ps3_audio_mix_test ps3_sound_test xrEngine -j"$(nproc)"
           if [ -f ps3/demo/main.cpp ]; then
             cmake --build build/ci-ps3 --target ps3_demo -j"$(nproc)"
           fi
