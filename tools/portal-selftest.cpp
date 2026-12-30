@@ -63,16 +63,22 @@ Portal make_quad(std::uint16_t front, std::uint16_t back, float x0, float x1,
     return p;
 }
 
-Frustum make_perspective(float near_plane, float far_plane)
+void make_perspective_matrix(float near_plane, float far_plane, float m[16])
 {
+    std::memset(m, 0, 16 * sizeof(float));
     const float fov = 90.0f * 3.14159265f / 180.0f;
     const float f = 1.0f / std::tan(fov * 0.5f);
-    float m[16] = {};
     m[0] = f;
     m[5] = f;
     m[10] = (far_plane + near_plane) / (near_plane - far_plane);
     m[11] = (2.0f * far_plane * near_plane) / (near_plane - far_plane);
     m[14] = -1.0f;
+}
+
+Frustum make_perspective(float near_plane, float far_plane)
+{
+    float m[16];
+    make_perspective_matrix(near_plane, far_plane, m);
     return frustum_from_view_projection(m);
 }
 
@@ -227,6 +233,62 @@ void test_traversal()
         "a sector with no portals returns only itself");
 }
 
+
+void test_scissors()
+{
+    Level level = make_scene();
+    PortalGraph graph;
+    check(build_portal_graph(level, graph), "scissor graph builds");
+    float matrix[16];
+    make_perspective_matrix(1.0f, 100.0f, matrix);
+    const Frustum perspective = frustum_from_view_projection(matrix);
+    const float view[3] = {0.0f, 0.0f, 0.0f};
+    PortalTraversalParams params;
+    params.view_projection = matrix;
+    PortalTraversalResult result;
+    check(traverse_portal_graph(graph, 0, view, perspective, params, result),
+        "scissor traverse succeeds");
+    check(result.sectors.size() == 3 && result.scissors.size() == 3,
+        "scissors are recorded for each visited sector");
+    bool saw_start = false;
+    bool saw_sector1 = false;
+    bool saw_sector3 = false;
+    for (const SectorScissor& entry : result.scissors)
+    {
+        if (entry.sector == 0)
+        {
+            saw_start = true;
+            check(entry.scissor.min_x == 0.0f && entry.scissor.min_y == 0.0f &&
+                      entry.scissor.max_x == 1.0f && entry.scissor.max_y == 1.0f,
+                "start sector scissor is the full screen");
+        }
+        else if (entry.sector == 1)
+        {
+            saw_sector1 = true;
+            check(std::fabs(entry.scissor.min_x - 0.45f) < 0.01f &&
+                      std::fabs(entry.scissor.max_x - 0.55f) < 0.01f &&
+                      std::fabs(entry.scissor.min_y - 0.45f) < 0.01f &&
+                      std::fabs(entry.scissor.max_y - 0.55f) < 0.01f,
+                "portal-0 scissor projects to the center 10% of the screen");
+            check(entry.scissor.depth > 0.5f && entry.scissor.depth < 1.0f,
+                "portal-0 scissor depth is in the second half of NDC depth");
+        }
+        else if (entry.sector == 3)
+        {
+            saw_sector3 = true;
+            check(entry.scissor.min_x > 0.94f && entry.scissor.min_x < 0.96f &&
+                      entry.scissor.max_x <= 1.001f && entry.scissor.max_x > 0.99f &&
+                      entry.scissor.min_y >= 0.44f && entry.scissor.max_y <= 0.56f,
+                "straddling portal is clipped and its scissor matches the visible sliver");
+        }
+    }
+    check(saw_start && saw_sector1 && saw_sector3, "scissors cover start, sector 1 and sector 3");
+
+    // No matrix => no scissor entries.
+    check(traverse_portal_graph(graph, 0, view, perspective, {}, result) &&
+              result.scissors.empty(),
+        "scissors are only computed when a view-projection matrix is supplied");
+}
 void test_invalid()
 {
     Level level;
@@ -269,6 +331,7 @@ int main()
     std::printf("-- portal graph / traversal self-test --\n");
     test_graph();
     test_traversal();
+    test_scissors();
     test_invalid();
     if (g_failures == 0)
         std::printf("-- all %d checks passed --\n", g_checks);

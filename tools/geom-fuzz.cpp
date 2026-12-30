@@ -250,8 +250,11 @@ void run_parser(const std::vector<std::uint8_t>& data)
         for (int plane = 0; plane < 6; ++plane)
             open.planes[plane][3] = 1.0f;
         const float view[3] = {0.0f, 0.0f, 0.0f};
+        static const float perspective[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, -1.020202f, -2.020202f, 0.0f, 0.0f, -1.0f, 0.0f};
         PortalTraversalParams params;
         params.max_stack = 64;
+        params.view_projection = perspective;
         PortalTraversalResult result;
         traverse_portal_graph(graph, 0, view, open, params, result);
     }
