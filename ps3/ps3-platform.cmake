@@ -19,6 +19,14 @@
 
 set(PS3_PLATFORM_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(PS3_COMPAT_INCLUDE "${PS3_PLATFORM_DIR}/platform/include")
+# LuaJIT has no PPC64 JIT/port, but xrEngine/xrScriptEngine headers include
+# lua.hpp and luabind declarations; expose the bundled LuaJIT C headers so the
+# engine can compile. Linking/scripting still needs a Lua interpreter port.
+include_directories(SYSTEM
+    "${PS3_PLATFORM_DIR}/../openxray/Externals"
+    "${PS3_PLATFORM_DIR}/../openxray/Externals/luabind"
+    "${PS3_PLATFORM_DIR}/../openxray/Externals/xrLuaFix"
+    "${PS3_PLATFORM_DIR}/../openxray/Externals/LuaJIT/src")
 
 # The ppu newlib only declares the POSIX timer API (clock_gettime,
 # CLOCK_MONOTONIC, ...) when the application asks for it - unlike Cygwin/RTEMS

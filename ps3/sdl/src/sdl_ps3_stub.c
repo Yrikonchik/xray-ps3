@@ -344,3 +344,172 @@ char* SDL_itoa(int value, char* str, int radix)
     str[out] = 0;
     return str;
 }
+
+
+/* --- xrEngine SDL2 surface (PS3-STUB) ----------------------------------- */
+/* No windowing/input/gamecontroller backend exists on the PS3 yet; these
+ * satisfy the xrEngine compile/link target with documented failure/no-op
+ * values. Replace with a real backend one subsystem at a time. */
+int SDL_Init(Uint32 flags)
+{
+    (void)flags;
+    return 0;
+}
+
+void SDL_Quit(void) {}
+SDL_bool SDL_QuitRequested(void) { return SDL_FALSE; }
+const char* SDL_GetCurrentVideoDriver(void) { return "ps3"; }
+
+SDL_Window* SDL_CreateWindow(const char* title, int x, int y, int w, int h, Uint32 flags)
+{
+    (void)title; (void)x; (void)y; (void)w; (void)h; (void)flags;
+    ps3_sdl_set_error("SDL video window is not implemented on the PS3");
+    return NULL;
+}
+void SDL_DestroyWindow(SDL_Window* window) { (void)window; }
+Uint32 SDL_GetWindowFlags(SDL_Window* window) { (void)window; return 0; }
+SDL_Window* SDL_GetWindowFromID(Uint32 id) { (void)id; return NULL; }
+SDL_Surface* SDL_GetWindowSurface(SDL_Window* window) { (void)window; return NULL; }
+int SDL_UpdateWindowSurface(SDL_Window* window) { (void)window; return -1; }
+int SDL_SetWindowDisplayMode(SDL_Window* window, const SDL_DisplayMode* mode) { (void)window; (void)mode; return -1; }
+int SDL_GetWindowDisplayMode(SDL_Window* window, SDL_DisplayMode* mode) { (void)window; (void)mode; return -1; }
+void SDL_SetWindowPosition(SDL_Window* window, int x, int y) { (void)window; (void)x; (void)y; }
+void SDL_GetWindowPosition(SDL_Window* window, int* x, int* y) { (void)window; if (x) *x = 0; if (y) *y = 0; }
+void SDL_SetWindowSize(SDL_Window* window, int w, int h) { (void)window; (void)w; (void)h; }
+void SDL_GetWindowSize(SDL_Window* window, int* w, int* h) { (void)window; if (w) *w = 0; if (h) *h = 0; }
+int SDL_GetWindowBordersSize(SDL_Window* window, int* top, int* left, int* bottom, int* right)
+{
+    (void)window;
+    if (top) *top = 0; if (left) *left = 0; if (bottom) *bottom = 0; if (right) *right = 0;
+    return 0;
+}
+int SDL_GetWindowDisplayIndex(SDL_Window* window) { (void)window; return 0; }
+void SDL_SetWindowTitle(SDL_Window* window, const char* title) { (void)window; (void)title; }
+void SDL_SetWindowIcon(SDL_Window* window, SDL_Surface* icon) { (void)window; (void)icon; }
+int SDL_SetWindowOpacity(SDL_Window* window, float opacity) { (void)window; (void)opacity; return -1; }
+int SDL_SetWindowModalFor(SDL_Window* modal, SDL_Window* parent) { (void)modal; (void)parent; return -1; }
+void SDL_SetWindowResizable(SDL_Window* window, SDL_bool resizable) { (void)window; (void)resizable; }
+void SDL_SetWindowBordered(SDL_Window* window, SDL_bool bordered) { (void)window; (void)bordered; }
+void SDL_SetWindowAlwaysOnTop(SDL_Window* window, SDL_bool on_top) { (void)window; (void)on_top; }
+void SDL_SetWindowGrab(SDL_Window* window, SDL_bool grabbed) { (void)window; (void)grabbed; }
+int SDL_SetWindowFullscreen(SDL_Window* window, Uint32 flags) { (void)window; (void)flags; return -1; }
+void SDL_SetWindowMinimumSize(SDL_Window* window, int min_w, int min_h) { (void)window; (void)min_w; (void)min_h; }
+int SDL_SetWindowHitTest(SDL_Window* window, SDL_HitTest callback, void* callback_data)
+{
+    (void)window; (void)callback; (void)callback_data;
+    return -1;
+}
+void SDL_ShowWindow(SDL_Window* window) { (void)window; }
+void SDL_HideWindow(SDL_Window* window) { (void)window; }
+void SDL_RaiseWindow(SDL_Window* window) { (void)window; }
+void SDL_MinimizeWindow(SDL_Window* window) { (void)window; }
+SDL_bool SDL_GetWindowWMInfo(SDL_Window* window, SDL_SysWMinfo* info) { (void)window; (void)info; return SDL_FALSE; }
+int SDL_GetNumVideoDisplays(void) { return 0; }
+const char* SDL_GetDisplayName(int display_index) { (void)display_index; return ""; }
+int SDL_GetNumDisplayModes(int display_index) { (void)display_index; return 0; }
+int SDL_GetDisplayMode(int display_index, int mode_index, SDL_DisplayMode* mode)
+{
+    (void)display_index; (void)mode_index; (void)mode;
+    return -1;
+}
+int SDL_GetCurrentDisplayMode(int display_index, SDL_DisplayMode* mode)
+{
+    (void)display_index; (void)mode;
+    return -1;
+}
+SDL_DisplayMode* SDL_GetClosestDisplayMode(int display_index, const SDL_DisplayMode* mode, SDL_DisplayMode* closest)
+{
+    (void)display_index; (void)mode; (void)closest;
+    return NULL;
+}
+int SDL_GetDisplayBounds(int display_index, SDL_Rect* rect) { (void)display_index; (void)rect; return -1; }
+int SDL_GetDisplayUsableBounds(int display_index, SDL_Rect* rect) { (void)display_index; (void)rect; return -1; }
+int SDL_GetDisplayDPI(int display_index, float* ddpi, float* hdpi, float* vdpi)
+{
+    (void)display_index; (void)ddpi; (void)hdpi; (void)vdpi;
+    return -1;
+}
+int SDL_SetHint(const char* name, const char* value) { (void)name; (void)value; return 0; }
+const char* SDL_GetHint(const char* name) { (void)name; return NULL; }
+void SDL_StartTextInput(void) {}
+void SDL_StopTextInput(void) {}
+void SDL_SetTextInputRect(const SDL_Rect* rect) { (void)rect; }
+SDL_Window* SDL_GetKeyboardFocus(void) { return NULL; }
+SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
+SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode) { return (SDL_Keycode)scancode; }
+const char* SDL_GetKeyName(SDL_Keycode key) { (void)key; return ""; }
+int SDL_PeepEvents(SDL_Event* events, int numevents, int action, Uint32 minType, Uint32 maxType)
+{
+    (void)events; (void)numevents; (void)action; (void)minType; (void)maxType;
+    return 0;
+}
+int SDL_PushEvent(SDL_Event* event) { (void)event; return 0; }
+int SDL_FlushEvent(Uint32 type) { (void)type; return 0; }
+void SDL_FlushEvents(Uint32 minType, Uint32 maxType) { (void)minType; (void)maxType; }
+Uint32 SDL_GetMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }
+Uint32 SDL_GetGlobalMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }
+void SDL_WarpMouseInWindow(SDL_Window* window, int x, int y) { (void)window; (void)x; (void)y; }
+int SDL_WarpMouseGlobal(int x, int y) { (void)x; (void)y; return -1; }
+int SDL_SetRelativeMouseMode(SDL_bool enabled) { (void)enabled; return -1; }
+int SDL_CaptureMouse(SDL_bool enabled) { (void)enabled; return -1; }
+int SDL_ShowCursor(int toggle) { (void)toggle; return 0; }
+SDL_Cursor* SDL_CreateSystemCursor(SDL_SystemCursor id) { (void)id; return NULL; }
+void SDL_SetCursor(SDL_Cursor* cursor) { (void)cursor; }
+void SDL_FreeCursor(SDL_Cursor* cursor) { (void)cursor; }
+int SDL_NumJoysticks(void) { return 0; }
+SDL_bool SDL_IsGameController(int joystick_index) { (void)joystick_index; return SDL_FALSE; }
+SDL_GameController* SDL_GameControllerOpen(int joystick_index) { (void)joystick_index; return NULL; }
+void SDL_GameControllerClose(SDL_GameController* gamecontroller) { (void)gamecontroller; }
+SDL_GameController* SDL_GameControllerFromInstanceID(SDL_JoystickID joyid) { (void)joyid; return NULL; }
+Sint16 SDL_GameControllerGetAxis(SDL_GameController* gamecontroller, SDL_GameControllerAxis axis)
+{
+    (void)gamecontroller; (void)axis;
+    return 0;
+}
+int SDL_GameControllerRumble(SDL_GameController* gamecontroller, Uint16 low_frequency_rumble,
+    Uint16 high_frequency_rumble, Uint32 duration_ms)
+{
+    (void)gamecontroller; (void)low_frequency_rumble; (void)high_frequency_rumble; (void)duration_ms;
+    return -1;
+}
+int SDL_GameControllerRumbleTriggers(SDL_GameController* gamecontroller, Uint16 left_rumble,
+    Uint16 right_rumble, Uint32 duration_ms)
+{
+    (void)gamecontroller; (void)left_rumble; (void)right_rumble; (void)duration_ms;
+    return -1;
+}
+int SDL_GameControllerSetSensorEnabled(SDL_GameController* gamecontroller, SDL_SensorType type,
+    SDL_bool enabled)
+{
+    (void)gamecontroller; (void)type; (void)enabled;
+    return -1;
+}
+SDL_Surface* SDL_CreateRGBSurfaceFrom(void* pixels, int width, int height, int depth, int pitch,
+    Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask)
+{
+    (void)pixels; (void)width; (void)height; (void)depth; (void)pitch;
+    (void)Rmask; (void)Gmask; (void)Bmask; (void)Amask;
+    return NULL;
+}
+SDL_Surface* SDL_SetVideoMode(int width, int height, int bpp, Uint32 flags)
+{
+    (void)width; (void)height; (void)bpp; (void)flags;
+    return NULL;
+}
+void SDL_FreeSurface(SDL_Surface* surface) { (void)surface; }
+SDL_Surface* SDL_LoadBMP(const char* file) { (void)file; return NULL; }
+int SDL_LockSurface(SDL_Surface* surface) { (void)surface; return -1; }
+void SDL_UnlockSurface(SDL_Surface* surface) { (void)surface; }
+int SDL_BlitSurface(SDL_Surface* src, const SDL_Rect* srcrect, SDL_Surface* dst, SDL_Rect* dstrect)
+{
+    (void)src; (void)srcrect; (void)dst; (void)dstrect;
+    return -1;
+}
+SDL_Overlay* SDL_CreateYUVOverlay(int width, int height, Uint32 format, SDL_Surface* display)
+{
+    (void)width; (void)height; (void)format; (void)display;
+    return NULL;
+}
+int SDL_LockYUVOverlay(SDL_Overlay* overlay) { (void)overlay; return -1; }
+void SDL_UnlockYUVOverlay(SDL_Overlay* overlay) { (void)overlay; }
+int SDL_DisplayYUVOverlay(SDL_Overlay* overlay, SDL_Rect* dstrect) { (void)overlay; (void)dstrect; return -1; }
