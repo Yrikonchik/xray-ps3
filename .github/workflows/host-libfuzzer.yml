@@ -9,12 +9,12 @@ on:
       max_total_time:
         description: 'Seconds to run the geom libFuzzer target'
         required: false
-        default: '120'
+        default: '300'
 
 jobs:
   geom-libfuzzer:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,13 +35,21 @@ jobs:
             ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
             ps3/geom/level_sounds.cpp -o /tmp/geom-fuzz
 
+      - name: Restore fuzzer corpus
+        uses: actions/cache@v4
+        with:
+          path: /tmp/geom-corpus
+          key: geom-fuzzer-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            geom-fuzzer-corpus-
+
       - name: Run coverage-guided fuzzer
         env:
           FUZZ_SECONDS: ${{ github.event.inputs.max_total_time }}
         run: |
           set -euo pipefail
-          seconds="${FUZZ_SECONDS:-120}"
-          mkdir -p /tmp/geom-fuzzer-artifacts
+          seconds="${FUZZ_SECONDS:-600}"
+          mkdir -p /tmp/geom-fuzzer-artifacts /tmp/geom-corpus
           /tmp/geom-fuzz --dump-corpus /tmp/geom-corpus
           /tmp/geom-fuzzer /tmp/geom-corpus \
             -max_total_time="${seconds}" \

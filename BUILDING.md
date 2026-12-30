@@ -217,9 +217,12 @@ g++ -std=c++17 -O2 -Wall -Wextra \
 `parse_level()`, `parse_detail_associations()`, `parse_level_sounds()`,
 `repack_vertices()` and `repack_tree_vertices()`; the corpus is synthetic and
 contains no game data.
-`.github/workflows/host-libfuzzer.yml` runs this target weekly and on manual
-dispatch for a bounded time (120 s by default) and uploads crash artifacts on
-failure:
+`.github/workflows/host-libfuzzer.yml` runs this target weekly for 600 s
+(manual dispatch defaults to 300 s) and uploads crash artifacts on failure.
+The `/tmp/geom-corpus` directory is cached with an `actions/cache` prefix
+(`geom-fuzzer-corpus-*`) and seeded each run by `--dump-corpus`, so
+libFuzzer-added corpus units survive between runs while still starting from
+the synthetic seeds:
 
 ```sh
 gh workflow run host-libfuzzer.yml -f max_total_time=300
