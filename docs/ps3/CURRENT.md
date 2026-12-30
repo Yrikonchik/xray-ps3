@@ -168,8 +168,10 @@ by month under [`log/`](log/) and should be searched on demand.
   `tools/geom-fuzz.cpp` and `tools/geom-fuzzer.cpp` now also fuzz graph
   build/traversal (Clang ASan/UBSan 20,000 iterations clean). `ps3_geom_test`
   now builds the graph and runs an open-frustum traversal on the real level
-  data (package 678,064 B; **console run pending**). No renderer integration
-  yet (no scissor/HOM/dual-render-portal handling).
+  data; **hardware-verified** (snapshot `20261231-003611`): on `l01_escape`,
+  **69/69 portals valid, 24 sectors, 1 component, 0 warnings**; open-frustum
+  traversal from sector 16 reached **4 sectors, 8 portals, entry back reached**.
+  No renderer integration yet (no scissor/HOM/dual-render-portal handling).
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -264,9 +266,9 @@ small slices. Candidate next slices (pick one, split if large):
    slices are a real PPC64 big-endian Lua interpreter/replacement and
    `CRenderDevice`/renderer-module bring-up (plus the keyboard/mouse backend).
 2. Continue shared demo-independent engine work: the sector/portal graph and
-   traversal core is implemented, host-tested and now probed on real level
-   data by `ps3_geom_test` (console run pending); next steps are renderer/draw
-   integration or traversal extensions (scissor/HOM/dual-render portals).
+   traversal core is implemented, host-tested and hardware-verified on
+   `l01_escape` by `ps3_geom_test`; next steps are renderer/draw integration or
+   traversal extensions (scissor/HOM/dual-render portals).
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
    such as raising the tree bake budget need an explicit maintainer decision.
 4. Toolchain hosting and the second-scene uncompressed-texture check are now
