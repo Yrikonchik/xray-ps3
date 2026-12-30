@@ -82,6 +82,7 @@ void ps3_sdl_keyboard_state_reset(Ps3SdlKeyboardState* state);
  * between prev and next. */
 void ps3_sdl_events_emit_keyboard_change(const Ps3SdlKeyboardState* prev,
     const Ps3SdlKeyboardState* next, Uint32 timestamp);
+void ps3_sdl_events_push_text(const char* text, Uint32 timestamp);
 
 /* Mouse snapshot: PS3 button bits (bit0 left, bit1 right, bit2 middle,
  * bit3 X1, bit4 X2) and cursor position. */

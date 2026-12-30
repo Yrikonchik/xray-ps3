@@ -13,8 +13,9 @@
  * key snapshots and ioMouse movement/button/wheel deltas and pushes the
  * matching SDL events plus modifier/mouse state.
  *
- * Still PS3-STUB: no text-input translation, no sensor/gyro events, no
- * trigger rumble.
+ * When text input is active (SDL_StartTextInput/StopTextInput), newly pressed
+ * ioKb raw keys are converted with ioKbCnvRawCode() into SDL_TEXTINPUT
+ * characters. Still PS3-STUB: no sensor/gyro events, no trigger rumble.
  */
 #include "sdl_ps3_events.h"
 #include "sdl_ps3_internal.h"
@@ -45,6 +46,9 @@ static int g_kb_initialized = 0;
 static int g_kb_configured[PS3_SDL_PAD_SLOTS];
 static Ps3SdlKeyboardState g_kb_prev[PS3_SDL_PAD_SLOTS];
 static SDL_Keymod g_mod_state = KMOD_NONE;
+
+static int g_kb_mapping[PS3_SDL_PAD_SLOTS];
+static int g_text_input_active = 1;
 
 static int g_mouse_initialized = 0;
 static Ps3SdlMouseState g_mouse_prev[PS3_SDL_PAD_SLOTS];
@@ -208,6 +212,10 @@ static void scan_keyboards(Uint32 now)
                 ioKbSetCodeType((u32)port, KB_CODETYPE_RAW);
                 ioKbSetReadMode((u32)port, KB_RMODE_INPUTCHAR);
                 ioKbClearBuf((u32)port);
+                KbConfig config;
+                memset(&config, 0, sizeof(config));
+                g_kb_mapping[port] = ioKbGetConfiguration((u32)port, &config) == 0
+                    ? (int)config.mapping : (int)KB_MAPPING_101;
                 ps3_sdl_keyboard_state_reset(&g_kb_prev[port]);
                 g_kb_configured[port] = 1;
             }
@@ -222,16 +230,33 @@ static void scan_keyboards(Uint32 now)
             int count = data.nb_keycode;
             if (count > MAX_KEYCODES)
                 count = MAX_KEYCODES;
+            char text[32];
+            int text_length = 0;
             for (int i = 0; i < count; ++i)
             {
                 if (data.keycode[i] == 0)
                     continue;
-                const unsigned int code = data.keycode[i] & 0x00FFu;
+                const unsigned int raw = data.keycode[i];
+                const unsigned int code = raw & 0x00FFu;
                 if (code < 256u)
+                {
                     next.keys[code] = 1;
+                    if (g_text_input_active && code < sizeof(g_kb_prev[port].keys) &&
+                        g_kb_prev[port].keys[code] == 0 && text_length < (int)sizeof(text) - 1)
+                    {
+                        const u16 converted = ioKbCnvRawCode((KbMapping)g_kb_mapping[port],
+                            data.mkey, data.led, (u16)raw);
+                        const unsigned int ch = converted & 0xFFu;
+                        if (ch >= 0x20u && ch < 0x7Fu)
+                            text[text_length++] = (char)ch;
+                    }
+                }
             }
+            text[text_length] = 0;
             next.modifiers = kb_modifiers(&data);
             ps3_sdl_events_emit_keyboard_change(&g_kb_prev[port], &next, now);
+            if (text_length > 0)
+                ps3_sdl_events_push_text(text, now);
             g_kb_prev[port] = next;
             g_mod_state = (SDL_Keymod)next.modifiers;
         }
@@ -329,8 +354,12 @@ int SDL_Init(Uint32 flags)
             g_kb_initialized = 1;
             memset(g_kb_configured, 0, sizeof(g_kb_configured));
             for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
+            {
                 ps3_sdl_keyboard_state_reset(&g_kb_prev[port]);
+                g_kb_mapping[port] = KB_MAPPING_101;
+            }
             g_mod_state = KMOD_NONE;
+            g_text_input_active = 1;
         }
     }
     if ((flags & (SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS)) &&
@@ -399,6 +428,21 @@ void SDL_PumpEvents(void)
 SDL_Keymod SDL_GetModState(void)
 {
     return g_mod_state;
+}
+
+void SDL_StartTextInput(void)
+{
+    g_text_input_active = 1;
+}
+
+void SDL_StopTextInput(void)
+{
+    g_text_input_active = 0;
+}
+
+void SDL_SetTextInputRect(const SDL_Rect* rect)
+{
+    (void)rect;
 }
 
 Uint32 SDL_GetMouseState(int* x, int* y)

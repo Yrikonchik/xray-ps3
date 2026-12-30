@@ -201,7 +201,8 @@ by month under [`log/`](log/) and should be searched on demand.
   **2,209,072 B** with the `ioMouse` backend is **hardware-verified** (snapshot
   `20261231-010145`): controller 3 presses / 3 releases / 18 holds plus 99
   mouse callbacks (buttons 513/514/515, moves, 33 wheel events), `PASS` +
-  receiver deactivate.
+  receiver deactivate. New package **2,209,584 B** adds keyboard text-input
+  conversion and logs `IR_OnTextInput`; console run pending.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -210,10 +211,9 @@ by month under [`log/`](log/) and should be searched on demand.
   against real `liblzo2`, including dictionary and 999 paths, clean under
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
-  (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context
-  and text-input translation, device/RSX renderer-module bring-up,
-  GameModule), full gameplay loop, physics, A-Life, scripting, and the rest of
-  the full-game subsystems.
+  (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
+  device/RSX renderer-module bring-up, GameModule), full gameplay loop,
+  physics, A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -283,9 +283,10 @@ small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard
-   and ioMouse mouse backends). Next slices are a real PPC64 big-endian Lua
-   interpreter/replacement and `CRenderDevice`/renderer-module bring-up (plus
-   the text-input backend).
+   and ioMouse mouse backends); keyboard text-input conversion is implemented
+   and awaits the rebuilt input-test run. Next slices are a real PPC64
+   big-endian Lua interpreter/replacement and `CRenderDevice`/renderer-module
+   bring-up.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core is implemented, host-tested and hardware-verified on
    `l01_escape` by `ps3_geom_test`; next steps are renderer/draw integration or

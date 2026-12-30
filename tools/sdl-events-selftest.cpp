@@ -113,6 +113,19 @@ void test_queue()
 
 
 
+
+void test_text_input_event()
+{
+    ps3_sdl_events_reset();
+    ps3_sdl_events_push_text("Az", 777);
+    SDL_Event out[4];
+    check(ps3_sdl_events_peep(out, 4, SDL_GETEVENT, SDL_TEXTINPUT, SDL_TEXTINPUT) == 1 &&
+              std::strcmp(out[0].text.text, "Az") == 0 &&
+              out[0].text.timestamp == 777,
+        "text input event carries text and timestamp");
+    ps3_sdl_events_push_text("", 778);
+    check(peek_count(SDL_TEXTINPUT, SDL_TEXTINPUT) == 0, "empty text input is ignored");
+}
 void test_mouse_mapping()
 {
     ps3_sdl_events_reset();
@@ -297,6 +310,7 @@ int main()
     test_pad_mapping();
     test_keyboard_mapping();
     test_mouse_mapping();
+    test_text_input_event();
     if (g_failures == 0)
         std::printf("-- all checks passed --\n");
     else
