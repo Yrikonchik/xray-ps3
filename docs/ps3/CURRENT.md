@@ -131,6 +131,8 @@ by month under [`log/`](log/) and should be searched on demand.
   to raw HID code type + input-char mode, and `SDL_PumpEvents()` diffs the
   `KbData` raw-key snapshot (codes are USB HID == SDL scancodes) plus
   `KbMkey` modifiers into `SDL_KEYDOWN/UP` events and `SDL_GetModState()`.
+  Keyboard backend is **hardware-verified** (snapshot `20261231-005223`):
+  26 key presses + 26 releases reached xrEngine `CInput` through `ioKb`.
   Still PS3-STUB: no mouse hardware backend, no text-input translation, no
   gyro/sensor event forwarding, no trigger rumble. Portable mapper/queue is
   covered by `tools/sdl-events-selftest.cpp` (56 checks, host + CI). `ps3_sdl_test` (92,976 B then) is **hardware-verified**
@@ -185,8 +187,10 @@ by month under [`log/`](log/) and should be searched on demand.
   controller_available=1`, receiver activate, 30 controller presses / 29
   releases / 267 holds, input type switched to `controller`, `input test
   finished: PASS`, receiver deactivate; 0 keyboard/mouse events then. Rebuilt
-  package **2,207,728 B** now includes the keyboard backend; console run
-  pending (USB keyboard optional).
+  package **2,207,728 B** with the keyboard backend is **hardware-verified**
+  (snapshot `20261231-005223`): controller 17 presses / 17 releases / 36 holds
+  plus **26 keyboard presses / 26 releases**, input type ended
+  `keyboard_mouse`, 0 mouse events, `PASS` + receiver deactivate.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -267,10 +271,10 @@ hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
-   hardware (CInput callbacks work end to end with the PS3 pad backend); the
-   ioKb keyboard backend is implemented and awaits the rebuilt input-test run.
-   Next slices are a real PPC64 big-endian Lua interpreter/replacement and
-   `CRenderDevice`/renderer-module bring-up (plus mouse/text-input backend).
+   hardware (CInput callbacks work end to end with the PS3 pad and ioKb
+   keyboard backends). Next slices are a real PPC64 big-endian Lua
+   interpreter/replacement and `CRenderDevice`/renderer-module bring-up (plus
+   the mouse/text-input backend).
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core is implemented, host-tested and hardware-verified on
    `l01_escape` by `ps3_geom_test`; next steps are renderer/draw integration or
