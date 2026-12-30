@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-30 (milestone 6 audio verified; tuning build uploaded). This is the short session entry point and the only
+Last updated: 2026-12-30 (milestone 6 tuning verified; right-stick fix uploaded). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -58,8 +58,19 @@ by month under [`log/`](log/) and should be searched on demand.
   - `ps3-demo` commit `d31bfd7`: ambient volume x0.6, flies volume x0.5, fog
     distance 2.0 -> 0.7 x extent (1.69 km) with fully-fogged bounding-sphere
     culling and a `past fog` log counter, plus DEMO.md entries 19/28/29.
-  Latest clean default-OFF package **998,512 B** (EBOOT 982,896 B) was built
-  and uploaded to `/dev_hdd0/packages`; it is **not yet hardware-verified**.
+  Hardware run 2026-12-30 (snapshot `20261230-200025`, 19,397 frames, exit 0)
+  verified the follow-up build: ambient plays logged `vol 0.60` and flies
+  `vol 0.15` (user liked the balance), the `0.7 x extent` fog logged
+  `near 143.8 m, far 1675.3 m` with `past fog` counters of 0-183 per report
+  and no popping, and the feeder reported `renders 19397, mixed blocks 93572,
+  feeder blocks 93698, feeder timeouts 0, max queue 128, ring underruns 282`
+  (down from 2416, 88 % lower; no audible gaps). User noted the volume values
+  are a personal preference; runtime per-category volume controls (slider or
+  pad combos) are parked in `IDEAS.md` for later.
+  Right-stick yaw inversion in the free/player camera (issue #14) is fixed in
+  `ps3-demo` commit `6ccda56`; latest clean default-OFF package **998,512 B**
+  (EBOOT 982,896 B) was rebuilt and uploaded to `/dev_hdd0/packages`, **not yet
+  hardware-verified**.
 - Demo visual fixes verified on hardware: left-handed X-Ray camera basis (map
   is no longer mirrored), model/tree/prop UVs (`mu_model_vert` `misc.xy / 2048`,
   no T/B alpha), world UVs normalized D3DCOLOR alpha fraction bytes by 255
@@ -131,13 +142,10 @@ All code issues from the 2026-12-24 repository review are addressed:
 ## Next step
 
 Milestone 6: run the latest uploaded `ps3_demo` package (**998,512 B**) on
-hardware and verify the follow-up tuning:
-1. weather ambient is quieter (x0.6) and static flies no longer overpower the
-   radio/music (flies volume 0.30 -> 0.15);
-2. closer fog at 0.7 x extent (near ~144 m, far ~1,675 m) and the `past fog`
-   culler do not show popping and improve frame rate a little;
-3. feeder stats on the same kind of long run show the 128-block mix queue and
-   one-block prefill remove the `ring underruns 2416` count / audible gaps.
-Record measured results in `docs/ps3/log/2026-12.md` and update this file when
-state or next step changes. Always append a dated entry for each completed
-step.
+hardware to verify the free/player camera right-stick yaw fix (stick right
+turns right, stick left turns left; issue #14). The previous tuning run is
+verified and recorded; residual feeder underruns (282 blocks, down from 2416)
+are low and inaudible in that run. Runtime per-category volume controls are
+parked in `IDEAS.md` for a future pass. Record measured results in
+`docs/ps3/log/2026-12.md` and update this file when state or next step changes.
+Always append a dated entry for each completed step.
