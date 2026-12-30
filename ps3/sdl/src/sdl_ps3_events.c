@@ -435,3 +435,19 @@ void ps3_sdl_events_emit_mouse_change(const Ps3SdlMouseState* prev,
         ps3_sdl_events_push(&event);
     }
 }
+
+void ps3_sdl_events_push_text(const char* text, Uint32 timestamp)
+{
+    if (text == NULL || text[0] == '\0')
+        return;
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_TEXTINPUT;
+    event.text.timestamp = timestamp;
+    size_t length = strlen(text);
+    if (length >= sizeof(event.text.text))
+        length = sizeof(event.text.text) - 1;
+    memcpy(event.text.text, text, length);
+    event.text.text[length] = 0;
+    ps3_sdl_events_push(&event);
+}

@@ -130,7 +130,7 @@ backend, creates its own `/dev_hdd0/tmp/xrtest/inputtest.ltx` tree, runs an
 `ps3_sdl_test` exercises the PS3 SDL event queue/gamecontroller, keyboard and
 mouse backend over `ioPad`/`ioKb`/`ioMouse`, display-mode queries and window
 state events for 10 s (logs to `/dev_hdd0/tmp/ps3_sdl_test.log`); the SDL stub
-still has no RSX/GL context, graphics surface or text-input translation.
+still has no RSX/GL context or graphics surface.
 `xrEngine` now compiles and links on PS3 (`xrEngine.a` + `xrScriptEngine.a`):
 the PS3 Externals build includes `xrLuaFix`, `xrLuabind`, the ImGui core and
 the real Theora portlib, with a PS3-STUB Lua C API (`ps3/lua/lua_ps3_stub.c`)

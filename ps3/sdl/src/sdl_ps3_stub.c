@@ -351,9 +351,6 @@ const char* SDL_GetCurrentVideoDriver(void) { return "ps3"; }
 
 int SDL_SetHint(const char* name, const char* value) { (void)name; (void)value; return 0; }
 const char* SDL_GetHint(const char* name) { (void)name; return NULL; }
-void SDL_StartTextInput(void) {}
-void SDL_StopTextInput(void) {}
-void SDL_SetTextInputRect(const SDL_Rect* rect) { (void)rect; }
 SDL_Window* SDL_GetKeyboardFocus(void) { return NULL; }
 SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode) { return (SDL_Keycode)scancode; }
 const char* SDL_GetKeyName(SDL_Keycode key) { (void)key; return ""; }

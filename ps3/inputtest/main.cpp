@@ -114,6 +114,7 @@ public:
     int keyboard_releases = 0;
     int mouse_events = 0;
     int mouse_wheels = 0;
+    int text_events = 0;
 
     void IR_OnActivate() override
     {
@@ -181,6 +182,11 @@ public:
         if (mouse_wheels <= 8)
             emit("[ps3] mouse: wheel %.3f %.3f\n", (double)x, (double)y);
     }
+    void IR_OnTextInput(pcstr text) override
+    {
+        ++text_events;
+        emit("[ps3] text: '%s'\n", text ? text : "");
+    }
 };
 } // namespace
 
@@ -219,6 +225,7 @@ int main()
     emit("[ps3] CInput constructed: joysticks=%d controller_available=%d\n",
         SDL_NumJoysticks(), pInput->IsControllerAvailable() ? 1 : 0);
     receiver.IR_Capture();
+    SDL_StartTextInput();
     emit("[ps3] receiver captured: current=%s\n",
         pInput->IsCurrentInputTypeController() ? "controller" : "keyboard_mouse");
 
@@ -230,11 +237,12 @@ int main()
     }
 
     const bool controller_ok = receiver.controller_presses > 0 && receiver.controller_releases > 0;
-    emit("[ps3] input summary: activations=%d deactivations=%d controller press=%d release=%d hold=%d attitude=%d keyboard=%d/%d mouse=%d wheel=%d type=%s\n",
+    emit("[ps3] input summary: activations=%d deactivations=%d controller press=%d release=%d hold=%d attitude=%d keyboard=%d/%d text=%d mouse=%d wheel=%d type=%s\n",
         receiver.activations, receiver.deactivations, receiver.controller_presses,
         receiver.controller_releases, receiver.controller_holds, receiver.controller_attitudes,
-        receiver.keyboard_presses, receiver.keyboard_releases, receiver.mouse_events,
-        receiver.mouse_wheels, pInput->IsCurrentInputTypeController() ? "controller" : "keyboard_mouse");
+        receiver.keyboard_presses, receiver.keyboard_releases, receiver.text_events,
+        receiver.mouse_events, receiver.mouse_wheels,
+        pInput->IsCurrentInputTypeController() ? "controller" : "keyboard_mouse");
     emit("[ps3] input test finished: %s\n", controller_ok ? "PASS" : "NO CONTROLLER EVENTS");
 
     receiver.IR_Release();
