@@ -857,11 +857,11 @@ void test_vertex_repack()
     check(vertices.size() == 2 && vertices[0].position[0] == 1.5f && vertices[0].position[1] == -2.0f
               && vertices[0].position[2] == 3.25f,
           "  the position is copied as floats");
-    // uv = (primary + fraction) * 32/32768
-    check(vertices.size() == 2 && std::fabs(vertices[0].uv[0] - (1024.0f + 255.0f) / 1024.0f) < 1e-6f,
-          "  the diffuse u adds the tangent alpha byte and scales by 1/1024");
-    check(vertices.size() == 2 && std::fabs(vertices[0].uv[1] - (-2048.0f + 128.0f) / 1024.0f) < 1e-6f,
-          "  the diffuse v adds the binormal alpha byte and scales by 1/1024");
+    // uv = (primary + alpha_byte / 255) * 32/32768 (D3DCOLOR alpha is normalized)
+    check(vertices.size() == 2 && std::fabs(vertices[0].uv[0] - (1024.0f + 255.0f / 255.0f) / 1024.0f) < 1e-6f,
+          "  the diffuse u adds the normalized tangent alpha fraction and scales by 1/1024");
+    check(vertices.size() == 2 && std::fabs(vertices[0].uv[1] - (-2048.0f + 128.0f / 255.0f) / 1024.0f) < 1e-6f,
+          "  the diffuse v adds the normalized binormal alpha fraction and scales by 1/1024");
     check(vertices.size() == 2 && vertices[1].uv[0] == -4.0f && vertices[1].uv[1] == 4.0f,
           "  a vertex without a fraction keeps the plain 1/1024 scale");
     check(vertices.size() == 2 && vertices[0].uv_lmap[0] == 0.0f && vertices[0].uv_lmap[1] == 0.0f,

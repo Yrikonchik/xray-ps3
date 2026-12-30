@@ -317,8 +317,8 @@ bool vertex_repack_stats(Reader& source, const Geometry& geom, UVStats& stats)
             const unsigned char* const at = stored.data() + std::size_t(i) * buffer.stride;
             const std::int16_t u = (std::int16_t)(unsigned(at[texcoord->offset]) | (unsigned(at[texcoord->offset + 1]) << 8));
             const std::int16_t v = (std::int16_t)(unsigned(at[texcoord->offset + 2]) | (unsigned(at[texcoord->offset + 3]) << 8));
-            const float fraction_u = tangent != nullptr ? float(at[tangent->offset + 3]) : 0.0f;
-            const float fraction_v = binormal != nullptr ? float(at[binormal->offset + 3]) : 0.0f;
+            const float fraction_u = tangent != nullptr ? float(at[tangent->offset + 3]) / 255.0f : 0.0f;
+            const float fraction_v = binormal != nullptr ? float(at[binormal->offset + 3]) / 255.0f : 0.0f;
             const float expected_u = (float(u) + fraction_u) * kDiffuseUVScale;
             const float expected_v = (float(v) + fraction_v) * kDiffuseUVScale;
 

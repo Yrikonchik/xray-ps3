@@ -50,9 +50,11 @@ constexpr std::uint32_t kFloatVertexStride = 28;
 static_assert(sizeof(FloatVertex) == kFloatVertexStride, "the vertex program binds 28 bytes per vertex");
 
 // The engine's 24-bit diffuse UV rule
-// (r1v_lmap_unpacked::operator=): the s16 texcoord is in units of 1/1024 of a
-// texture tile and its low 8 bits are the alpha bytes of the tangent and
-// binormal D3DCOLOR elements.
+// (r1v_lmap_unpacked::operator= and unpack_tc_base): the s16 texcoord is in
+// units of 1/1024 of a texture tile and the fractional bits are the alpha bytes
+// of the tangent and binormal D3DCOLOR elements, normalized 0..1 as the vertex
+// shader receives D3DCOLOR channels:
+//   uv = (tc + alpha_byte / 255.0) * 32 / 32768.
 constexpr float kDiffuseUVScale = 32.0f / 32768.0f;
 
 // The lightmap UV (s16_tc_lmap): tc1 is in units of 1/32768 of the page, and a
