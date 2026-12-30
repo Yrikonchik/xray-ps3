@@ -122,6 +122,9 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 Other targets built by the same configuration:
 `ps3_xrcore_link_test`, `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
 `ps3_tex_test`, `ps3_audio_test`, `ps3_audio_mix_test`, `ps3_sound_test`.
+`xrEngine` now also compiles to a static library on PS3 (`xrEngine.a` plus its
+`xrScriptEngine` dependency); linking/running it still needs a PPC64 Lua
+interpreter port, a real SDL window/input backend, and OpenAL/Theora.
 `ps3_audio_test` is a standalone PSL1GHT libaudio bring-up program (440 Hz
 stereo sine, logs to `/dev_hdd0/tmp/ps3_audio_test.log`); `ps3_audio_mix_test`
 resamples a 24 kHz mono PCM16 source through `PcmVoice`/`PcmRing` into the

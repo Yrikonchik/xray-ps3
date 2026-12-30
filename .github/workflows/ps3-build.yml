@@ -65,7 +65,7 @@ jobs:
           cmake --build build/ci-ps3 --target \
             ps3_xrcore_link_test ps3_rsx_clear_test ps3_fs_test ps3_geom_test \
             ps3_tex_test ps3_audio_test ps3_audio_mix_test ps3_sound_test \
-            -j"$(nproc)"
+            xrEngine -j"$(nproc)"
           if [ -f ps3/demo/main.cpp ]; then
             cmake --build build/ci-ps3 --target ps3_demo -j"$(nproc)"
           fi

@@ -19,6 +19,14 @@
 
 set(PS3_PLATFORM_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(PS3_COMPAT_INCLUDE "${PS3_PLATFORM_DIR}/platform/include")
+# LuaJIT has no PPC64 JIT/port, but xrEngine/xrScriptEngine headers include
+# lua.hpp and luabind declarations; expose the bundled LuaJIT C headers so the
+# engine can compile. Linking/scripting still needs a Lua interpreter port.
+include_directories(SYSTEM
+    "${PS3_PLATFORM_DIR}/../openxray/Externals"
+    "${PS3_PLATFORM_DIR}/../openxray/Externals/luabind"
+    "${PS3_PLATFORM_DIR}/../openxray/Externals/xrLuaFix"
+    "${PS3_PLATFORM_DIR}/../openxray/Externals/LuaJIT/src")
 
 # Optional debug screenshots for ps3_demo (default OFF). See README.md.
 # Triggers are a comma-separated list of frame:N, time:seconds, degree:degrees.
