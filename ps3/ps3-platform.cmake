@@ -6,22 +6,23 @@
 # $PS3DEV/portlibs is empty, so each library is either ported or stubbed here.
 #
 # Targets provided so far:
-#   SDL2::SDL2  - ps3/sdl  (PS3-STUB, the subset xrCore compiles against)
-#   LZO::LZO    - ps3/lzo  (PS3-STUB, always fails)
+#   SDL2::SDL2  - ps3/sdl  (PS3-STUB, the subset xrCore/xrEngine compiles
+#                 against; no real window/input backend yet)
+#   LZO::LZO    - ps3/lzo  (LZO1X-1/999 + dictionary-safe decompression)
 #   ps3audio    - ps3/audio (raw PCM sink over PSL1GHT libaudio)
-#   Ogg::Ogg, Vorbis::Vorbis, Vorbis::VorbisFile - ps3libraries portlibs
-#     under $PS3DEV/portlibs/ppu
-#
-# Still missing (configure fails on them today):
-#   OpenAL::OpenAL          - needed by xrEngine; xrSound uses the PS3 backend
+#   OpenAL::OpenAL - empty interface (xrSound uses the PS3 backend)
+#   Ogg::Ogg, Vorbis::Vorbis, Vorbis::VorbisFile, Theora::Theora -
+#     ps3libraries portlibs under $PS3DEV/portlibs/ppu
+#   xrLuaJIT    - ps3/lua (PS3-STUB Lua C API; see Externals/CMakeLists.txt)
+#   xrImGui, xrLuabind, xrLuaFix - bundled externals compiled for the PPU
 #
 # Every stub is marked "PS3-STUB:" in its source.
 
 set(PS3_PLATFORM_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(PS3_COMPAT_INCLUDE "${PS3_PLATFORM_DIR}/platform/include")
-# LuaJIT has no PPC64 JIT/port, but xrEngine/xrScriptEngine headers include
-# lua.hpp and luabind declarations; expose the bundled LuaJIT C headers so the
-# engine can compile. Linking/scripting still needs a Lua interpreter port.
+# LuaJIT has no PPC64 backend, so the engine links against the PS3-STUB Lua C
+# API in ps3/lua; expose the bundled LuaJIT/luabind headers for compile and
+# link (scripting still needs a real PPC64 big-endian Lua interpreter).
 include_directories(SYSTEM
     "${PS3_PLATFORM_DIR}/../openxray/Externals"
     "${PS3_PLATFORM_DIR}/../openxray/Externals/luabind"
@@ -54,6 +55,7 @@ add_compile_definitions(_POSIX_TIMERS _POSIX_MONOTONIC_CLOCK)
 # --- PS3-STUB: libc gaps ---------------------------------------------------
 # memory.h  - ppu newlib has none; xrCore/fastdelegate.h includes it
 # sys/mman.h + mmap/munmap - no file mapping on the PS3; emulated in RAM
+# sys/stat.h - adds lstat() (backed by stat() on the symlink-less PS3 FS)
 add_library(ps3compat STATIC
     "${PS3_PLATFORM_DIR}/platform/src/memory_info_ps3.c"
     "${PS3_PLATFORM_DIR}/platform/src/mman_ps3_stub.c"
@@ -170,11 +172,21 @@ add_library(ps3vorbisfile INTERFACE)
 target_link_libraries(ps3vorbisfile INTERFACE "${PS3_PORTLIBS_DIR}/lib/libvorbisfile.a" ps3vorbis)
 add_library(Vorbis::VorbisFile ALIAS ps3vorbisfile)
 
+# Theora is installed in the same ps3libraries portlibs tree as Ogg/Vorbis.
+if (NOT EXISTS "${PS3_PORTLIBS_DIR}/lib/libtheora.a")
+    message(FATAL_ERROR "PS3 portlibs library missing: ${PS3_PORTLIBS_DIR}/lib/libtheora.a")
+endif()
+if (NOT EXISTS "${PS3_PORTLIBS_DIR}/include/theora/theora.h")
+    message(FATAL_ERROR "PS3 portlibs header missing: ${PS3_PORTLIBS_DIR}/include/theora/theora.h")
+endif()
+
 add_library(ps3theora INTERFACE)
+target_include_directories(ps3theora INTERFACE "${PS3_PORTLIBS_DIR}/include")
+target_link_libraries(ps3theora INTERFACE "${PS3_PORTLIBS_DIR}/lib/libtheora.a" ps3ogg)
 add_library(Theora::Theora ALIAS ps3theora)
 
 message(STATUS "PS3 platform libraries: SDL2::SDL2, LZO::LZO, OpenAL::OpenAL (PS3-STUB); "
-               "Ogg/Vorbis from ${PS3_PORTLIBS_DIR}; Theora::Theora (empty stub)")
+               "Ogg/Vorbis/Theora from ${PS3_PORTLIBS_DIR}")
 
 # --- PS3 packaging ---------------------------------------------------------
 # Packages a PS3 executable the way PSL1GHT's ppu_rules does:
@@ -281,6 +293,57 @@ function(ps3_add_xrcore_link_test)
     )
 
     ps3_package_executable(ps3_xrcore_link_test "xrCore link test" "XRCORE001")
+endfunction()
+
+# --- xrEngine link smoke test ----------------------------------------------
+# Links the complete xrEngine + xrScriptEngine static libraries (whole-archive)
+# so every object must resolve against the PS3 platform stub set. Runtime only
+# exercises perlin noise, the empty event queue and the Lua C API stub; it does
+# not bring up the device or gameplay loop.
+function(ps3_add_engine_link_test)
+    if (NOT TARGET xrEngine OR NOT TARGET xrScriptEngine)
+        return()
+    endif()
+
+    add_executable(ps3_engine_link_test "${PS3_PLATFORM_DIR}/enginelink/main.cpp")
+
+    target_include_directories(ps3_engine_link_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/imgui"
+        "${XRAY_SOURCE_DIR}/Externals/OpenAutomate/inc"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    # Pull every member of both engine archives; the plain target entries that
+    # follow bring in their transitive link dependencies (and are harmless
+    # duplicates because all their symbols are already resolved).
+    target_link_libraries(ps3_engine_link_test PRIVATE
+        "-Wl,--whole-archive"
+        "$<TARGET_FILE:xrEngine>"
+        "$<TARGET_FILE:xrScriptEngine>"
+        "-Wl,--no-whole-archive"
+        xrEngine
+        xrScriptEngine
+        xrMiscMath
+        xrCore
+        ps3audio
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        Theora::Theora
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_engine_link_test "xrEngine link test" "XREngine1")
 endfunction()
 
 # --- RSX clear-screen test (milestone 3) -----------------------------------
@@ -587,6 +650,7 @@ function(ps3_add_sound_test)
 endfunction()
 
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
+cmake_language(DEFER CALL ps3_add_engine_link_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
 cmake_language(DEFER CALL ps3_add_geom_test)

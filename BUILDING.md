@@ -120,11 +120,18 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 ```
 
 Other targets built by the same configuration:
-`ps3_xrcore_link_test`, `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
-`ps3_tex_test`, `ps3_audio_test`, `ps3_audio_mix_test`, `ps3_sound_test`.
-`xrEngine` now also compiles to a static library on PS3 (`xrEngine.a` plus its
-`xrScriptEngine` dependency); linking/running it still needs a PPC64 Lua
-interpreter port, a real SDL window/input backend, and OpenAL/Theora.
+`ps3_xrcore_link_test`, `ps3_engine_link_test`, `ps3_rsx_clear_test`,
+`ps3_fs_test`, `ps3_geom_test`, `ps3_tex_test`, `ps3_audio_test`,
+`ps3_audio_mix_test`, `ps3_sound_test`.
+`xrEngine` now compiles and links on PS3 (`xrEngine.a` + `xrScriptEngine.a`):
+the PS3 Externals build includes `xrLuaFix`, `xrLuabind`, the ImGui core and
+the real Theora portlib, with a PS3-STUB Lua C API (`ps3/lua/lua_ps3_stub.c`)
+standing in for the unavailable PPC64 LuaJIT. `ps3_engine_link_test` links
+both engine archives whole-archive and logs to
+`/dev_hdd0/tmp/ps3_engine_link_test.log` (perlin noise, empty event queue and
+the Lua stub; no device/gameplay bring-up, and no Lua script runs yet). Running
+the real engine still needs a PPC64 big-endian Lua interpreter, a real SDL
+window/input/event backend, and `CRenderDevice`/renderer-module bring-up.
 `ps3_audio_test` is a standalone PSL1GHT libaudio bring-up program (440 Hz
 stereo sine, logs to `/dev_hdd0/tmp/ps3_audio_test.log`); `ps3_audio_mix_test`
 resamples a 24 kHz mono PCM16 source through `PcmVoice`/`PcmRing` into the
@@ -135,8 +142,8 @@ backend and plays an embedded synthetic Ogg Vorbis tone (log:
 
 On PS3, `xrSound` now builds with its own libaudio backend (`ps3audio`) and the
 installed Ogg/Vorbis portlibs. Building the entire OpenXRay game target is not
-expected to succeed yet: `xrEngine` still depends on unported libraries and is
-not part of the current milestone.
+expected to succeed yet: the full game still depends on unported subsystems
+(scripting interpreter, ODE physics, GameSpy, real SDL/renderer device path).
 
 ### 4. Rebuilding shaders (optional)
 

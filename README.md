@@ -70,8 +70,9 @@ What the demo does today:
 - Plays positional `level.snd_static` loops and weather `env_ambient` channels
   through the PS3 `xrSound` backend (dedicated libaudio feeder thread,
   128-block RAM mix queue, little-endian Ogg comment metadata).
-- Stubs: minimal SDL2, empty OpenAL/Theora interface targets (`xrSound` uses
-  the PS3 backend; Ogg/Vorbis are real ps3libraries portlibs), and the
+- Stubs: minimal SDL2, empty OpenAL interface target (`xrSound` uses the PS3
+  backend; Ogg/Vorbis/Theora and the ImGui core are real builds, and LuaJIT is
+  replaced by a PS3-STUB Lua C API that does not execute scripts yet), and the
   unported engine subsystems. The PS3 LZO implementation covers LZO1X-1/999
   compression and dictionary-safe decompression (the 999/dictionary compress
   APIs emit standard dictionary-independent LZO1X streams).
