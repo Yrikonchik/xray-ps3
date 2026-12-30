@@ -120,9 +120,13 @@ Replaced by: nothing - this is the final form of the upload.
 
 `ps3/demo/main.cpp`, `kLevelDirName` and `kDrawableTypes`.
 
-The level name is hardcoded to the first level of the game, and only the two
-visual types whose vertices are baked world space are drawn. MT7/MT11 (trees,
-model space + per-instance transforms) and MT1/MT6 (nodes) are skipped.
+The level name defaults to the first level of the game (`l01_escape`) and
+only the two visual types whose vertices are baked world space are drawn. A
+diagnostic CMake override `XRAY_PS3_DEMO_LEVEL` (default `l01_escape`) can
+build the demo for another level (e.g. `l08_yantar` to exercise an
+A8R8G8B8 level texture); the free-camera spawn stays the l01_escape coordinate.
+MT7/MT11 (trees, model space + per-instance transforms) and MT1/MT6 (nodes) are
+skipped.
 
 Cost: the demo is missing every tree in the level, which is most of the visual
 density of the Cordon.

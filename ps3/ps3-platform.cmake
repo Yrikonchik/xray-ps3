@@ -407,6 +407,9 @@ function(ps3_add_demo)
         return()
     endif()
 
+    set(XRAY_PS3_DEMO_LEVEL "l01_escape" CACHE STRING
+        "Level folder loaded by ps3_demo (diagnostic override; default l01_escape)")
+
     set(_ps3_demo_sources
         "${PS3_PLATFORM_DIR}/demo/main.cpp"
         "${PS3_PLATFORM_DIR}/demo/shaders/demo_shaders.c"
@@ -452,6 +455,9 @@ function(ps3_add_demo)
     )
 
     target_compile_options(ps3_demo PRIVATE -Wall)
+    target_compile_definitions(ps3_demo PRIVATE
+        "XRAY_PS3_DEMO_LEVEL=\"${XRAY_PS3_DEMO_LEVEL}\""
+    )
 
     if (XRAY_PS3_SCREENSHOTS)
         target_compile_definitions(ps3_demo PRIVATE

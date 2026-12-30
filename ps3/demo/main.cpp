@@ -566,8 +566,12 @@ const char* const kLogCandidates[] =
 
 const char* const kFsLtx = "/dev_hdd0/tmp/xrtest/fsgame.ltx";
 const char* const kCmdLine = "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx";
-/* PS3-DEMO: 3 - the level name is hardcoded. */
-const char* const kLevelDirName = "l01_escape";
+/* PS3-DEMO: 3 - the level name defaults to l01_escape; the diagnostic build
+ * option XRAY_PS3_DEMO_LEVEL can override it for a second-scene check. */
+#ifndef XRAY_PS3_DEMO_LEVEL
+#define XRAY_PS3_DEMO_LEVEL "l01_escape"
+#endif
+const char* const kLevelDirName = XRAY_PS3_DEMO_LEVEL;
 
 gcmContextData* g_context = nullptr;
 
