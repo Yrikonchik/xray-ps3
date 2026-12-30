@@ -100,13 +100,23 @@ by month under [`log/`](log/) and should be searched on demand.
   played around the camera; feeder `max queue 128, ring underruns 19`,
   `renders 1743, mix 10031, feeder 9897`, 0 target failures. Fog `0.7 x
   extent` for l08 (near 43.9 m, far 511.8 m) culled 33-367 draws/report.
-- Long-term `master` port progress: `xrEngine` now compiles to a static
-  library on PS3 (`xrEngine.a` + `xrScriptEngine.a`, 2026-12-30): the SDL2 stub
-  gained the `xrEngine` event/video/input/surface types and prototypes (no-op
-  PS3-STUB implementations), `CameraBase.h` avoids GCC 7 bitfield default
-  initializers, and the bundled LuaJIT/luabind headers are exposed for compile
-  only. Linking/running still needs a PPC64 Lua interpreter, a real SDL
-  window/input backend, and OpenAL/Theora.
+- Long-term `master` port progress: `xrEngine` now compiles **and links** on
+  PS3 (`xrEngine.a` 5,441,184 B + `xrScriptEngine.a` 1,607,152 B, 2026-12-30).
+  The SDL2 stub gained the `xrEngine` event/video/input/surface types and
+  prototypes (no-op PS3-STUB implementations), `CameraBase.h` avoids GCC 7
+  bitfield default initializers, and the bundled LuaJIT/luabind headers are
+  exposed. The PS3 Externals block now compiles `xrLuabind` (510,640 B),
+  `xrLuaFix` (139,978 B; `lstat` falls back to `stat`) and the ImGui core
+  (`xrImGui` 2,886,778 B, OpenGL3 backend skipped), and links
+  `Theora::Theora` against the real ps3libraries portlib. LuaJIT has no PPC64
+  backend, so `ps3/lua/lua_ps3_stub.c` supplies a small PS3-STUB Lua C API
+  (`xrLuaJIT` 55,108 B): state/stack calls are safe, chunk loading fails with
+  `LUA_ERRSYNTAX`, and **no Lua script executes yet**. `ps3/platform` now has
+  `lstat()`->`stat()`, failing `readlink`/`execvp`/`waitpid` stubs and a
+  `sys/stat.h` compat header. New whole-archive link smoke target
+  `ps3_engine_link_test` builds/packages (`ps3_engine_link_test.gnpdrm.pkg`
+  2,365,424 B; built, **not hardware-run yet**); it exercises perlin noise,
+  `Engine.OnFrame()` and the Lua C API stub. Added to PS3 CI target list.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -114,8 +124,9 @@ by month under [`log/`](log/) and should be searched on demand.
   (submodule `990fcfd49`). Host `tools/lzo-selftest.c` passes 662 round trips
   against real `liblzo2`, including dictionary and 999 paths, clean under
   Clang ASan/UBSan.
-- Still unported/stubbed on the long-term `master` port: `xrEngine` link/run
-  (Lua interpreter, real SDL backend, OpenAL/Theora), full gameplay loop,
+- Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
+  (real PPC64 big-endian Lua interpreter, real SDL window/input/event backend,
+  device/RSX renderer-module bring-up, GameModule), full gameplay loop,
   physics, A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
@@ -183,10 +194,10 @@ All code issues from the 2026-12-24 repository review are addressed:
 The `ps3-demo` finish line is complete and verified; no demo code bug or
 hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
-1. Continue `xrEngine` proper-port bring-up: it now compiles to `xrEngine.a` +
-   `xrScriptEngine.a` on PS3. Next slices are linking/running it: a PPC64 Lua
-   interpreter (or LuaJIT replacement), real SDL window/input/event backend,
-   and OpenAL/Theora handling.
+1. Continue `xrEngine` proper-port bring-up: it now compiles and links (link
+   smoke `ps3_engine_link_test` built, awaiting console run). Next slices are a
+   real PPC64 big-endian Lua interpreter/replacement, a real SDL
+   window/input/event backend, and `CRenderDevice`/renderer-module bring-up.
 2. Continue shared demo-independent engine work: sector/portal traversal
    (LZO1X-999/dictionary support is now implemented and host-tested).
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes

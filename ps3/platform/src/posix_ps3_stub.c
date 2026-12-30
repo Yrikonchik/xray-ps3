@@ -7,7 +7,9 @@
  *   clock_gettime  real: CLOCK_MONOTONIC from the PowerPC timebase,
  *                       CLOCK_REALTIME from sysGetCurrentTime()
  *   sysconf        real page size / PPU hardware thread count, -1 otherwise
- *   symlink        always fails: the PS3 XMB filesystem has no symlinks
+ *   lstat          falls back to stat: the PS3 XMB filesystem has no symlinks
+ *   symlink/readlink  always fail: the PS3 XMB filesystem has no symlinks
+ *   execvp/waitpid there is no process execution on the PS3
  *   geteuid/pwuid  there are no user accounts on the PS3; report a single
  *                  fixed user so xrCore's log banner has something to print
  */
@@ -17,7 +19,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
 #include <sys/systime.h>
+#include <sys/wait.h>
 
 /* The Cell PPU page size and the number of PPU hardware threads user code can
  * use; both are fixed by the hardware. */
@@ -107,6 +111,44 @@ int symlink(const char* target, const char* link_path)
 
     /* PS3-STUB: no symlink support on the PS3 filesystem. */
     errno = EPERM;
+    return -1;
+}
+
+int lstat(const char* path, struct stat* buf)
+{
+    /* PS3: no symlinks exist on the console filesystem. */
+    return stat(path, buf);
+}
+
+ssize_t readlink(const char* path, char* buf, size_t buflen)
+{
+    (void)path;
+    (void)buf;
+    (void)buflen;
+
+    /* PS3-STUB: no symlink support on the PS3 filesystem. */
+    errno = EPERM;
+    return -1;
+}
+
+int execvp(const char* file, char* const argv[])
+{
+    (void)file;
+    (void)argv;
+
+    /* PS3-STUB: there is no process execution on the PS3. */
+    errno = EPERM;
+    return -1;
+}
+
+pid_t waitpid(pid_t pid, int* status, int options)
+{
+    (void)pid;
+    (void)status;
+    (void)options;
+
+    /* PS3-STUB: there are no child processes to wait for. */
+    errno = ECHILD;
     return -1;
 }
 
