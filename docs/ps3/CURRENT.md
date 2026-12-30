@@ -86,6 +86,17 @@ by month under [`log/`](log/) and should be searched on demand.
   is no longer mirrored), model/tree/prop UVs (`mu_model_vert` `misc.xy / 2048`,
   no T/B alpha), world UVs normalized D3DCOLOR alpha fraction bytes by 255
   (signs, railway road, wagons and wall corners confirmed good).
+- Second-scene console check (2026-12-30, snapshot `20261230-214015`): the
+  diagnostic `l08_yantar` package (998,448 B, `XRAY_PS3_DEMO_LEVEL=l08_yantar`)
+  loaded and rendered the level for **1,743 frames**, exit **0**. The
+  uncompressed texture path worked on hardware: `texture 51: A8R8G8B8 128x128,
+  8 mips, pitch 512, det\det_gayka.dds` uploaded, and the summary was **278
+  uploaded for 394 shader entries, 92,579 KiB, 0 missing, 0 unmapped, 0
+  unreadable, 0 too big, 8 alpha cut-out** in 7,311 ms. l08_yantar has no
+  `level.snd_static` (logged as not found); weather ambient loaded 30/30 and
+  played around the camera; feeder `max queue 128, ring underruns 19`,
+  `renders 1743, mix 10031, feeder 9897`, 0 target failures. Fog `0.7 x
+  extent` for l08 (near 43.9 m, far 511.8 m) culled 33-367 draws/report.
 - Long-term `master` port progress: `xrEngine` now compiles to a static
   library on PS3 (`xrEngine.a` + `xrScriptEngine.a`, 2026-12-30): the SDL2 stub
   gained the `xrEngine` event/video/input/surface types and prototypes (no-op
@@ -163,19 +174,17 @@ All code issues from the 2026-12-24 repository review are addressed:
 The `ps3-demo` finish line is complete and verified; no demo code bug or
 hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
-1. Run the uploaded second-scene diagnostic package
-   `/dev_hdd0/packages/ps3_demo_l08_yantar.gnpdrm.pkg` (998,448 B, built with
-   `-DXRAY_PS3_DEMO_LEVEL=l08_yantar`) on hardware and fetch the log to verify
-   the real A8R8G8B8 texture path (`textures\det\det_gayka.dds`) uploads and
-   renders; restore the `ps3_demo.gnpdrm.pkg` l01_escape package after the test.
-2. Continue `xrEngine` proper-port bring-up: it now compiles to `xrEngine.a` +
+1. Continue `xrEngine` proper-port bring-up: it now compiles to `xrEngine.a` +
    `xrScriptEngine.a` on PS3. Next slices are linking/running it: a PPC64 Lua
    interpreter (or LuaJIT replacement), real SDL window/input/event backend,
    and OpenAL/Theora handling.
-3. Continue shared demo-independent engine work: sector/portal traversal or
+2. Continue shared demo-independent engine work: sector/portal traversal or
    complete the LZO archiver (LZO1X-999/dictionary) in `ps3/lzo`.
-4. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
+3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
    such as raising the tree bake budget need an explicit maintainer decision.
+4. Toolchain hosting and the second-scene uncompressed-texture check are now
+   complete (hosted `ps3dev-nightly-2026-06-16` release asset; l08_yantar
+   A8R8G8B8 upload verified).
 Runtime per-category volume controls and runtime fog/draw/culling distance
 controls remain parked in `IDEAS.md` for a future pass by user request. Record
 measured results in `docs/ps3/log/2026-12.md` and update this file when state
