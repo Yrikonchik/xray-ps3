@@ -357,6 +357,49 @@ function(ps3_add_engine_link_test)
     ps3_package_executable(ps3_engine_link_test "xrEngine link test" "XREngine1")
 endfunction()
 
+# --- xrEngine CInput runtime smoke test ------------------------------------
+# Compiles/links the real xrEngine CInput object path with our SDL event/Pad
+# backend and exercises it for 8 s; logs IR_OnController*/keyboard/mouse
+# callbacks to /dev_hdd0/tmp/ps3_input_test.log.
+function(ps3_add_input_test)
+    if (NOT TARGET xrEngine OR NOT TARGET xrScriptEngine)
+        return()
+    endif()
+
+    add_executable(ps3_input_test "${PS3_PLATFORM_DIR}/inputtest/main.cpp")
+
+    target_include_directories(ps3_input_test PRIVATE
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/imgui"
+        "${XRAY_SOURCE_DIR}/Externals/OpenAutomate/inc"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_input_test PRIVATE
+        xrEngine
+        xrScriptEngine
+        xrMiscMath
+        xrCore
+        ps3audio
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        Theora::Theora
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_input_test "xrEngine input test" "INPUTTST1")
+endfunction()
+
 # --- SDL2 event/input backend smoke test -----------------------------------
 # Exercises SDL_Init(GAMECONTROLLER), SDL_PumpEvents and controller events from
 # the PSL1GHT pad backend. Logs events for 10 s; no RSX/xrCore involved.
@@ -683,6 +726,7 @@ endfunction()
 
 cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_engine_link_test)
+cmake_language(DEFER CALL ps3_add_input_test)
 cmake_language(DEFER CALL ps3_add_sdl_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)
