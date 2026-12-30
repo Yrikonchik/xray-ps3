@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-30 (milestone 6 tuning verified; right-stick fix uploaded). This is the short session entry point and the only
+Last updated: 2026-12-30 (milestone 6 tuning and right-stick fix verified). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -68,9 +68,13 @@ by month under [`log/`](log/) and should be searched on demand.
   are a personal preference; runtime per-category volume controls (slider or
   pad combos) are parked in `IDEAS.md` for later.
   Right-stick yaw inversion in the free/player camera (issue #14) is fixed in
-  `ps3-demo` commit `6ccda56`; latest clean default-OFF package **998,512 B**
-  (EBOOT 982,896 B) was rebuilt and uploaded to `/dev_hdd0/packages`, **not yet
-  hardware-verified**.
+  `ps3-demo` commit `6ccda56` and hardware-verified in a later run (snapshot
+  `20261230-201615`, remote mtime `20261230180837`, 2,296 frames, exit 0,
+  `max queue 128`, `ring underruns 19`; user confirmed stick-left/right now
+  turns naturally). The same package **998,512 B** (EBOOT 982,896 B) is on
+  `/dev_hdd0/packages`. User also asked to park runtime fog/draw/culling
+  distance controls (performance vs render-distance option) alongside the
+  volume controls in `IDEAS.md` for a future pass.
 - Demo visual fixes verified on hardware: left-handed X-Ray camera basis (map
   is no longer mirrored), model/tree/prop UVs (`mu_model_vert` `misc.xy / 2048`,
   no T/B alpha), world UVs normalized D3DCOLOR alpha fraction bytes by 255
@@ -141,11 +145,13 @@ All code issues from the 2026-12-24 repository review are addressed:
 
 ## Next step
 
-Milestone 6: run the latest uploaded `ps3_demo` package (**998,512 B**) on
-hardware to verify the free/player camera right-stick yaw fix (stick right
-turns right, stick left turns left; issue #14). The previous tuning run is
-verified and recorded; residual feeder underruns (282 blocks, down from 2416)
-are low and inaudible in that run. Runtime per-category volume controls are
-parked in `IDEAS.md` for a future pass. Record measured results in
-`docs/ps3/log/2026-12.md` and update this file when state or next step changes.
-Always append a dated entry for each completed step.
+Milestone 6 demo verification is current: audio balance, fog/culling distance,
+128-block feeder queue and the free-camera right-stick yaw fix are all verified
+on hardware. No code bug or hardware check is pending; residual feeder
+underruns were 19 blocks in the short right-stick run (282 in the longer tuning
+run). Runtime per-category volume controls and runtime fog/draw/culling
+distance controls (performance vs render-distance option) are parked in
+`IDEAS.md` for a future pass by user request. Next session can pick the next
+milestone 6 polish/closeout item or move to the remaining long-term port scope.
+Record measured results in `docs/ps3/log/2026-12.md` and update this file when
+state or next step changes. Always append a dated entry for each completed step.
