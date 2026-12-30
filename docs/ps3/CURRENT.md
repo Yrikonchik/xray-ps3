@@ -128,10 +128,15 @@ by month under [`log/`](log/) and should be searched on demand.
   Triangle->Y, sticks/triggers, D-pad/L1/R1/L2/R2/L3/R3/Select/Start),
   controller open/axis/rumble and sensor-mode calls. Still PS3-STUB: no real
   window/video-mode API, no keyboard/mouse hardware backend, no gyro/sensor
-  event forwarding, no trigger rumble. New `ps3_sdl_test` package
-  (92,976 B; 10 s pad event log to `/dev_hdd0/tmp/ps3_sdl_test.log`) is built
-  and **hardware run pending**; portable mapper/queue covered by
-  `tools/sdl-events-selftest.cpp` (host + CI).
+  event forwarding, no trigger rumble. Portable mapper/queue is covered by
+  `tools/sdl-events-selftest.cpp` (49 checks, host + CI). `ps3_sdl_test`
+  (92,976 B, 10 s pad event log) is **hardware-verified** (snapshot
+  `20261230-231520`): `SDL_Init(GAMECONTROLLER)=0`, `SDL_NumJoysticks()=7`,
+  controller opened, **491 events** (413 axis, 77 button, 1 device added) with
+  stick extrema -32768/32767, L2/R2 32767/0, and A/B/X/Y, D-pad, L1/R1, L2/R2,
+  L3/R3, Select/Start all seen. Observed slots 6 at init and 0 added on the
+  first pump (`controllers=2`), with all events on slot 0's instance 2 —
+  revisit pad-slot enumeration if duplicate handles matter.
 - LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
   the `_dict` compression entry points (emitting standard dictionary-
   independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
@@ -210,12 +215,12 @@ All code issues from the 2026-12-24 repository review are addressed:
 The `ps3-demo` finish line is complete and verified; no demo code bug or
 hardware check is pending. Continue on the long-term proper port (`master`) as
 small slices. Candidate next slices (pick one, split if large):
-1. Continue `xrEngine` proper-port bring-up: it now compiles and links, and the
-   `ps3_engine_link_test` smoke run passes on hardware; the SDL event queue and
-   pad/gamecontroller backend is implemented and awaiting its `ps3_sdl_test`
-   console run. Next slices are a real PPC64 big-endian Lua
-   interpreter/replacement, the real SDL window/display-mode API (plus
-   keyboard/mouse), and `CRenderDevice`/renderer-module bring-up.
+1. Continue `xrEngine` proper-port bring-up: it now compiles and links, the
+   `ps3_engine_link_test` smoke run passes on hardware, and the SDL event queue
+   and pad/gamecontroller backend passed its `ps3_sdl_test` console run. Next
+   slices are a real PPC64 big-endian Lua interpreter/replacement, the real
+   SDL window/display-mode API (plus keyboard/mouse), and
+   `CRenderDevice`/renderer-module bring-up.
 2. Continue shared demo-independent engine work: sector/portal traversal
    (LZO1X-999/dictionary support is now implemented and host-tested).
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
