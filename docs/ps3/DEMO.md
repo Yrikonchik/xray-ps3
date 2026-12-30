@@ -870,3 +870,34 @@ cannot be ORed into one mask.
 Replaced by: the ported engine player/camera controller, input bindings,
 terrain/actor eye height and collision (`CLevel`/`CCameraManager`) once those
 subsystems are ported.
+
+## 28. Demo audio, camera handedness and model/world UV corrections
+
+- **Audio (`xrSound` in the demo)**: `ps3_demo` links the real `xrSound`
+  backend and pumps it from the render loop. `level.snd_static` positional
+  sounds start looped (ActiveTime evaluated at the weather preset's 09:00;
+  pause/play windows are ignored and logged). Weather `env_ambient` channels
+  are loaded from `config\system.ltx` (fallback `[sounds_random]` if present)
+  and played around the camera with the engine's min/max distance and
+  `sound_period`/`period0..3` schedule; level music tracks and ambient particle
+  effects are not ported. The backend has a dedicated libaudio feeder thread
+  with a 64-block RAM mix queue, and parses the game's binary little-endian
+  Ogg comment metadata for per-sound distance/volume.
+- **Camera handedness**: X-Ray's world is DirectX left-handed. `mat4_look_at`,
+  `camera_basis` and free-camera strafe use `right = cross(up, forward)` and
+  the matching up/strafe basis; previously the opposite cross product mirrored
+  the whole level left/right.
+- **UV rules**: world-space `r1v_lmap`/`r1v_vert` vertices decode tangent and
+  binormal D3DCOLOR alpha as a normalized `0..1` fraction
+  (`(tc + alpha/255) * 32/32768`); instanced model vertices
+  (`mu_model_vert`, TEXCOORD0 SHORT4) use `misc.xy / 2048` with no
+  tangent/binormal alpha fraction, matching the engine's `tree.vs` consts.
+
+Cost: positional static sounds only exist at their level spots; weather
+ambient channels are the only always-around-the-player audio. Feeder ring
+underruns were observed in a long run (1022 blocks) when the main thread could
+not mix ahead fast enough (new emitters also prefill synchronously); increase
+the queue or move prefill off the render thread if it becomes audible.
+
+Replaced by: the engine's sound scene/level sound manager and music/ambient
+systems once `xrGame`/`xrEngine` are ported.
