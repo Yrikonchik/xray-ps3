@@ -70,10 +70,11 @@ What the demo does today:
 - Plays positional `level.snd_static` loops and weather `env_ambient` channels
   through the PS3 `xrSound` backend (dedicated libaudio feeder thread,
   128-block RAM mix queue, little-endian Ogg comment metadata).
-- Stubs: minimal SDL2, LZO1X-1 compressor/decompressor (LZO 999 and dictionary
-  forms are still stubs), empty OpenAL/Theora interface targets (`xrSound`
-  uses the PS3 backend; Ogg/Vorbis are real ps3libraries portlibs), and the
-  unported engine subsystems.
+- Stubs: minimal SDL2, empty OpenAL/Theora interface targets (`xrSound` uses
+  the PS3 backend; Ogg/Vorbis are real ps3libraries portlibs), and the
+  unported engine subsystems. The PS3 LZO implementation covers LZO1X-1/999
+  compression and dictionary-safe decompression (the 999/dictionary compress
+  APIs emit standard dictionary-independent LZO1X streams).
 
 Branch note: `master` is the proper port branch (shared work), while the latest
 demo work is on `ps3-demo`. Both branches use the same `openxray` submodule

@@ -6,10 +6,11 @@
  * that follows a match is packed into the low two bits of the last offset byte
  * (which is why the match tail reads ip[-2] & 3).
  *
- * Only decompression is implemented. The engine only compresses on the PC
- * (utils/xrCompress) and, on the PS3, only reads: .db archive entries
- * (CLocatorAPI::file_from_archive -> rtc_decompress) and savegames. The
- * compress entry points stay stubs in lzo_ps3_stub.c.
+ * lzo1x_decompress() handles plain LZO1X streams and
+ * lzo1x_decompress_dict_safe() handles dictionary streams by decoding into a
+ * temporary [dict][output] layout so back-references can reach into the
+ * dictionary; the engine reads .db archives/savegames and LZO-compressed
+ * network updates.
  *
  * Every read and write is bounds checked, so a truncated or corrupt stream
  * returns an LZO_E_* code instead of walking off the buffer.
@@ -20,6 +21,9 @@
  */
 #include <lzo/lzo1x.h>
 
+#include <stdlib.h>
+#include <string.h>
+
 #define HAVE_IP(n) ((size_t)(ip_end - ip) >= (size_t)(n))
 #define HAVE_OP(n) ((size_t)(op_end - op) >= (size_t)(n))
 
@@ -28,31 +32,24 @@
 #define NEED_OP(n) \
     do { if (!HAVE_OP(n)) { err = LZO_E_OUTPUT_OVERRUN; goto done; } } while (0)
 #define TEST_LB(m) \
-    do { if ((m) < dst) { err = LZO_E_LOOKBEHIND_OVERRUN; goto done; } } while (0)
+    do { if ((m) < lb_start) { err = LZO_E_LOOKBEHIND_OVERRUN; goto done; } } while (0)
 
-int lzo1x_decompress(const lzo_bytep src, lzo_uint src_len,
-                     lzo_bytep dst, lzo_uintp dst_len,
-                     lzo_voidp wrkmem /* NOT USED */)
+static int lzo1x_decompress_core(const unsigned char* src, lzo_uint src_len,
+                                 unsigned char* dst, lzo_uint dst_cap,
+                                 const unsigned char* lb_start,
+                                 lzo_uint* out_len, lzo_voidp wrkmem)
 {
     const unsigned char* ip = src;
     const unsigned char* const ip_end = src + src_len;
     unsigned char* op = dst;
-    unsigned char* const op_end = dst + *dst_len;
+    unsigned char* const op_end = dst + dst_cap;
     const unsigned char* m_pos;
     lzo_uint t;
     int err = LZO_E_OK;
 
     (void)wrkmem;
 
-    if (src == 0 || dst == 0 || dst_len == 0)
-        return LZO_E_ERROR;
-
-    /* A LZO1X stream is at least the 3-byte end marker. */
-    if (src_len < 3)
-    {
-        *dst_len = 0;
-        return LZO_E_INPUT_OVERRUN;
-    }
+    *out_len = 0;
 
     if (*ip > 17)
     {
@@ -223,11 +220,73 @@ match_next:
     }
 
 eof_found:
-    *dst_len = (lzo_uint)(op - dst);
+    *out_len = (lzo_uint)(op - dst);
     return (ip == ip_end) ? LZO_E_OK
          : (ip < ip_end ? LZO_E_INPUT_NOT_CONSUMED : LZO_E_INPUT_OVERRUN);
 
 done:
-    *dst_len = (lzo_uint)(op - dst);
+    *out_len = (lzo_uint)(op - dst);
     return err;
+}
+
+int lzo1x_decompress(const lzo_bytep src, lzo_uint src_len,
+                     lzo_bytep dst, lzo_uintp dst_len,
+                     lzo_voidp wrkmem /* NOT USED */)
+{
+    if (src == 0 || dst == 0 || dst_len == 0)
+        return LZO_E_ERROR;
+
+    /* A LZO1X stream is at least the 3-byte end marker. */
+    if (src_len < 3)
+    {
+        *dst_len = 0;
+        return LZO_E_INPUT_OVERRUN;
+    }
+
+    lzo_uint produced = 0;
+    const int result = lzo1x_decompress_core(src, src_len, dst, *dst_len,
+        dst, &produced, wrkmem);
+    *dst_len = produced;
+    return result;
+}
+
+/* LZO dictionary streams are ordinary LZO1X streams whose back-references
+ * may reach before the start of the output into `dict`. Decode in a temp
+ * buffer laid out as [dict][output] so the existing pointer-based decoder
+ * can follow those references with the same bounds checks. */
+int lzo1x_decompress_dict_safe(const lzo_bytep src, lzo_uint src_len,
+                               lzo_bytep dst, lzo_uintp dst_len,
+                               lzo_voidp wrkmem /* NOT USED */,
+                               const lzo_bytep dict, lzo_uint dict_len)
+{
+    if (src == 0 || dst == 0 || dst_len == 0)
+        return LZO_E_ERROR;
+
+    if (src_len < 3)
+    {
+        *dst_len = 0;
+        return LZO_E_INPUT_OVERRUN;
+    }
+
+    if (dict == 0 || dict_len == 0)
+        return lzo1x_decompress(src, src_len, dst, dst_len, wrkmem);
+
+    const size_t cap = (size_t)*dst_len;
+    const size_t prefix = (size_t)dict_len;
+    if (prefix > ((size_t)-1) - cap)
+        return LZO_E_ERROR;
+
+    unsigned char* work = (unsigned char*)malloc(prefix + cap);
+    if (work == 0)
+        return LZO_E_OUT_OF_MEMORY;
+    memcpy(work, dict, prefix);
+
+    lzo_uint produced = 0;
+    const int result = lzo1x_decompress_core(src, src_len, work + prefix, (lzo_uint)cap,
+        work, &produced, wrkmem);
+    if (result == LZO_E_OK && produced != 0)
+        memcpy(dst, work + prefix, produced);
+    *dst_len = produced;
+    free(work);
+    return result;
 }

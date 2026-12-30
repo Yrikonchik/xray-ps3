@@ -15,14 +15,21 @@
  *
  * Build (liblzo2.so.2 is present on the host, no -devel package needed; the
  * reference prototypes are declared by hand because the host lib uses
- * unsigned long for lzo_uint while our PS3 header uses unsigned int):
+ * unsigned long for lzo_uint while our PS3 header uses unsigned int). The
+ * PS3 source files are compiled separately with their public entry points
+ * renamed to ps3_* so they do not collide with liblzo2's symbols:
  *
  *   cc -O2 -Wall -Wextra -Ips3/lzo/include \
  *      -Dlzo1x_decompress=ps3_lzo1x_decompress \
+ *      -Dlzo1x_decompress_dict_safe=ps3_lzo1x_decompress_dict_safe \
+ *      -c ps3/lzo/src/lzo1x_decompress.c -o /tmp/lzo-decompress.o
+ *   cc -O2 -Wall -Wextra -Ips3/lzo/include \
  *      -Dlzo1x_1_compress=ps3_lzo1x_1_compress \
- *      tools/lzo-selftest.c ps3/lzo/src/lzo1x_decompress.c \
- *      ps3/lzo/src/lzo1x_compress.c \
- *      -Wl,-l:liblzo2.so.2 -o /tmp/opencode/lzo-selftest
+ *      -Dlzo1x_999_compress=ps3_lzo1x_999_compress \
+ *      -Dlzo1x_999_compress_dict=ps3_lzo1x_999_compress_dict \
+ *      -c ps3/lzo/src/lzo1x_compress.c -o /tmp/lzo-compress.o
+ *   cc -O2 -Wall -Wextra tools/lzo-selftest.c /tmp/lzo-decompress.o \
+ *      /tmp/lzo-compress.o -Wl,-l:liblzo2.so.2 -o /tmp/opencode/lzo-selftest
  *   /tmp/opencode/lzo-selftest
  */
 #include <stdio.h>
@@ -36,14 +43,28 @@ extern int ps3_lzo1x_decompress(const unsigned char* src, unsigned int src_len,
                                 unsigned char* dst, unsigned int* dst_len, void* wrkmem);
 extern int ps3_lzo1x_1_compress(const unsigned char* src, unsigned int src_len,
                                 unsigned char* dst, unsigned int* dst_len, void* wrkmem);
+extern int ps3_lzo1x_999_compress(const unsigned char* src, unsigned int src_len,
+                                  unsigned char* dst, unsigned int* dst_len, void* wrkmem);
+extern int ps3_lzo1x_999_compress_dict(const unsigned char* src, unsigned int src_len,
+                                       unsigned char* dst, unsigned int* dst_len, void* wrkmem,
+                                       const unsigned char* dict, unsigned int dict_len);
+extern int ps3_lzo1x_decompress_dict_safe(const unsigned char* src, unsigned int src_len,
+                                          unsigned char* dst, unsigned int* dst_len, void* wrkmem,
+                                          const unsigned char* dict, unsigned int dict_len);
 
 /* Reference implementation (host liblzo2, LP64 types). */
 extern int lzo1x_1_compress(const unsigned char* src, unsigned long src_len,
                             unsigned char* dst, unsigned long* dst_len, void* wrkmem);
 extern int lzo1x_999_compress(const unsigned char* src, unsigned long src_len,
                               unsigned char* dst, unsigned long* dst_len, void* wrkmem);
+extern int lzo1x_999_compress_dict(const unsigned char* src, unsigned long src_len,
+                                   unsigned char* dst, unsigned long* dst_len, void* wrkmem,
+                                   const unsigned char* dict, unsigned long dict_len);
 extern int lzo1x_decompress_safe(const unsigned char* src, unsigned long src_len,
                                  unsigned char* dst, unsigned long* dst_len, void* wrkmem);
+extern int lzo1x_decompress_dict_safe(const unsigned char* src, unsigned long src_len,
+                                      unsigned char* dst, unsigned long* dst_len, void* wrkmem,
+                                      const unsigned char* dict, unsigned long dict_len);
 
 #define LZO_E_OK 0
 
@@ -211,7 +232,7 @@ static void roundtrip(const char* pattern, const unsigned char* data, size_t siz
 /* Compress with ours, decompress with the reference (and with ours), compare.
  * Returns the compressed size, or 0 when the case failed before producing one. */
 static unsigned int roundtrip_ours(const char* pattern, const unsigned char* data, size_t size,
-                                   void* wrkmem)
+                                   void* wrkmem, int use_999)
 {
     const size_t cap = size + size / 16 + 64 + 3;
     const size_t guard = 32;
@@ -228,7 +249,9 @@ static unsigned int roundtrip_ours(const char* pattern, const unsigned char* dat
     memset(compressed + cap, 0xA5, guard);
 
     unsigned int clen = (unsigned int)cap;
-    const int rc = ps3_lzo1x_1_compress(data, (unsigned int)size, compressed, &clen, wrkmem);
+    const int rc = use_999
+        ? ps3_lzo1x_999_compress(data, (unsigned int)size, compressed, &clen, wrkmem)
+        : ps3_lzo1x_1_compress(data, (unsigned int)size, compressed, &clen, wrkmem);
     ++g_cases;
     if (rc != LZO_E_OK)
     {
@@ -315,6 +338,91 @@ static void check_ratio(const char* pattern, size_t size, unsigned int compresse
     }
 }
 
+
+/* Dictionary streams: liblzo2 compresses with a dictionary (which may create
+ * back-references before dst), our dictionary-safe decoder must decode it.
+ * Also ours compresses with the dict API and both decoders must accept the
+ * self-contained stream. */
+static void dict_roundtrip(const unsigned char* data, size_t size,
+                           const unsigned char* dict, size_t dict_len, void* wrkmem)
+{
+    const size_t cap = size + size / 16 + 64 + 3;
+    unsigned char* compressed = (unsigned char*)malloc(cap);
+    unsigned char* out = (unsigned char*)malloc(size);
+    if (!compressed || !out)
+    {
+        printf("FAIL out of memory\n");
+        ++g_failures;
+        free(compressed);
+        free(out);
+        return;
+    }
+
+    unsigned long clen = (unsigned long)cap;
+    int rc = lzo1x_999_compress_dict(data, (unsigned long)size, compressed, &clen,
+        wrkmem, dict, (unsigned long)dict_len);
+    ++g_cases;
+    if (rc != LZO_E_OK)
+    {
+        char detail[64];
+        snprintf(detail, sizeof detail, "reference dict compress returned %d", rc);
+        fail("dict: ref compress", "dict", size, detail);
+        free(compressed);
+        free(out);
+        return;
+    }
+
+    lzo_uint out_len = (lzo_uint)size;
+    int r = ps3_lzo1x_decompress_dict_safe(compressed, (lzo_uint)clen, out, &out_len,
+        NULL, dict, (lzo_uint)dict_len);
+    ++g_cases;
+    if (r != LZO_E_OK || out_len != size || memcmp(out, data, size) != 0)
+    {
+        char detail[96];
+        snprintf(detail, sizeof detail, "rc=%d len=%lu/%lu", r, (unsigned long)out_len,
+            (unsigned long)size);
+        fail("dict: ours decompress ref", "dict", size, detail);
+    }
+
+    unsigned int olen = (unsigned int)cap;
+    rc = ps3_lzo1x_999_compress_dict(data, (unsigned int)size, compressed, &olen,
+        wrkmem, dict, (unsigned int)dict_len);
+    ++g_cases;
+    if (rc != LZO_E_OK)
+    {
+        char detail[64];
+        snprintf(detail, sizeof detail, "our dict compress returned %d", rc);
+        fail("dict: our compress", "dict", size, detail);
+        free(compressed);
+        free(out);
+        return;
+    }
+
+    /* Our stream is dictionary-independent: both reference decoders accept it. */
+    unsigned long ref_len = (unsigned long)size;
+    r = lzo1x_decompress_safe(compressed, (unsigned long)olen, out, &ref_len, NULL);
+    ++g_cases;
+    if (r != LZO_E_OK || ref_len != size || memcmp(out, data, size) != 0)
+        fail("dict: ref plain decompress ours", "dict", size, "mismatch");
+
+    ref_len = (unsigned long)size;
+    r = lzo1x_decompress_dict_safe(compressed, (unsigned long)olen, out, &ref_len,
+        NULL, dict, (unsigned long)dict_len);
+    ++g_cases;
+    if (r != LZO_E_OK || ref_len != size || memcmp(out, data, size) != 0)
+        fail("dict: ref dict decompress ours", "dict", size, "mismatch");
+
+    out_len = (lzo_uint)size;
+    r = ps3_lzo1x_decompress_dict_safe(compressed, olen, out, &out_len, NULL,
+        dict, (lzo_uint)dict_len);
+    ++g_cases;
+    if (r != LZO_E_OK || out_len != size || memcmp(out, data, size) != 0)
+        fail("dict: ours dict decompress ours", "dict", size, "mismatch");
+
+    free(compressed);
+    free(out);
+}
+
 int main(void)
 {
     static const size_t sizes[] =
@@ -381,26 +489,45 @@ int main(void)
         /* Ours -> reference (and ours). Twice: with work memory and with the
          * literals-only fallback the engine hits when it passes NULL. */
         fill_zeros(data, size);
-        check_ratio("zeros", size, roundtrip_ours("zeros", data, size, wrkmem));
-        roundtrip_ours("zeros", data, size, NULL);
+        check_ratio("zeros", size, roundtrip_ours("zeros", data, size, wrkmem, 0));
+        roundtrip_ours("zeros", data, size, wrkmem, 1);
+        roundtrip_ours("zeros", data, size, NULL, 0);
 
         fill_random(data, size);
-        roundtrip_ours("random", data, size, wrkmem);
-        roundtrip_ours("random", data, size, NULL);
+        roundtrip_ours("random", data, size, wrkmem, 0);
+        roundtrip_ours("random", data, size, wrkmem, 1);
+        roundtrip_ours("random", data, size, NULL, 0);
 
         fill_repeat(data, size);
-        check_ratio("repeat", size, roundtrip_ours("repeat", data, size, wrkmem));
-        roundtrip_ours("repeat", data, size, NULL);
+        check_ratio("repeat", size, roundtrip_ours("repeat", data, size, wrkmem, 0));
+        roundtrip_ours("repeat", data, size, wrkmem, 1);
+        roundtrip_ours("repeat", data, size, NULL, 0);
 
         fill_text(data, size);
-        check_ratio("text", size, roundtrip_ours("text", data, size, wrkmem));
-        roundtrip_ours("text", data, size, NULL);
+        check_ratio("text", size, roundtrip_ours("text", data, size, wrkmem, 0));
+        roundtrip_ours("text", data, size, wrkmem, 1);
+        roundtrip_ours("text", data, size, NULL, 0);
 
         fill_mixed(data, size);
-        roundtrip_ours("mixed", data, size, wrkmem);
-        roundtrip_ours("mixed", data, size, NULL);
+        roundtrip_ours("mixed", data, size, wrkmem, 0);
+        roundtrip_ours("mixed", data, size, wrkmem, 1);
+        roundtrip_ours("mixed", data, size, NULL, 0);
 
         free(data);
+    }
+
+    /* Dictionary round trips: data starts/ends with slices of the dictionary
+     * so liblzo2 can emit dictionary back-references. */
+    {
+        unsigned char dict[4096];
+        unsigned char dict_data[4096];
+        fill_text(dict, sizeof dict);
+        for (size_t i = 0; i < sizeof dict_data; ++i)
+            dict_data[i] = dict[i % sizeof dict];
+        dict_roundtrip(dict_data, sizeof dict_data, dict, sizeof dict, wrkmem);
+        dict_roundtrip(dict + 128, 2000, dict, sizeof dict, wrkmem);
+        fill_mixed(dict_data, sizeof dict_data);
+        dict_roundtrip(dict_data, sizeof dict_data, dict, sizeof dict, wrkmem);
     }
 
     free(wrkmem);

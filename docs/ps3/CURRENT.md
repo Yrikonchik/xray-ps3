@@ -104,10 +104,16 @@ by month under [`log/`](log/) and should be searched on demand.
   initializers, and the bundled LuaJIT/luabind headers are exposed for compile
   only. Linking/running still needs a PPC64 Lua interpreter, a real SDL
   window/input backend, and OpenAL/Theora.
+- LZO on `master`: `ps3/lzo` now implements LZO1X-1 and LZO1X-999 compression,
+  the `_dict` compression entry points (emitting standard dictionary-
+  independent LZO1X streams) and `lzo1x_decompress_dict_safe()` for reading
+  dictionary streams; `rtc9_compress` allocates its work memory lazily on PS3
+  (submodule `990fcfd49`). Host `tools/lzo-selftest.c` passes 662 round trips
+  against real `liblzo2`, including dictionary and 999 paths, clean under
+  Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` link/run
   (Lua interpreter, real SDL backend, OpenAL/Theora), full gameplay loop,
-  physics, A-Life, scripting, LZO 999/dictionary archiver forms, and the rest
-  of the full-game subsystems.
+  physics, A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -178,8 +184,8 @@ small slices. Candidate next slices (pick one, split if large):
    `xrScriptEngine.a` on PS3. Next slices are linking/running it: a PPC64 Lua
    interpreter (or LuaJIT replacement), real SDL window/input/event backend,
    and OpenAL/Theora handling.
-2. Continue shared demo-independent engine work: sector/portal traversal or
-   complete the LZO archiver (LZO1X-999/dictionary) in `ps3/lzo`.
+2. Continue shared demo-independent engine work: sector/portal traversal
+   (LZO1X-999/dictionary support is now implemented and host-tested).
 3. Optional demo polish from `IDEAS.md` only if wanted; memory-budget changes
    such as raising the tree bake budget need an explicit maintainer decision.
 4. Toolchain hosting and the second-scene uncompressed-texture check are now
