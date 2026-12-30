@@ -17,6 +17,7 @@
 
 #include "../ps3/geom/endian_swap.h"
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/level_sounds.h"
 #include "../ps3/geom/level_textures.h"
 #include "../ps3/geom/vertex_repack.h"
 
@@ -1050,6 +1051,83 @@ void test_vertex_repack()
     }
 }
 
+void test_level_sounds()
+{
+    std::printf("level_sounds\n");
+
+    auto put_stringz = [](Writer& w, const char* text) {
+        for (const char* p = text; *p != '\0'; ++p)
+            w.u8(static_cast<std::uint8_t>(*p));
+        w.u8(0);
+    };
+
+    // One outer chunk whose body contains chunk 0 with one sound record.
+    Writer record;
+    put_stringz(record, "ambient\\test_loop");
+    record.f32(12.5f);
+    record.f32(-3.0f);
+    record.f32(44.0f);
+    record.f32(0.75f);
+    record.f32(1.0f);
+    record.u32(1000);
+    record.u32(2000);
+    record.u32(0);
+    record.u32(0);
+    record.u32(0);
+    record.u32(0);
+    Writer object;
+    object.chunk(0, record);
+    Writer file;
+    file.chunk(0, object);
+
+    std::vector<ps3geom::StaticSound> sounds;
+    std::string error;
+    check(ps3geom::parse_level_sounds(file.bytes.data(), file.bytes.size(), sounds, error),
+        "a synthetic level.snd_static file parses");
+    check(sounds.size() == 1 && sounds[0].name == "ambient\\test_loop",
+        "  the sound name is read up to its NUL");
+    check(sounds.size() == 1 && sounds[0].position[0] == 12.5f && sounds[0].position[1] == -3.0f &&
+              sounds[0].position[2] == 44.0f,
+        "  the position is assembled little-endian");
+    check(sounds.size() == 1 && sounds[0].volume == 0.75f && sounds[0].frequency == 1.0f,
+        "  volume and frequency are read");
+    check(sounds.size() == 1 && sounds[0].active_time[0] == 1000 && sounds[0].active_time[1] == 2000 &&
+              sounds[0].play_time[0] == 0 && sounds[0].pause_time[1] == 0,
+        "  active/play/pause windows are read");
+
+    // A bare record in the outer chunk body is accepted as a fallback.
+    Writer bare_file;
+    bare_file.chunk(0, record);
+    check(ps3geom::parse_level_sounds(bare_file.bytes.data(), bare_file.bytes.size(), sounds, error) &&
+              sounds.size() == 1 && sounds[0].name == "ambient\\test_loop",
+        "a bare sound record without an inner chunk parses");
+
+    // Rejections: truncated header, oversized chunk, missing NUL/record fields.
+    check(!ps3geom::parse_level_sounds(file.bytes.data(), file.bytes.size() - 1, sounds, error),
+        "a truncated record is rejected");
+    check(!ps3geom::parse_level_sounds(file.bytes.data(), 4, sounds, error),
+        "a truncated outer chunk header is rejected");
+
+    Writer huge = file;
+    const std::size_t size_at = 4; // outer chunk size
+    huge.bytes[size_at + 0] = 0xff;
+    huge.bytes[size_at + 1] = 0xff;
+    huge.bytes[size_at + 2] = 0xff;
+    huge.bytes[size_at + 3] = 0x7f;
+    check(!ps3geom::parse_level_sounds(huge.bytes.data(), huge.bytes.size(), sounds, error),
+        "an outer chunk extending past the file is rejected");
+
+    Writer unterminated;
+    unterminated.u32(0);
+    unterminated.u32(64);
+    unterminated.u32(0);
+    unterminated.u32(64);
+    for (int i = 0; i < 64; ++i)
+        unterminated.u8('a');
+    check(!ps3geom::parse_level_sounds(unterminated.bytes.data(), unterminated.bytes.size(), sounds, error),
+        "a sound name without a NUL terminator is rejected");
+}
+
 void test_frustum()
 {
     std::printf("frustum\n");
@@ -1150,6 +1228,7 @@ int main()
     test_endian_swap();
     test_level_textures();
     test_vertex_repack();
+    test_level_sounds();
 
     if (g_failures == 0)
     {

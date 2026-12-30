@@ -19,6 +19,7 @@
  */
 
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/level_sounds.h"
 #include "../ps3/geom/level_textures.h"
 #include "../ps3/geom/vertex_repack.h"
 
@@ -260,6 +261,34 @@ void run_detail(const std::vector<std::uint8_t>& data)
     parse_detail_associations(ptr, data.size(), associations, &error);
 }
 
+std::vector<std::uint8_t> make_level_sounds_seed()
+{
+    Writer record;
+    const char name[] = "ambient\\fuzz_loop";
+    for (const char* p = name; *p != '\0'; ++p)
+        record.u8(static_cast<std::uint8_t>(*p));
+    record.u8(0);
+    record.f32(1.0f);
+    record.f32(2.0f);
+    record.f32(3.0f);
+    record.f32(0.5f);
+    record.f32(1.0f);
+    for (int i = 0; i < 6; ++i)
+        record.u32(0);
+    Writer object;
+    object.chunk(0, record);
+    Writer file;
+    file.chunk(0, object);
+    return file.bytes;
+}
+
+void run_level_sounds(const std::vector<std::uint8_t>& data)
+{
+    std::vector<StaticSound> sounds;
+    std::string error;
+    parse_level_sounds(data.empty() ? nullptr : data.data(), data.size(), sounds, error);
+}
+
 void add_decl(VertexBuffer& buffer, std::uint16_t offset, VertexType type, VertexUsage usage,
     std::uint8_t usage_index = 0)
 {
@@ -374,6 +403,7 @@ int main(int argc, char** argv)
     const std::vector<std::uint8_t> geometry_seed = make_geometry_seed();
     const std::vector<std::uint8_t> level_seed = make_level_seed();
     const std::vector<std::uint8_t> ltx_seed = make_ltx_seed();
+    const std::vector<std::uint8_t> sound_seed = make_level_sounds_seed();
     {
         Geometry geometry;
         Level level;
@@ -391,6 +421,12 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "geom-fuzz: ltx seed parse failed\n");
             return 1;
         }
+        std::vector<StaticSound> sounds;
+        if (!parse_level_sounds(sound_seed.data(), sound_seed.size(), sounds, error))
+        {
+            std::fprintf(stderr, "geom-fuzz: level sounds seed parse failed\n");
+            return 1;
+        }
     }
 
     if (!options.dump_corpus.empty())
@@ -401,12 +437,13 @@ int main(int argc, char** argv)
         if (!fuzzopts::ensure_directory(options.dump_corpus.c_str()) ||
             !fuzzopts::write_file(directory + "geometry.bin", geometry_seed.data(), geometry_seed.size()) ||
             !fuzzopts::write_file(directory + "level.bin", level_seed.data(), level_seed.size()) ||
-            !fuzzopts::write_file(directory + "detail.ltx", ltx_seed.data(), ltx_seed.size()))
+            !fuzzopts::write_file(directory + "detail.ltx", ltx_seed.data(), ltx_seed.size()) ||
+            !fuzzopts::write_file(directory + "sounds.bin", sound_seed.data(), sound_seed.size()))
         {
             std::fprintf(stderr, "geom-fuzz: failed to write corpus to %s\n", options.dump_corpus.c_str());
             return 1;
         }
-        std::printf("geom fuzz: wrote corpus to %s (geometry.bin, level.bin, detail.ltx)\n",
+        std::printf("geom fuzz: wrote corpus to %s (geometry.bin, level.bin, detail.ltx, sounds.bin)\n",
             options.dump_corpus.c_str());
         return 0;
     }
@@ -415,7 +452,7 @@ int main(int argc, char** argv)
     std::uint64_t state = fuzzopts::prng_state_from_seed(options.seed);
     for (std::uint32_t i = 0; i < options.iterations; ++i)
     {
-        const std::uint64_t pick = next_random(state) % 6;
+        const std::uint64_t pick = next_random(state) % 7;
         if (pick == 0 || pick == 5)
         {
             std::vector<std::uint8_t> data(static_cast<std::size_t>(next_random(state) % 512));
@@ -434,6 +471,10 @@ int main(int argc, char** argv)
         {
             std::vector<std::uint8_t> data = mutate(std::vector<std::uint8_t>(64, 0), state);
             run_repack(data, state);
+        }
+        else if (pick == 6)
+        {
+            run_level_sounds(mutate(sound_seed, state));
         }
         else
         {

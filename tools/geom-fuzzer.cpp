@@ -2,14 +2,15 @@
  * Optional coverage-guided libFuzzer target for the PS3 geometry parsers.
  *
  * Feeds each fuzzer input to parse_level_geometry(), parse_level(),
- * parse_detail_associations(), repack_vertices() and repack_tree_vertices().
- * Build with clang and a seeded corpus (BUILDING.md section 5):
+ * parse_detail_associations(), parse_level_sounds(), repack_vertices() and
+ * repack_tree_vertices(). Build with clang and a seeded corpus (BUILDING.md
+ * section 5):
  *
  *   clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined \
  *       -fno-sanitize-recover=all -I ps3/geom \
  *       tools/geom-fuzzer.cpp ps3/geom/level_format.cpp \
  *       ps3/geom/level_textures.cpp ps3/geom/vertex_repack.cpp \
- *       -o /tmp/geom-fuzzer
+ *       ps3/geom/level_sounds.cpp -o /tmp/geom-fuzzer
  *   /tmp/geom-fuzz --dump-corpus /tmp/geom-corpus
  *   /tmp/geom-fuzzer /tmp/geom-corpus -max_total_time=60
  *
@@ -18,6 +19,7 @@
  */
 
 #include "../ps3/geom/level_format.h"
+#include "../ps3/geom/level_sounds.h"
 #include "../ps3/geom/level_textures.h"
 #include "../ps3/geom/vertex_repack.h"
 
@@ -85,6 +87,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     std::string error;
     ps3geom::parse_detail_associations(size == 0 ? nullptr : reinterpret_cast<const char*>(data), size,
         associations, &error);
+    std::vector<ps3geom::StaticSound> sounds;
+    ps3geom::parse_level_sounds(ptr, size, sounds, error);
 
     if (size != 0)
     {
