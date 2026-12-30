@@ -355,7 +355,6 @@ void SDL_StartTextInput(void) {}
 void SDL_StopTextInput(void) {}
 void SDL_SetTextInputRect(const SDL_Rect* rect) { (void)rect; }
 SDL_Window* SDL_GetKeyboardFocus(void) { return NULL; }
-SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
 SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode scancode) { return (SDL_Keycode)scancode; }
 const char* SDL_GetKeyName(SDL_Keycode key) { (void)key; return ""; }
 Uint32 SDL_GetMouseState(int* x, int* y) { if (x) *x = 0; if (y) *y = 0; return 0; }

@@ -111,6 +111,49 @@ void test_queue()
         "negative numevents is rejected");
 }
 
+
+void test_keyboard_mapping()
+{
+    ps3_sdl_events_reset();
+    Ps3SdlKeyboardState prev;
+    Ps3SdlKeyboardState next;
+    ps3_sdl_keyboard_state_reset(&prev);
+    ps3_sdl_keyboard_state_reset(&next);
+
+    next.keys[SDL_SCANCODE_A] = 1;
+    next.modifiers = KMOD_LSHIFT;
+    ps3_sdl_events_emit_keyboard_change(&prev, &next, 4321);
+    check(peek_count(SDL_KEYDOWN, SDL_KEYUP) == 2,
+        "shift + A press emits shift-down and A-down");
+    SDL_Event out[8];
+    int count = ps3_sdl_events_peep(out, 8, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYUP);
+    check(count == 2, "keyboard get returns both events");
+    check(out[0].type == SDL_KEYDOWN &&
+              out[0].key.keysym.scancode == SDL_SCANCODE_LSHIFT &&
+              out[0].key.keysym.mod == KMOD_LSHIFT &&
+              out[0].key.timestamp == 4321,
+        "modifier event carries LSHIFT scancode/mod/timestamp");
+    check(out[1].type == SDL_KEYDOWN &&
+              out[1].key.keysym.scancode == SDL_SCANCODE_A &&
+              out[1].key.keysym.sym == SDL_SCANCODE_A &&
+              out[1].key.state == 1,
+        "key event carries A scancode and down state");
+
+    ps3_sdl_events_emit_keyboard_change(&next, &next, 4322);
+    check(peek_count(SDL_KEYDOWN, SDL_KEYUP) == 0,
+        "unchanged keyboard state emits no events");
+
+    Ps3SdlKeyboardState released;
+    ps3_sdl_keyboard_state_reset(&released);
+    ps3_sdl_events_emit_keyboard_change(&next, &released, 4323);
+    check(peek_count(SDL_KEYUP, SDL_KEYUP) == 2,
+        "releasing shift + A emits two key-up events");
+    count = ps3_sdl_events_peep(out, 8, SDL_GETEVENT, SDL_KEYDOWN, SDL_KEYUP);
+    check(count == 2 && out[0].key.keysym.scancode == SDL_SCANCODE_LSHIFT &&
+              out[1].key.keysym.scancode == SDL_SCANCODE_A &&
+              out[0].key.state == 0 && out[1].key.state == 0,
+        "key-up events name the released modifier and key");
+}
 void test_pad_mapping()
 {
     Ps3SdlPadState prev;
@@ -199,6 +242,7 @@ int main()
     std::printf("-- SDL event queue / pad mapping self-test --\n");
     test_queue();
     test_pad_mapping();
+    test_keyboard_mapping();
     if (g_failures == 0)
         std::printf("-- all checks passed --\n");
     else

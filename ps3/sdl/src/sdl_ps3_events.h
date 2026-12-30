@@ -68,6 +68,21 @@ int ps3_sdl_events_has_type(Uint32 type);
 void ps3_sdl_events_emit_pad_change(const Ps3SdlPadState* prev,
     const Ps3SdlPadState* next, SDL_JoystickID instance_id, Uint32 timestamp);
 
+/* Keyboard snapshot: keys indexed by raw HID scancode (SDL scancodes are the
+ * same USB HID usage codes), modifiers as SDL_Keymod bits. */
+typedef struct Ps3SdlKeyboardState
+{
+    unsigned char keys[256];
+    Uint16 modifiers;
+} Ps3SdlKeyboardState;
+
+void ps3_sdl_keyboard_state_reset(Ps3SdlKeyboardState* state);
+
+/* Push SDL_KEYDOWN/SDL_KEYUP events for modifier and regular key changes
+ * between prev and next. */
+void ps3_sdl_events_emit_keyboard_change(const Ps3SdlKeyboardState* prev,
+    const Ps3SdlKeyboardState* next, Uint32 timestamp);
+
 #ifdef __cplusplus
 }
 #endif

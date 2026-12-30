@@ -8,14 +8,20 @@
  * SDL_NumJoysticks() reports the fixed seven PS3 ports so index-based opens
  * stay stable.
  *
- * Still PS3-STUB: no real window/video mode API yet, no keyboard/mouse
- * hardware backend, no sensor/gyro events, no trigger rumble.
+ * SDL_Init() also initialises the PSL1GHT keyboard subsystem when SDL video/
+ * events/gamecontroller is requested; SDL_PumpEvents() reads ioKb raw key
+ * snapshots and pushes SDL_KEYDOWN/UP events plus modifier state (raw codes are
+ * USB HID usage codes, the same values as SDL_Scancode).
+ *
+ * Still PS3-STUB: no mouse hardware backend, no text input translation, no
+ * sensor/gyro events, no trigger rumble.
  */
 #include "sdl_ps3_events.h"
 #include "sdl_ps3_internal.h"
 
 #include <SDL.h>
 
+#include <io/kb.h>
 #include <io/pad.h>
 #include <string.h>
 
@@ -33,6 +39,11 @@ static SDL_JoystickID g_next_instance_id = 0;
 static Ps3SdlPadState g_prev_state[PS3_SDL_PAD_SLOTS];
 static Ps3SdlPadState g_cur_state[PS3_SDL_PAD_SLOTS];
 static struct _SDL_GameController g_controllers[PS3_SDL_PAD_SLOTS];
+
+static int g_kb_initialized = 0;
+static int g_kb_configured[PS3_SDL_PAD_SLOTS];
+static Ps3SdlKeyboardState g_kb_prev[PS3_SDL_PAD_SLOTS];
+static SDL_Keymod g_mod_state = KMOD_NONE;
 
 static unsigned char clamp_byte(unsigned int value)
 {
@@ -154,6 +165,79 @@ static void scan_pads(int emit_device_events)
     }
 }
 
+static Uint16 kb_modifiers(const KbData* data)
+{
+    const KbMkey* mkey = &data->mkey;
+    Uint16 mod = 0;
+    if (mkey->_KbMkeyU._KbMkeyS.l_ctrl)  mod |= KMOD_LCTRL;
+    if (mkey->_KbMkeyU._KbMkeyS.r_ctrl)  mod |= KMOD_RCTRL;
+    if (mkey->_KbMkeyU._KbMkeyS.l_shift) mod |= KMOD_LSHIFT;
+    if (mkey->_KbMkeyU._KbMkeyS.r_shift) mod |= KMOD_RSHIFT;
+    if (mkey->_KbMkeyU._KbMkeyS.l_alt)   mod |= KMOD_LALT;
+    if (mkey->_KbMkeyU._KbMkeyS.r_alt)   mod |= KMOD_RALT;
+    if (mkey->_KbMkeyU._KbMkeyS.l_win)   mod |= KMOD_LGUI;
+    if (mkey->_KbMkeyU._KbMkeyS.r_win)   mod |= KMOD_RGUI;
+    return mod;
+}
+
+static void scan_keyboards(Uint32 now)
+{
+    if (!g_kb_initialized)
+        return;
+
+    KbInfo info;
+    memset(&info, 0, sizeof(info));
+    if (ioKbGetInfo(&info) != 0)
+        return;
+
+    for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
+    {
+        if (info.status[port] != 0)
+        {
+            if (!g_kb_configured[port])
+            {
+                ioKbSetCodeType((u32)port, KB_CODETYPE_RAW);
+                ioKbSetReadMode((u32)port, KB_RMODE_INPUTCHAR);
+                ioKbClearBuf((u32)port);
+                ps3_sdl_keyboard_state_reset(&g_kb_prev[port]);
+                g_kb_configured[port] = 1;
+            }
+
+            KbData data;
+            memset(&data, 0, sizeof(data));
+            if (ioKbRead((u32)port, &data) != 0)
+                continue;
+
+            Ps3SdlKeyboardState next;
+            ps3_sdl_keyboard_state_reset(&next);
+            int count = data.nb_keycode;
+            if (count > MAX_KEYCODES)
+                count = MAX_KEYCODES;
+            for (int i = 0; i < count; ++i)
+            {
+                if (data.keycode[i] == 0)
+                    continue;
+                const unsigned int code = data.keycode[i] & 0x00FFu;
+                if (code < 256u)
+                    next.keys[code] = 1;
+            }
+            next.modifiers = kb_modifiers(&data);
+            ps3_sdl_events_emit_keyboard_change(&g_kb_prev[port], &next, now);
+            g_kb_prev[port] = next;
+            g_mod_state = (SDL_Keymod)next.modifiers;
+        }
+        else if (g_kb_configured[port])
+        {
+            Ps3SdlKeyboardState empty;
+            ps3_sdl_keyboard_state_reset(&empty);
+            ps3_sdl_events_emit_keyboard_change(&g_kb_prev[port], &empty, now);
+            g_kb_prev[port] = empty;
+            g_kb_configured[port] = 0;
+            g_mod_state = KMOD_NONE;
+        }
+    }
+}
+
 int SDL_Init(Uint32 flags)
 {
     if ((flags & (SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK)) && !g_pad_initialized)
@@ -172,6 +256,19 @@ int SDL_Init(Uint32 flags)
         scan_pads(0);
     }
 
+    if ((flags & (SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS)) &&
+        !g_kb_initialized)
+    {
+        if (ioKbInit(MAX_KB_PORT_NUM) == 0)
+        {
+            g_kb_initialized = 1;
+            memset(g_kb_configured, 0, sizeof(g_kb_configured));
+            for (int port = 0; port < PS3_SDL_PAD_SLOTS; ++port)
+                ps3_sdl_keyboard_state_reset(&g_kb_prev[port]);
+            g_mod_state = KMOD_NONE;
+        }
+    }
+
     return 0;
 }
 
@@ -182,6 +279,13 @@ void SDL_Quit(void)
         ioPadEnd();
         g_pad_initialized = 0;
     }
+    if (g_kb_initialized)
+    {
+        ioKbEnd();
+        g_kb_initialized = 0;
+    }
+    memset(g_kb_configured, 0, sizeof(g_kb_configured));
+    g_mod_state = KMOD_NONE;
 
     memset(g_instance_id, 0, sizeof(g_instance_id));
     memset(g_controllers, 0, sizeof(g_controllers));
@@ -196,7 +300,14 @@ SDL_bool SDL_QuitRequested(void)
 
 void SDL_PumpEvents(void)
 {
+    const Uint32 now = SDL_GetTicks();
     scan_pads(1);
+    scan_keyboards(now);
+}
+
+SDL_Keymod SDL_GetModState(void)
+{
+    return g_mod_state;
 }
 
 int SDL_PeepEvents(SDL_Event* events, int numevents, int action, Uint32 minType, Uint32 maxType)
