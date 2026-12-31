@@ -19,9 +19,10 @@
 #ifndef PS3_RENDER_RSX_PIPELINE_H
 #define PS3_RENDER_RSX_PIPELINE_H
 
+#include "rsx_texture2d.h"
+
 #include <rsx/rsx.h>
 
-#include <cstddef>
 #include <cstdint>
 
 namespace ps3render
@@ -40,14 +41,6 @@ struct BasicMesh
     u32 vertex_count = 0;
     u32 index_offset = 0;
     u32 index_count = 0;
-};
-
-struct BasicTexture
-{
-    u32 offset = 0;
-    u32 pitch = 0;
-    u16 width = 0;
-    u16 height = 0;
 };
 
 class BasicPipeline
@@ -73,20 +66,13 @@ public:
     void set_mvp(const float mvp[16]);
     void set_tint(const float tint[4]);
     void set_alpha_test(float threshold);
-    void bind_texture(const BasicTexture& texture);
+    void bind_texture(const Texture2D& texture);
     void draw(const BasicMesh& mesh);
 
     // Copies a host vertex/index pair into RSX-local memory. Indices are u16,
     // so vertex_count must be <= 65535; index_count is a multiple of 3.
     bool upload_mesh(const BasicVertex* vertices, u32 vertex_count, const u16* indices,
         u32 index_count, BasicMesh& out);
-
-    // Uploads a single-level A8R8G8B8 texture from a little-endian DDS payload
-    // (BGRA byte order, as stored by .dds and the X-Ray archive). The payload
-    // is converted to the RSX byte order with ps3tex::swap_payload() and
-    // copied into RSX-local memory.
-    bool upload_a8r8g8b8_texture(const void* dds_payload, std::size_t size, u16 width, u16 height,
-        BasicTexture& out);
 
     u32 position_attrib() const { return m_position_attrib; }
     u32 texcoord_attrib() const { return m_texcoord_attrib; }
