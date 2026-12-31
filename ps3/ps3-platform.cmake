@@ -430,6 +430,57 @@ function(ps3_add_renderer_test)
     ps3_package_executable(ps3_renderer_test "xrEngine renderer test" "RENDTST01")
 endfunction()
 
+# --- real RSX renderer-module frame loop smoke test -------------------------
+# Uses the PSL1GHT video/RSX path behind the RendererModule/IRender contract
+# (ps3/render/rsx_renderer.cpp): two display buffers + depth buffer, 120
+# Begin/Clear/End frames with VSync flips and a Reset, then teardown.
+function(ps3_add_rsx_renderer_test)
+    if (NOT TARGET xrEngine OR NOT TARGET xrScriptEngine)
+        return()
+    endif()
+
+    add_executable(ps3_rsx_renderer_test
+        "${PS3_PLATFORM_DIR}/rsxrendertest/main.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_renderer.cpp"
+    )
+
+    target_include_directories(ps3_rsx_renderer_test PRIVATE
+        "${PS3_PLATFORM_DIR}/render"
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/imgui"
+        "${XRAY_SOURCE_DIR}/Externals/OpenAutomate/inc"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_rsx_renderer_test PRIVATE
+        xrEngine
+        xrScriptEngine
+        xrMiscMath
+        xrCore
+        ps3audio
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        Theora::Theora
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        rsx
+        gcm_sys
+        sysutil
+        io
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_rsx_renderer_test "xrEngine RSX renderer test" "RSXREND01")
+endfunction()
+
 # --- SDL2 event/input backend smoke test -----------------------------------
 # Exercises SDL_Init(GAMECONTROLLER), SDL_PumpEvents and controller events from
 # the PSL1GHT pad backend. Logs events for 10 s; no RSX/xrCore involved.
@@ -662,6 +713,7 @@ cmake_language(DEFER CALL ps3_add_xrcore_link_test)
 cmake_language(DEFER CALL ps3_add_engine_link_test)
 cmake_language(DEFER CALL ps3_add_input_test)
 cmake_language(DEFER CALL ps3_add_renderer_test)
+cmake_language(DEFER CALL ps3_add_rsx_renderer_test)
 cmake_language(DEFER CALL ps3_add_sdl_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)

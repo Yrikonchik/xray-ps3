@@ -145,6 +145,9 @@ int main()
                 (int)GEnv.Render->GetGeneration(), (int)GEnv.Render->GetBackendAPI(),
                 GEnv.Render->is_sun_static() ? 1 : 0, (unsigned long)GEnv.Render->get_dx_level(),
                 GEnv.Render->getShaderPath());
+            const bool backend_ok = GEnv.Render->GetBackendAPI() == IRender::BackendAPI::PS3;
+            emit("[ps3] backend is PS3: %s\n", backend_ok ? "ok" : "FAILED");
+            ok = ok && backend_ok;
 
             Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
             GEnv.Render->ObtainRequiredWindowFlags(flags);
