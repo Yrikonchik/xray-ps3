@@ -91,10 +91,12 @@ public:
             gcmResetFlipStatus();
         }
 
-        gcmSetFlip(m_context, (u8)m_current_fb);
+        const u32 drawn_fb = m_current_fb;
+        gcmSetFlip(m_context, (u8)drawn_fb);
         rsxFlushBuffer(m_context);
         gcmSetWaitFlip(m_context);
 
+        m_last_fb = drawn_fb;
         m_current_fb ^= 1;
         set_render_target(m_current_fb);
         m_first_flip = false;
@@ -118,6 +120,7 @@ public:
         m_has_flipped = false;
         m_first_flip = true;
         m_current_fb = 0;
+        m_last_fb = 0;
         m_label = 1;
         m_width = m_height = m_pitch = m_depth_pitch = 0;
         m_color_bytes = m_depth_bytes = 0;
@@ -146,6 +149,26 @@ public:
     }
 
     void set_clear_color(u32 argb) { m_clear_color = argb; }
+
+    gcmContextData* context() const { return m_context; }
+
+    bool wait_idle()
+    {
+        if (m_context == nullptr)
+            return false;
+        wait_rsx_idle();
+        return true;
+    }
+
+    bool read_pixel(u32 x, u32 y, u32& argb) const
+    {
+        if (!m_ready || !m_has_flipped || m_last_fb >= kFrameBufferCount ||
+            m_color_buffer[m_last_fb] == nullptr || x >= m_width || y >= m_height)
+            return false;
+        const u32* pixels = static_cast<const u32*>(m_color_buffer[m_last_fb]);
+        argb = pixels[static_cast<std::size_t>(y) * (m_pitch / 4) + x];
+        return true;
+    }
 
 private:
     void wait_rsx_idle()
@@ -303,6 +326,7 @@ private:
     u32 m_color_bytes = 0;
     u32 m_depth_bytes = 0;
     u32 m_current_fb = 0;
+    u32 m_last_fb = 0;
     u32 m_label = 1;
     u32 m_frames = 0;
     u32 m_clear_color = kDefaultClearColour;
@@ -359,4 +383,19 @@ void ps3RsxSetClearColor(unsigned int argb)
 {
     if (g_module != nullptr)
         g_module->render().set_clear_color(argb);
+}
+
+gcmContextData* ps3RsxGetContext()
+{
+    return g_module != nullptr ? g_module->render().context() : nullptr;
+}
+
+bool ps3RsxWaitIdle()
+{
+    return g_module != nullptr && g_module->render().wait_idle();
+}
+
+bool ps3RsxReadPixel(unsigned int x, unsigned int y, unsigned int& argb)
+{
+    return g_module != nullptr && g_module->render().read_pixel(x, y, argb);
 }
