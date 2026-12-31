@@ -250,7 +250,7 @@ int main()
                         pipeline.position_attrib(), pipeline.texcoord_attrib(), pipeline.texture_unit());
 
                 ps3render::BasicMesh mesh;
-                ps3render::BasicTexture texture;
+                ps3render::Texture2D texture;
                 if (pipeline_ok)
                 {
                     // NDC quad 320..960 x 180..540 at 1280x720. NDC +y maps to
@@ -277,12 +277,15 @@ int main()
 
                     std::vector<std::uint8_t> texels = make_quadrant_texture();
                     if (pipeline_ok)
-                        pipeline_ok = pipeline.upload_a8r8g8b8_texture(texels.data(), texels.size(),
-                            16, 16, texture);
-                    if (!pipeline_ok)
-                        emit("[ps3] texture upload failed: %s\n",
-                            pipeline.last_error() != nullptr ? pipeline.last_error() : "unknown");
-                    else
+                    {
+                        const char* texture_error = nullptr;
+                        pipeline_ok = ps3render::upload_a8r8g8b8_texture(context, texels.data(),
+                            texels.size(), 16, 16, texture, &texture_error);
+                        if (!pipeline_ok)
+                            emit("[ps3] texture upload failed: %s\n",
+                                texture_error != nullptr ? texture_error : "unknown");
+                    }
+                    if (pipeline_ok)
                         emit("[ps3] texture: 16x16 A8R8G8B8 pitch %u at RSX 0x%x\n", texture.pitch,
                             texture.offset);
                 }

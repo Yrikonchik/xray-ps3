@@ -494,6 +494,7 @@ function(ps3_add_rsx_geom_test)
         "${PS3_PLATFORM_DIR}/rsxgeomtest/main.cpp"
         "${PS3_PLATFORM_DIR}/render/rsx_renderer.cpp"
         "${PS3_PLATFORM_DIR}/render/rsx_pipeline.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_texture2d.cpp"
         "${PS3_PLATFORM_DIR}/render/shaders/basic_shaders.c"
     )
 
@@ -534,6 +535,62 @@ function(ps3_add_rsx_geom_test)
     )
 
     ps3_package_executable(ps3_rsx_geom_test "xrEngine RSX geom test" "RSXGEOM1")
+endfunction()
+
+# --- RSX DDS texture upload test -------------------------------------------
+# Uploads a synthetic two-level DXT1 .dds through ps3/render/rsx_texture2d.cpp,
+# draws it on the basic pipeline quad for 120 frames and checks five readback
+# pixels; also checks the truncated-chain level-0 fallback.
+function(ps3_add_rsx_dds_test)
+    if (NOT TARGET xrEngine OR NOT TARGET xrScriptEngine)
+        return()
+    endif()
+
+    add_executable(ps3_rsx_dds_test
+        "${PS3_PLATFORM_DIR}/rsxdds/main.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_renderer.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_pipeline.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_texture2d.cpp"
+        "${PS3_PLATFORM_DIR}/render/shaders/basic_shaders.c"
+    )
+
+    target_include_directories(ps3_rsx_dds_test PRIVATE
+        "${PS3_PLATFORM_DIR}/render"
+        "${PS3_PLATFORM_DIR}/tex"
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/imgui"
+        "${XRAY_SOURCE_DIR}/Externals/OpenAutomate/inc"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_rsx_dds_test PRIVATE
+        xrEngine
+        xrScriptEngine
+        xrMiscMath
+        xrCore
+        ps3audio
+        ps3tex
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        Theora::Theora
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        rsx
+        gcm_sys
+        sysutil
+        io
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_rsx_dds_test "xrEngine RSX DDS test" "RSXDDS001")
 endfunction()
 
 # --- SDL2 event/input backend smoke test -----------------------------------
@@ -770,6 +827,7 @@ cmake_language(DEFER CALL ps3_add_input_test)
 cmake_language(DEFER CALL ps3_add_renderer_test)
 cmake_language(DEFER CALL ps3_add_rsx_renderer_test)
 cmake_language(DEFER CALL ps3_add_rsx_geom_test)
+cmake_language(DEFER CALL ps3_add_rsx_dds_test)
 cmake_language(DEFER CALL ps3_add_sdl_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)
 cmake_language(DEFER CALL ps3_add_fs_test)

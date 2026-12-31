@@ -1,11 +1,8 @@
 #include "rsx_pipeline.h"
 
-#include "rsx_texture.h"
-
 #include <rsx/rsx.h>
 
 #include <cstring>
-#include <vector>
 
 extern "C"
 {
@@ -138,17 +135,17 @@ void BasicPipeline::set_alpha_test(float threshold)
         GCM_LOCATION_RSX);
 }
 
-void BasicPipeline::bind_texture(const BasicTexture& texture)
+void BasicPipeline::bind_texture(const Texture2D& texture)
 {
     if (!m_ready || texture.width == 0 || texture.height == 0 || texture.pitch == 0)
         return;
 
     gcmTexture description;
     std::memset(&description, 0, sizeof(description));
-    description.format = static_cast<u8>(GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN);
-    description.mipmap = 1;
+    description.format = static_cast<u8>(texture.gcm_format | GCM_TEXTURE_FORMAT_LIN);
+    description.mipmap = static_cast<u8>(texture.mip_count);
     description.dimension = GCM_TEXTURE_DIMS_2D;
-    description.cubemap = GCM_FALSE;
+    description.cubemap = texture.cubemap ? GCM_TRUE : GCM_FALSE;
     description.remap = kTextureRemap;
     description.width = texture.width;
     description.height = texture.height;
@@ -216,49 +213,4 @@ bool BasicPipeline::upload_mesh(const BasicVertex* vertices, u32 vertex_count, c
     return true;
 }
 
-bool BasicPipeline::upload_a8r8g8b8_texture(const void* dds_payload, std::size_t size, u16 width,
-    u16 height, BasicTexture& out)
-{
-    out = {};
-    if (!m_ready || dds_payload == nullptr || width == 0 || height == 0)
-    {
-        m_error = "invalid texture arguments";
-        return false;
-    }
-    const std::size_t expected = static_cast<std::size_t>(width) * height * 4;
-    if (size != expected)
-    {
-        m_error = "texture payload size mismatch";
-        return false;
-    }
-
-    std::vector<std::uint8_t> converted(static_cast<const std::uint8_t*>(dds_payload),
-        static_cast<const std::uint8_t*>(dds_payload) + size);
-    if (ps3tex::swap_payload(converted.data(), converted.size(), 4) != converted.size())
-    {
-        m_error = "texture payload is not a whole number of 4-byte texels";
-        return false;
-    }
-
-    void* memory = rsxMemalign(128, static_cast<u32>(size));
-    if (memory == nullptr)
-    {
-        m_error = "out of RSX memory for texture";
-        return false;
-    }
-    std::memcpy(memory, converted.data(), size);
-
-    BasicTexture texture;
-    texture.pitch = static_cast<u32>(width) * 4;
-    texture.width = width;
-    texture.height = height;
-    if (rsxAddressToOffset(memory, &texture.offset) != 0)
-    {
-        m_error = "rsxAddressToOffset failed for texture";
-        return false;
-    }
-    out = texture;
-    rsxInvalidateTextureCache(m_context, GCM_INVALIDATE_TEXTURE);
-    return true;
-}
 } // namespace ps3render

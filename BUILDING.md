@@ -122,7 +122,7 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 Other targets built by the same configuration:
 `ps3_xrcore_link_test`, `ps3_engine_link_test`, `ps3_input_test`,
 `ps3_renderer_test`, `ps3_rsx_renderer_test`, `ps3_rsx_geom_test`,
-`ps3_sdl_test`, `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
+`ps3_rsx_dds_test`, `ps3_sdl_test`, `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
 `ps3_tex_test`, `ps3_audio_test`, `ps3_audio_mix_test`, `ps3_sound_test`.
 `ps3_input_test` links the real xrEngine `CInput` object path with the PS3 SDL
 backend, creates its own `/dev_hdd0/tmp/xrtest/inputtest.ltx` tree, runs an
@@ -142,6 +142,10 @@ PSL1GHT video mode + RSX context, two display buffers + depth buffer, 120
 uploads a 20-byte float3/float2 quad and a 16x16 A8R8G8B8 texture, draws 120
 frames through the RSX renderer module, then checks five framebuffer readback
 pixels (log: `/dev_hdd0/tmp/ps3_rsx_geom_test.log`).
+`ps3_rsx_dds_test` exercises `ps3/render/rsx_texture2d.cpp`: uploads a
+synthetic two-level DXT1 DDS (plus a truncated-chain level-0 fallback), draws
+the basic quad for 120 frames and checks five readback pixels (log:
+`/dev_hdd0/tmp/ps3_rsx_dds_test.log`).
 `ps3_sdl_test` exercises the PS3 SDL event queue/gamecontroller, keyboard and
 mouse backend over `ioPad`/`ioKb`/`ioMouse`, display-mode queries and window
 state events for 10 s (logs to `/dev_hdd0/tmp/ps3_sdl_test.log`); the SDL stub
