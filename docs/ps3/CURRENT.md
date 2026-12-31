@@ -28,7 +28,7 @@ by month under [`log/`](log/) and should be searched on demand.
 - **`master`** is the long-term proper port target: shared code, no demo
   shortcuts, upstream-platform-correct changes.
 
-## Verified state (as of 2026-12-30)
+## Verified state (as of 2026-12-31)
 
 - Milestones 1–5 are closed: `xrCore` builds/links with `ppu-g++`/PSL1GHT,
   boots on retail PS3, RSX init/clear/flip works, `.db` archives/LZO read, and
