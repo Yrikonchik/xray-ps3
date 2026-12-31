@@ -6,7 +6,10 @@
 #include <rsx/mm.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <map>
+#include <utility>
 
 namespace ps3render
 {
@@ -18,6 +21,29 @@ bool fail(std::string* error, const std::string& reason)
         *error = reason;
     return false;
 }
+
+struct Group
+{
+    u32 vb_index = 0;
+    u16 shader_id = 0;
+    u8 type = 0;
+    u32 index_count = 0;
+    u32 cursor = 0;
+    float bb_min[3] = {};
+    float bb_max[3] = {};
+    bool has_bounds = false;
+    std::vector<u16> indices;
+};
+
+struct PendingDraw
+{
+    u32 ib_index = 0;
+    u32 i_base = 0;
+    u32 i_count = 0;
+    u32 v_base = 0;
+    u32 v_count = 0;
+    std::size_t group = 0;
+};
 } // namespace
 
 bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geometry,
@@ -41,7 +67,8 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
     std::vector<std::uint8_t> staging(staging_size);
     LevelMesh result;
     result.vertex_buffers.resize(geometry.vertex_buffers.size());
-    result.index_buffers.resize(geometry.index_buffers.size());
+    result.source_index_buffers = static_cast<u32>(geometry.index_buffers.size());
+    result.source_draws = 0;
 
     for (std::size_t i = 0; i < geometry.vertex_buffers.size(); ++i)
     {
@@ -77,28 +104,13 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         result.total_vertices += buffer.vertex_count;
     }
 
-    for (std::size_t i = 0; i < geometry.index_buffers.size(); ++i)
-    {
-        const ps3geom::IndexBuffer& buffer = geometry.index_buffers[i];
-        if (buffer.index_count == 0 || buffer.data_size != std::size_t(buffer.index_count) * 2)
-            return fail(error, "invalid index buffer shape");
-
-        if (!source.read(buffer.data_offset, staging.data(), buffer.data_size))
-            return fail(error, "index buffer is unreadable");
-        ps3geom::swap_index_payload(staging.data(), buffer.index_count);
-
-        void* memory = rsxMemalign(128, static_cast<u32>(buffer.data_size));
-        if (memory == nullptr)
-            return fail(error, "out of RSX memory for an index buffer");
-        std::memcpy(memory, staging.data(), buffer.data_size);
-
-        LevelBuffer& target = result.index_buffers[i];
-        target.size = static_cast<u32>(buffer.data_size);
-        if (rsxAddressToOffset(memory, &target.offset) != 0)
-            return fail(error, "rsxAddressToOffset failed for an index buffer");
-        result.total_indices += buffer.index_count;
-    }
-
+    // Collect the MT0/MT2 visuals into (vertex buffer, shader) groups. The
+    // merged index buffers store v_base-rebased indices, so one draw can cover
+    // every visual in a group and the vertex attribute base stays at the start
+    // of the vertex buffer instead of changing per visual.
+    std::map<std::pair<u32, u16>, std::size_t> group_lookup;
+    std::vector<Group> groups;
+    std::vector<PendingDraw> pending;
     for (const ps3geom::Visual& visual : level.visuals)
     {
         if (!visual.has_container || (visual.type != 0 && visual.type != 2))
@@ -119,23 +131,144 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
             continue;
         }
 
-        LevelDraw draw;
-        draw.vertex_offset = result.vertex_buffers[visual.vb_index].offset +
-            visual.v_base * ps3geom::kFloatVertexStride;
-        draw.vertex_count = visual.v_count;
-        draw.vertex_stride = ps3geom::kFloatVertexStride;
-        draw.index_offset = result.index_buffers[visual.ib_index].offset + visual.i_base * 2;
-        draw.index_count = visual.i_count;
-        draw.shader_id = visual.shader_id;
-        draw.type = visual.type;
-        std::memcpy(draw.sphere_center, visual.bs_center, sizeof(draw.sphere_center));
-        draw.sphere_radius = visual.bs_radius;
+        const std::pair<u32, u16> key(visual.vb_index, visual.shader_id);
+        auto found = group_lookup.find(key);
+        std::size_t group_index = 0;
+        if (found == group_lookup.end())
+        {
+            group_index = groups.size();
+            group_lookup.emplace(key, group_index);
+            Group group;
+            group.vb_index = visual.vb_index;
+            group.shader_id = visual.shader_id;
+            group.type = visual.type;
+            groups.push_back(group);
+        }
+        else
+        {
+            group_index = found->second;
+        }
+
+        Group& group = groups[group_index];
+        group.index_count += visual.i_count;
+        if (!group.has_bounds)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                group.bb_min[axis] = visual.bb_min[axis];
+                group.bb_max[axis] = visual.bb_max[axis];
+            }
+            group.has_bounds = true;
+        }
+        else
+        {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                group.bb_min[axis] = std::min(group.bb_min[axis], visual.bb_min[axis]);
+                group.bb_max[axis] = std::max(group.bb_max[axis], visual.bb_max[axis]);
+            }
+        }
+
+        PendingDraw draw;
+        draw.ib_index = visual.ib_index;
+        draw.i_base = visual.i_base;
+        draw.i_count = visual.i_count;
+        draw.v_base = visual.v_base;
+        draw.v_count = visual.v_count;
+        draw.group = group_index;
+        pending.push_back(draw);
+        ++result.source_draws;
         result.total_triangles += visual.i_count / 3;
-        result.draws.push_back(draw);
     }
 
-    if (result.draws.empty())
+    if (groups.empty())
         return fail(error, "geometry has no drawable MT0/MT2 visuals");
+
+    for (Group& group : groups)
+    {
+        if (group.index_count > 0xffffffffu / 2)
+            return fail(error, "merged index buffer size out of range");
+        group.indices.resize(group.index_count);
+        group.cursor = 0;
+    }
+
+    for (std::size_t i = 0; i < geometry.index_buffers.size(); ++i)
+    {
+        const ps3geom::IndexBuffer& buffer = geometry.index_buffers[i];
+        if (buffer.index_count == 0 || buffer.data_size != std::size_t(buffer.index_count) * 2)
+            return fail(error, "invalid index buffer shape");
+
+        if (!source.read(buffer.data_offset, staging.data(), buffer.data_size))
+            return fail(error, "index buffer is unreadable");
+        ps3geom::swap_index_payload(staging.data(), buffer.index_count);
+        const u16* const indices = reinterpret_cast<const u16*>(staging.data());
+
+        for (const PendingDraw& draw : pending)
+        {
+            if (draw.ib_index != i)
+                continue;
+            Group& group = groups[draw.group];
+            if (group.cursor + draw.i_count > group.index_count)
+                return fail(error, "merged index buffer overflow");
+            const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[group.vb_index];
+            for (u32 j = 0; j < draw.i_count; ++j)
+            {
+                const u32 value = indices[draw.i_base + j];
+                if (value >= draw.v_count)
+                    return fail(error, "visual index is outside its vertex container");
+                const u32 rebased = value + draw.v_base;
+                if (rebased >= vb.vertex_count || rebased > 0xffffu)
+                    return fail(error, "rebased index is outside the vertex buffer");
+                group.indices[group.cursor++] = static_cast<u16>(rebased);
+            }
+        }
+    }
+
+    result.index_buffers.resize(groups.size());
+    result.draws.reserve(groups.size());
+    for (std::size_t i = 0; i < groups.size(); ++i)
+    {
+        Group& group = groups[i];
+        if (group.cursor != group.index_count)
+            return fail(error, "merged index buffer is incomplete");
+        const std::size_t bytes = std::size_t(group.index_count) * sizeof(u16);
+        if (bytes == 0 || bytes > 0xffffffffu)
+            return fail(error, "merged index buffer size out of range");
+        void* memory = rsxMemalign(128, static_cast<u32>(bytes));
+        if (memory == nullptr)
+            return fail(error, "out of RSX memory for a merged index buffer");
+        std::memcpy(memory, group.indices.data(), bytes);
+        // Release the CPU-side merged copy as soon as the group is uploaded.
+        std::vector<u16>().swap(group.indices);
+
+        LevelBuffer& target = result.index_buffers[i];
+        target.size = static_cast<u32>(bytes);
+        if (rsxAddressToOffset(memory, &target.offset) != 0)
+            return fail(error, "rsxAddressToOffset failed for a merged index buffer");
+        result.total_indices += group.index_count;
+
+        LevelDraw draw;
+        draw.vertex_offset = result.vertex_buffers[group.vb_index].offset;
+        draw.vertex_count = geometry.vertex_buffers[group.vb_index].vertex_count;
+        draw.vertex_stride = ps3geom::kFloatVertexStride;
+        draw.index_offset = target.offset;
+        draw.index_count = group.index_count;
+        draw.shader_id = group.shader_id;
+        draw.type = group.type;
+        if (group.has_bounds)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+                draw.sphere_center[axis] = (group.bb_min[axis] + group.bb_max[axis]) * 0.5f;
+            float radius_sq = 0.0f;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const float half = (group.bb_max[axis] - group.bb_min[axis]) * 0.5f;
+                radius_sq += half * half;
+            }
+            draw.sphere_radius = std::sqrt(radius_sq);
+        }
+        result.draws.push_back(draw);
+    }
 
     out = std::move(result);
     return true;
