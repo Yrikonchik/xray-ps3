@@ -41,6 +41,10 @@ struct BasicMesh
     u32 vertex_count = 0;
     u32 index_offset = 0;
     u32 index_count = 0;
+    // Bytes between vertices. 0 means the pipeline's 20-byte basic layout;
+    // level buffers use ps3geom::FloatVertex (28 bytes), whose position and
+    // diffuse texcoord share the basic layout's first 20 bytes.
+    u32 vertex_stride = kBasicVertexStride;
 };
 
 class BasicPipeline

@@ -272,6 +272,21 @@ by month under [`log/`](log/) and should be searched on demand.
   frames in 2002 ms (59.9 fps)**, exact quadrant/clear readback, `PASS`,
   clean exit to XMB. The refactored `ps3_rsx_geom_test` also re-passed
   hardware (`120 frames in 2002 ms (59.9 fps)`, all five pixels ok).
+- Shared RSX level-geometry rendering (`ps3/render/rsx_level.{h,cpp}`):
+  uploads all `level.geom` vertex/index buffers (vertex payloads swapped,
+  repacked to 28-byte `FloatVertex`, indices swapped to big-endian u16) and
+  builds MT0/MT2 draw records from parsed visuals; `rsx_pipeline` meshes now
+  take a vertex stride (20-byte basic or 28-byte level). `ps3_rsx_level_test`
+  (app id `RSXLEVEL1`, package **2,304,560 B**) loads `l01_escape` through
+  xrCore, uploads 19 VBs / 10 IBs (1,165,444 vertices, 9,665,442 indices,
+  1,340,015 triangles, 3,272 draws) and 340 of 396 shader entries' diffuse DDS
+  textures (0 missing), then renders 60 frames with the basic pipeline and
+  checks a 16x9 readback grid. **Hardware-verified** (2026-12-31, snapshot
+  `20261231-233804`): geometry upload 2,071 ms, textures 5,822 ms, **60 frames
+  in 1,800 ms (33.3 fps), 3,272 draws/frame**, readback 75/144 differ from
+  clear and 144 non-black, `PASS`, clean exit to XMB. Still no culling/LOD
+  merging, lighting, fog/sky, trees, transparency, portals or full
+  `CRenderDevice` loop.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -303,9 +318,10 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), level geometry drawing
-  through the renderer module, full gameplay loop, physics, A-Life,
-  scripting, and the rest of the full-game subsystems.
+  full `CRenderDevice`/gameplay loop, GameModule), proper-port lighting/fog/
+  sky/trees/transparency/portal visibility and merged draw batching on top of
+  the level-geometry slice, full gameplay loop, physics, A-Life, scripting,
+  and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -379,9 +395,10 @@ Candidate next slices (pick one, split if large):
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless, real RSX
-   renderer-module, RSX geometry/shader and DDS texture-upload tests all pass
-   on hardware. Next slices are level geometry drawing through the RSX
-   pipeline, full `CRenderDevice` bring-up, or a real PPC64 big-endian Lua
+   renderer-module, RSX geometry/shader, DDS texture-upload and level-geometry
+   tests all pass on hardware. Next slices are renderer/portal traversal
+   integration, proper-port level shading/fog/trees/transparency and draw
+   batching, full `CRenderDevice` bring-up, or a real PPC64 big-endian Lua
    interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
