@@ -275,17 +275,20 @@ by month under [`log/`](log/) and should be searched on demand.
 - Shared RSX level-geometry rendering (`ps3/render/rsx_level.{h,cpp}`):
   uploads all `level.geom` vertex/index buffers (vertex payloads swapped,
   repacked to 28-byte `FloatVertex`, indices swapped to big-endian u16) and
-  builds MT0/MT2 draw records from parsed visuals; `rsx_pipeline` meshes now
-  take a vertex stride (20-byte basic or 28-byte level). `ps3_rsx_level_test`
-  (app id `RSXLEVEL1`, package **2,304,560 B**) loads `l01_escape` through
-  xrCore, uploads 19 VBs / 10 IBs (1,165,444 vertices, 9,665,442 indices,
-  1,340,015 triangles, 3,272 draws) and 340 of 396 shader entries' diffuse DDS
-  textures (0 missing), then renders 60 frames with the basic pipeline and
-  checks a 16x9 readback grid. **Hardware-verified** (2026-12-31, snapshot
-  `20261231-233804`): geometry upload 2,071 ms, textures 5,822 ms, **60 frames
-  in 1,800 ms (33.3 fps), 3,272 draws/frame**, readback 75/144 differ from
-  clear and 144 non-black, `PASS`, clean exit to XMB. Still no culling/LOD
-  merging, lighting, fog/sky, trees, transparency, portals or full
+  batches MT0/MT2 visuals by `(vertex buffer, shader)` into merged index
+  buffers with `v_base`-rebased indices (validated; 10 source IBs -> 370 merged
+  IBs/draws for `l01_escape`); `rsx_pipeline` meshes now take a vertex stride
+  (20-byte basic or 28-byte level). `ps3_rsx_level_test` (app id `RSXLEVEL1`,
+  final package **2,308,592 B**) loads `l01_escape` through xrCore, uploads
+  19 VBs / 10 source IBs (1,165,444 vertices, 4,020,045 drawn indices,
+  1,340,015 triangles, 370 draws from 3,272 visuals) and 340 of 396 shader
+  entries' diffuse DDS textures (0 missing), then renders 60 frames with the
+  basic pipeline and checks a 16x9 readback grid. **Hardware-verified**
+  (2026-12-31, snapshot `20261231-234745`): geometry upload 2,058 ms, textures
+  5,856 ms, **60 frames in 1,016 ms (59.1 fps), 370 draws/frame** (was 33.3 fps
+  at 3,272 draws before batching), readback 75/144 differ from clear and 144
+  non-black, `PASS`, clean exit to XMB. Still no LOD windows, culling,
+  lighting, fog/sky, trees, transparency, portal visibility or full
   `CRenderDevice` loop.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,

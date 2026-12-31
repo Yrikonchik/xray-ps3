@@ -462,14 +462,17 @@ int main()
                     if (!uploaded)
                         emit("[ps3] level geometry upload failed: %s\n", upload_error.c_str());
                     else
-                        emit("[ps3] level geometry uploaded: %lu VBs, %lu IBs, %llu vertices, %llu indices, "
-                             "%llu triangles, %lu draws (skipped %lu) in %lu ms\n",
+                        emit("[ps3] level geometry uploaded: %lu VBs, %lu source IBs -> %lu merged IBs, "
+                             "%llu vertices, %llu indices, %llu triangles, %lu draws (from %lu visuals, "
+                             "skipped %lu) in %lu ms\n",
                             (unsigned long)level_mesh.vertex_buffers.size(),
+                            (unsigned long)level_mesh.source_index_buffers,
                             (unsigned long)level_mesh.index_buffers.size(),
                             (unsigned long long)level_mesh.total_vertices,
                             (unsigned long long)level_mesh.total_indices,
                             (unsigned long long)level_mesh.total_triangles,
                             (unsigned long)level_mesh.draws.size(),
+                            (unsigned long)level_mesh.source_draws,
                             (unsigned long)level_mesh.skipped_draws,
                             (unsigned long)(SDL_GetTicks() - upload_start));
                     level_ok = uploaded;

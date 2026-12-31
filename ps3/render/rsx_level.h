@@ -8,10 +8,11 @@
  * The conversion is the same one tools/level-verify.cpp checks on the host:
  * every vertex buffer is read through ps3geom::Reader, byte-swapped to RSX
  * order from its own declaration, repacked into 28-byte FloatVertex records
- * (position + diffuse UV + lightmap UV), and uploaded; index buffers are
- * byte-swapped to big-endian u16 and uploaded. A draw keeps its original
- * container range, so the pipeline binds the vertex attribute at
- * vb_offset + v_base * stride and the index at ib_offset + i_base * 2.
+ * (position + diffuse UV + lightmap UV), and uploaded. MT0/MT2 visuals that
+ * share a vertex buffer and shader are batched into one merged index buffer
+ * with v_base-rebased indices (big-endian u16), so one draw covers the whole
+ * group from the base of that vertex buffer. An index value outside the
+ * visual's container is rejected rather than drawn as garbage.
  *
  * Trees/instanced visuals, LOD window selection, culling, lighting, fog and
  * transparency are deliberately left to later slices.
@@ -56,11 +57,13 @@ struct LevelMesh
     u64 total_vertices = 0;
     u64 total_indices = 0;
     u64 total_triangles = 0;
+    u32 source_index_buffers = 0;
+    u32 source_draws = 0;
     u32 skipped_draws = 0;
 };
 
-// Reads/repacks/uploads every geometry buffer and builds the MT0/MT2 draw
-// list. `source` must be the level.geom Reader that produced `geometry`.
+// Reads/repacks/uploads every geometry buffer and builds the merged MT0/MT2
+// draw list. `source` must be the level.geom Reader that produced `geometry`.
 // Returns false with a reason in *error when a buffer cannot be read,
 // converted or uploaded, or when no drawable visual remains.
 bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geometry,
