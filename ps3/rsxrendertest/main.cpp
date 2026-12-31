@@ -17,6 +17,7 @@
 #include "rsx_renderer.h"
 
 #include <SDL.h>
+#include <sysutil/sysutil.h>
 
 #include <array>
 #include <cerrno>
@@ -55,6 +56,13 @@ constexpr u32 kFramesPerColour = kFrameCount / 4;
 const u32 kColours[] = { 0x00ff0000, 0x0000ff00, 0x000000ff, 0x00ffffff };
 
 std::FILE* g_log = nullptr;
+bool g_running = true;
+
+void sysutil_callback(u64 status, u64 /*param*/, void* /*userdata*/)
+{
+    if (status == SYSUTIL_EXIT_GAME)
+        g_running = false;
+}
 
 void emit(const char* format, ...)
 {
@@ -119,6 +127,7 @@ int main()
     }
 
     Core.Initialize("xrRsxRenderer test", kCmdLine, true, kFsLtx, false);
+    sysUtilRegisterCallback(0, sysutil_callback, nullptr);
     const int init = SDL_Init(SDL_INIT_VIDEO);
     emit("[ps3] SDL_Init = %d\n", init);
     bool ok = init == 0;
@@ -211,8 +220,9 @@ int main()
                 if (stats.ready)
                 {
                     const Uint32 start = SDL_GetTicks();
-                    for (u32 frame = 0; frame < kFrameCount; ++frame)
+                    for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
                     {
+                        sysUtilCheckCallback();
                         ps3RsxSetClearColor(kColours[frame / kFramesPerColour]);
                         GEnv.Render->Begin();
                         GEnv.Render->Clear();
@@ -233,24 +243,35 @@ int main()
                     const double fps = elapsed > 0 ? 1000.0 * (double)stats.frames / (double)elapsed : 0.0;
                     emit("[ps3] rsx loop: %u frames in %u ms (%.1f fps), ready=%d\n",
                         stats.frames, elapsed, fps, stats.ready ? 1 : 0);
-                    ok = ok && stats.frames == kFrameCount && stats.ready;
+                    ok = ok && (stats.frames == kFrameCount || !g_running) && stats.ready;
                 }
 
                 GEnv.Render->OnDeviceDestroy(false);
-                GEnv.Render->Destroy();
-                ps3RsxGetStats(stats);
-                emit("[ps3] Render::Destroy -> ready=%d\n", stats.ready ? 1 : 0);
-                ok = ok && !stats.ready;
                 SDL_DestroyWindow(window);
             }
         }
+    }
+
+    // Match ps3_demo/rstest teardown order: finish the xrCore/SDL side first,
+    // then run rsxFinish as the last RSX step before closing the log and
+    // returning to the XMB.
+    SDL_Quit();
+    Core._destroy();
+    if (GEnv.Render != nullptr)
+    {
+        GEnv.Render->Destroy();
+        Ps3RsxStats final_stats = {};
+        ps3RsxGetStats(final_stats);
+        emit("[ps3] Render::Destroy -> ready=%d\n", final_stats.ready ? 1 : 0);
+        ok = ok && !final_stats.ready;
+    }
+    if (module != nullptr)
+    {
         module->ClearEnv();
         emit("[ps3] ClearEnv: Render=%p Factory=%p\n", (void*)GEnv.Render, (void*)GEnv.RenderFactory);
         ok = ok && GEnv.Render == nullptr && GEnv.RenderFactory == nullptr;
     }
 
-    SDL_Quit();
-    Core._destroy();
     emit("[ps3] rsx renderer test finished: %s\n", ok ? "PASS" : "FAILED");
     if (g_log)
         std::fclose(g_log);
