@@ -111,11 +111,11 @@ public:
             rsxFinish(m_context, 1);
             m_context = nullptr;
         }
-        if (m_host_buffer != nullptr)
-        {
-            free(m_host_buffer);
-            m_host_buffer = nullptr;
-        }
+        /* PS3-STUB: keep the 1 MiB-aligned GCM host/IO buffer allocated for
+         * the process lifetime (same as the PSL1GHT samples, ps3_rstest and
+         * ps3_demo); the GCM context still references it after rsxFinish().
+         * Note: the renderer return-to-XMB hang is still open; see
+         * docs/ps3/log/2026-12.md 2026-12-31. */
         m_ready = false;
         m_has_flipped = false;
         m_first_flip = true;
@@ -241,7 +241,8 @@ private:
 
     void init_rsx()
     {
-        m_host_buffer = memalign(1024 * 1024, kHostBufferSize);
+        if (m_host_buffer == nullptr)
+            m_host_buffer = memalign(1024 * 1024, kHostBufferSize);
         if (m_host_buffer == nullptr)
             return;
 
