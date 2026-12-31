@@ -1,0 +1,746 @@
+/*
+ * PS3 RSX level-geometry slice test.
+ *
+ * Loads l01_escape's `level` and `level.geom` through the real xrCore locator,
+ * uploads every vertex/index buffer to RSX through ps3/render/rsx_level.cpp
+ * (swap -> repack -> RSX memory), loads the diffuse DDS textures for the
+ * MT0/MT2 visuals it draws through ps3/render/rsx_texture2d.cpp, and renders
+ * the world-space level geometry with the basic RSX pipeline for 60 frames.
+ * The final check samples a 16x9 grid from the presented buffer and requires
+ * a substantial number of pixels to differ from the clear colour.
+ *
+ * Output: stdout and /dev_hdd0/tmp/ps3_rsx_level_test.log.
+ */
+#include "stdafx.h"
+#include "Include/xrAPI/xrAPI.h"
+#include "Render.h"
+
+#include "rsx_level.h"
+#include "rsx_pipeline.h"
+#include "rsx_renderer.h"
+#include "rsx_texture2d.h"
+
+#include "FS.h"
+#include "LocatorAPI.h"
+#include "stream_reader.h"
+#include "xrCore.h"
+#include "level_format.h"
+#include "level_textures.h"
+#include "vertex_repack.h"
+
+#include <SDL.h>
+#include <sysutil/sysutil.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace
+{
+const char* const kLogCandidates[] =
+{
+    "/dev_hdd0/tmp/ps3_rsx_level_test.log",
+    "/dev_usb000/ps3_rsx_level_test.log",
+    "/dev_usb001/ps3_rsx_level_test.log",
+    "ps3_rsx_level_test.log",
+};
+
+const char* const kRoot = "/dev_hdd0/tmp/xrtest";
+const char* const kFsLtx = "/dev_hdd0/tmp/xrtest/fsgame.ltx";
+const char* const kCmdLine = "-fsltx /dev_hdd0/tmp/xrtest/fsgame.ltx";
+const char* const kLevelDirName = "l01_escape";
+const char* const kMinimalFsGameLtx =
+    "$app_data_root$         = true|  false| $fs_root$|            _appdata_\\\n"
+    "$arch_dir$              = false| false| $fs_root$\n"
+    "$game_data$             = false| true|  $fs_root$|            gamedata\\\n"
+    "$game_textures$         = true|  false| $game_data$|          textures\\\n"
+    "$game_levels$           = true|  false| $game_data$|          levels\\\n"
+    "$level$                 = false| false| $game_levels$\n"
+    "$logs$                  = true|  false| $app_data_root$|      logs\\\n";
+
+constexpr u32 kFrameCount = 60;
+constexpr u32 kClearColour = 0x00ff00ff;
+
+std::FILE* g_log = nullptr;
+bool g_running = true;
+
+void sysutil_callback(u64 status, u64 /*param*/, void* /*userdata*/)
+{
+    if (status == SYSUTIL_EXIT_GAME)
+        g_running = false;
+}
+
+void emit(const char* format, ...)
+{
+    char buffer[512];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    std::printf("%s", buffer);
+    std::fflush(stdout);
+    if (g_log != nullptr)
+    {
+        std::fputs(buffer, g_log);
+        std::fflush(g_log);
+    }
+}
+
+void open_log()
+{
+    for (const char* path : kLogCandidates)
+    {
+        g_log = std::fopen(path, "w");
+        if (g_log != nullptr)
+        {
+            emit("[ps3] log file: %s\n", path);
+            return;
+        }
+    }
+}
+
+bool ensure_dir(const char* path)
+{
+    if (mkdir(path, 0777) == 0)
+        return true;
+    return errno == EEXIST;
+}
+
+bool file_exists(const char* path)
+{
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+
+bool write_text_file(const char* path, const char* text)
+{
+    std::FILE* file = std::fopen(path, "wb");
+    if (file == nullptr)
+        return false;
+    const size_t length = std::strlen(text);
+    const bool ok = std::fwrite(text, 1, length, file) == length;
+    std::fclose(file);
+    return ok;
+}
+
+bool find_level_file(const char* tail, std::string& out)
+{
+    FS_FileSet files;
+    FS.file_list(files, "$game_levels$", FS_ListFiles, "*");
+    const size_t tail_length = std::strlen(tail);
+    for (const FS_File& file : files)
+    {
+        const char* const name = file.name.c_str();
+        if (std::strstr(name, kLevelDirName) == nullptr)
+            continue;
+        const size_t length = std::strlen(name);
+        if (length < tail_length)
+            continue;
+        if (0 == xr_stricmp(name + length - tail_length, tail))
+        {
+            out = name;
+            return true;
+        }
+    }
+    return false;
+}
+
+class StreamReaderSource final : public ps3geom::Reader
+{
+public:
+    explicit StreamReaderSource(CStreamReader& stream) : m_stream(stream) {}
+
+    std::uint64_t size() const override { return m_stream.length(); }
+
+    bool read(std::uint64_t offset, void* destination, std::size_t count) override
+    {
+        const std::uint64_t length = m_stream.length();
+        if (offset > length || count > length - offset)
+            return false;
+        if (count == 0)
+            return true;
+        m_stream.seek(static_cast<int>(offset));
+        m_stream.r(destination, count);
+        return true;
+    }
+
+private:
+    CStreamReader& m_stream;
+};
+
+bool read_fs_file(const char* alias, const char* path, std::vector<std::uint8_t>& out)
+{
+    out.clear();
+    CStreamReader* stream = FS.rs_open(alias, path);
+    if (stream != nullptr)
+    {
+        const int length = stream->length();
+        if (length > 0)
+        {
+            out.resize(static_cast<std::size_t>(length));
+            stream->r(out.data(), out.size());
+        }
+        FS.r_close(stream);
+        return length > 0 && !out.empty();
+    }
+    IReader* reader = FS.r_open(alias, path);
+    if (reader == nullptr)
+        return false;
+    const int length = reader->length();
+    if (length > 0)
+    {
+        out.resize(static_cast<std::size_t>(length));
+        std::memcpy(out.data(), reader->begin(), out.size());
+    }
+    FS.r_close(reader);
+    return length > 0 && !out.empty();
+}
+
+struct Mat4
+{
+    float m[16] = {};
+};
+
+Mat4 mat4_multiply(const Mat4& a, const Mat4& b)
+{
+    Mat4 result;
+    for (int row = 0; row < 4; ++row)
+    {
+        for (int column = 0; column < 4; ++column)
+        {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+                sum += a.m[row * 4 + k] * b.m[k * 4 + column];
+            result.m[row * 4 + column] = sum;
+        }
+    }
+    return result;
+}
+
+Mat4 mat4_perspective(float fov_y, float aspect, float near_plane, float far_plane)
+{
+    Mat4 result;
+    const float f = 1.0f / std::tan(fov_y * 0.5f);
+    result.m[0] = f / aspect;
+    result.m[5] = f;
+    result.m[10] = (far_plane + near_plane) / (near_plane - far_plane);
+    result.m[11] = (2.0f * far_plane * near_plane) / (near_plane - far_plane);
+    result.m[14] = -1.0f;
+    return result;
+}
+
+Mat4 mat4_look_at(const float eye[3], const float target[3])
+{
+    const float up[3] = { 0.0f, 1.0f, 0.0f };
+    float forward[3] = { target[0] - eye[0], target[1] - eye[1], target[2] - eye[2] };
+    const float forward_length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] +
+        forward[2] * forward[2]);
+    Mat4 identity;
+    identity.m[0] = identity.m[5] = identity.m[10] = identity.m[15] = 1.0f;
+    if (forward_length < 1.0e-6f)
+        return identity;
+    for (float& value : forward)
+        value /= forward_length;
+    float side[3] = { up[1] * forward[2] - up[2] * forward[1],
+        up[2] * forward[0] - up[0] * forward[2], up[0] * forward[1] - up[1] * forward[0] };
+    const float side_length = std::sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+    if (side_length < 1.0e-6f)
+        return identity;
+    for (float& value : side)
+        value /= side_length;
+    const float up_corrected[3] = { forward[1] * side[2] - forward[2] * side[1],
+        forward[2] * side[0] - forward[0] * side[2], forward[0] * side[1] - forward[1] * side[0] };
+    const float dot_side = side[0] * eye[0] + side[1] * eye[1] + side[2] * eye[2];
+    const float dot_up = up_corrected[0] * eye[0] + up_corrected[1] * eye[1] + up_corrected[2] * eye[2];
+    const float dot_forward = forward[0] * eye[0] + forward[1] * eye[1] + forward[2] * eye[2];
+    Mat4 result;
+    result.m[0] = side[0];
+    result.m[1] = side[1];
+    result.m[2] = side[2];
+    result.m[3] = -dot_side;
+    result.m[4] = up_corrected[0];
+    result.m[5] = up_corrected[1];
+    result.m[6] = up_corrected[2];
+    result.m[7] = -dot_up;
+    result.m[8] = -forward[0];
+    result.m[9] = -forward[1];
+    result.m[10] = -forward[2];
+    result.m[11] = dot_forward;
+    result.m[15] = 1.0f;
+    return result;
+}
+
+bool colour_is_clear(u32 pixel, u32 clear)
+{
+    const int dr = (int)((pixel >> 16) & 0xff) - (int)((clear >> 16) & 0xff);
+    const int dg = (int)((pixel >> 8) & 0xff) - (int)((clear >> 8) & 0xff);
+    const int db = (int)(pixel & 0xff) - (int)(clear & 0xff);
+    return std::abs(dr) <= 2 && std::abs(dg) <= 2 && std::abs(db) <= 2;
+}
+
+struct TextureCacheEntry
+{
+    bool attempted = false;
+    bool ok = false;
+    ps3render::Texture2D texture;
+};
+} // namespace
+
+int main()
+{
+    open_log();
+    emit("[ps3] RSX level-geometry test\n");
+
+    const bool tree_ok = ensure_dir(kRoot) &&
+        (file_exists(kFsLtx) || write_text_file(kFsLtx, kMinimalFsGameLtx));
+    emit("[ps3] test tree: %s\n", tree_ok ? "ok" : "FAILED");
+    if (!tree_ok)
+    {
+        if (g_log) std::fclose(g_log);
+        return 1;
+    }
+
+    Core.Initialize("xrRsxLevel test", kCmdLine, true, kFsLtx, false);
+    sysUtilRegisterCallback(0, sysutil_callback, nullptr);
+    const int init = SDL_Init(SDL_INIT_VIDEO);
+    emit("[ps3] SDL_Init = %d\n", init);
+    bool ok = init == 0;
+
+    RendererModule* module = GetPs3RsxRendererModule();
+    ok = ok && module != nullptr;
+    if (module != nullptr)
+    {
+        const auto& modes = module->ObtainSupportedModes();
+        bool mode_ok = false;
+        for (const auto& mode : modes)
+        {
+            if (mode.first != nullptr && std::strcmp(mode.first, "renderer_ps3_rsx") == 0 &&
+                mode.second == 0)
+                mode_ok = true;
+        }
+        ok = ok && mode_ok;
+
+        CEngineAPI api;
+        std::array<RendererModule*, 2> list = { module, nullptr };
+        api.CreateRendererList(list);
+        module->SetupEnv(modes.empty() ? "" : modes[0].first);
+
+        if (GEnv.Render != nullptr)
+        {
+            Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
+            GEnv.Render->ObtainRequiredWindowFlags(flags);
+            SDL_Window* window = SDL_CreateWindow("ps3 rsx level test", SDL_WINDOWPOS_CENTERED,
+                SDL_WINDOWPOS_CENTERED, 1280, 720, flags);
+            ok = ok && window != nullptr;
+            if (window != nullptr)
+            {
+                u32 width = 1280;
+                u32 height = 720;
+                float half_w = 0.0f;
+                float half_h = 0.0f;
+                GEnv.Render->Create(window, width, height, half_w, half_h);
+
+                Ps3RsxStats stats = {};
+                ps3RsxGetStats(stats);
+                emit("[ps3] Render::Create -> %ux%u half=%.1f,%.1f ready=%d\n", width, height,
+                    (double)half_w, (double)half_h, stats.ready ? 1 : 0);
+                ok = ok && stats.ready;
+                GEnv.Render->OnDeviceCreate("shaders.xr");
+                GEnv.Render->SetupStates();
+
+                gcmContextData* context = ps3RsxGetContext();
+                ps3render::BasicPipeline pipeline;
+                bool pipeline_ok = context != nullptr && pipeline.initialize(context);
+                if (!pipeline_ok)
+                    emit("[ps3] pipeline init failed: %s\n",
+                        pipeline.last_error() != nullptr ? pipeline.last_error() : "no context");
+                else
+                    emit("[ps3] pipeline ready: position attr %u, texcoord attr %u, texture unit %u\n",
+                        pipeline.position_attrib(), pipeline.texcoord_attrib(), pipeline.texture_unit());
+
+                std::string geom_name;
+                std::string level_name;
+                const bool found_geom = find_level_file("level.geom", geom_name);
+                const bool found_level = find_level_file("level", level_name);
+                emit("[ps3] level files: geom=%s, level=%s\n",
+                    found_geom ? geom_name.c_str() : "MISSING",
+                    found_level ? level_name.c_str() : "MISSING");
+                pipeline_ok = pipeline_ok && found_geom && found_level;
+
+                ps3geom::Level level;
+                ps3geom::Geometry geometry;
+                ps3render::LevelMesh level_mesh;
+                bool level_ok = pipeline_ok;
+
+                CStreamReader* geom_stream = nullptr;
+                IReader* geom_reader = nullptr;
+                IReader* level_reader = nullptr;
+                if (level_ok)
+                {
+                    const u32 geom_start = SDL_GetTicks();
+                    geom_stream = FS.rs_open("$game_levels$", geom_name.c_str());
+                    if (geom_stream == nullptr)
+                        geom_reader = FS.r_open("$game_levels$", geom_name.c_str());
+                    if (geom_stream == nullptr && geom_reader == nullptr)
+                    {
+                        emit("[ps3] cannot open level.geom\n");
+                        level_ok = false;
+                    }
+                }
+                if (level_ok)
+                {
+                    const u32 parse_start = SDL_GetTicks();
+                    bool parsed = false;
+                    if (geom_stream != nullptr)
+                    {
+                        StreamReaderSource source(*geom_stream);
+                        parsed = ps3geom::parse_level_geometry(source, geometry);
+                        if (!parsed)
+                            emit("[ps3] level.geom parse error: %s\n", geometry.error.c_str());
+                    }
+                    else
+                    {
+                        ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
+                        parsed = ps3geom::parse_level_geometry(source, geometry);
+                        if (!parsed)
+                            emit("[ps3] level.geom parse error: %s\n", geometry.error.c_str());
+                    }
+                    emit("[ps3] level.geom parse: %s, %lu ms (%lu VBs, %lu IBs)\n",
+                        parsed ? "ok" : "FAILED", (unsigned long)(SDL_GetTicks() - parse_start),
+                        (unsigned long)geometry.vertex_buffers.size(),
+                        (unsigned long)geometry.index_buffers.size());
+                    level_ok = parsed;
+                }
+                if (level_ok)
+                {
+                    level_reader = FS.r_open("$game_levels$", level_name.c_str());
+                    if (level_reader == nullptr)
+                    {
+                        emit("[ps3] cannot open level\n");
+                        level_ok = false;
+                    }
+                    else
+                    {
+                        const u32 parse_start = SDL_GetTicks();
+                        ps3geom::MemoryReader source(level_reader->begin(), level_reader->length());
+                        const bool parsed = ps3geom::parse_level(source, level);
+                        if (!parsed)
+                            emit("[ps3] level parse error: %s\n", level.error.c_str());
+                        emit("[ps3] level parse: %s, %lu ms (%lu shaders, %lu visuals, %lu sectors)\n",
+                            parsed ? "ok" : "FAILED", (unsigned long)(SDL_GetTicks() - parse_start),
+                            (unsigned long)level.shaders.size(), (unsigned long)level.visuals.size(),
+                            (unsigned long)level.sectors.size());
+                        level_ok = parsed;
+                    }
+                }
+                if (level_ok)
+                {
+                    const u32 upload_start = SDL_GetTicks();
+                    std::string upload_error;
+                    bool uploaded = false;
+                    if (geom_stream != nullptr)
+                    {
+                        StreamReaderSource source(*geom_stream);
+                        uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
+                            &upload_error);
+                    }
+                    else
+                    {
+                        ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
+                        uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
+                            &upload_error);
+                    }
+                    if (!uploaded)
+                        emit("[ps3] level geometry upload failed: %s\n", upload_error.c_str());
+                    else
+                        emit("[ps3] level geometry uploaded: %lu VBs, %lu IBs, %llu vertices, %llu indices, "
+                             "%llu triangles, %lu draws (skipped %lu) in %lu ms\n",
+                            (unsigned long)level_mesh.vertex_buffers.size(),
+                            (unsigned long)level_mesh.index_buffers.size(),
+                            (unsigned long long)level_mesh.total_vertices,
+                            (unsigned long long)level_mesh.total_indices,
+                            (unsigned long long)level_mesh.total_triangles,
+                            (unsigned long)level_mesh.draws.size(),
+                            (unsigned long)level_mesh.skipped_draws,
+                            (unsigned long)(SDL_GetTicks() - upload_start));
+                    level_ok = uploaded;
+                }
+                if (geom_reader != nullptr)
+                    FS.r_close(geom_reader);
+                if (geom_stream != nullptr)
+                    FS.r_close(geom_stream);
+                if (level_reader != nullptr)
+                    FS.r_close(level_reader);
+                ok = ok && level_ok;
+
+                ps3render::Texture2D fallback_texture;
+                std::vector<ps3render::Texture2D> shader_texture;
+                std::vector<bool> shader_has_texture;
+                unsigned long uploaded_textures = 0;
+                unsigned long missing_textures = 0;
+                bool textures_ok = level_ok;
+                if (level_ok)
+                {
+                    const char* fallback_error = nullptr;
+                    std::vector<std::uint8_t> grey(16 * 16 * 4);
+                    for (size_t i = 0; i < 16 * 16; ++i)
+                    {
+                        grey[i * 4 + 0] = 128;
+                        grey[i * 4 + 1] = 128;
+                        grey[i * 4 + 2] = 128;
+                        grey[i * 4 + 3] = 255;
+                    }
+                    textures_ok = ps3render::upload_a8r8g8b8_texture(context, grey.data(), grey.size(),
+                        16, 16, fallback_texture, &fallback_error);
+                    if (!textures_ok)
+                        emit("[ps3] fallback texture upload failed: %s\n",
+                            fallback_error != nullptr ? fallback_error : "unknown");
+                }
+                if (textures_ok)
+                {
+                    shader_texture.resize(level.shaders.size());
+                    shader_has_texture.assign(level.shaders.size(), false);
+                    std::map<std::string, TextureCacheEntry> cache;
+                    const u32 tex_start = SDL_GetTicks();
+                    std::vector<unsigned long> resolved(level.shaders.size(), 0);
+                    for (const ps3render::LevelDraw& draw : level_mesh.draws)
+                    {
+                        if (draw.shader_id >= level.shaders.size() || resolved[draw.shader_id] != 0)
+                            continue;
+                        resolved[draw.shader_id] = 1;
+                        const std::string name = ps3geom::base_texture_name(level.shaders[draw.shader_id]);
+                        if (name.empty())
+                            continue;
+                        auto found = cache.find(name);
+                        if (found == cache.end())
+                        {
+                            TextureCacheEntry entry;
+                            entry.attempted = true;
+                            std::string alias;
+                            std::string path;
+                            ps3geom::texture_path_for(name, kLevelDirName, alias, path);
+                            std::vector<std::uint8_t> bytes;
+                            bool read = read_fs_file(alias.c_str(), path.c_str(), bytes);
+                            if (!read)
+                            {
+                                const size_t slash = name.find_last_of("\\/");
+                                const std::string bare =
+                                    slash == std::string::npos ? name : name.substr(slash + 1);
+                                const std::string candidates[2] = { name, bare };
+                                for (int attempt = 0; attempt < 2 && !read &&
+                                     !ps3geom::is_lightmap_name(name.c_str()); ++attempt)
+                                {
+                                    const std::string local =
+                                        std::string(kLevelDirName) + "\\" + candidates[attempt] + ".dds";
+                                    alias = "$game_levels$";
+                                    path = local;
+                                    read = read_fs_file(alias.c_str(), path.c_str(), bytes);
+                                }
+                            }
+                            if (read)
+                            {
+                                const char* error = nullptr;
+                                entry.ok = ps3render::upload_dds_texture(context, bytes.data(), bytes.size(),
+                                    entry.texture, &error);
+                                if (!entry.ok && missing_textures < 5)
+                                    emit("[ps3] texture upload failed for %s: %s\n", name.c_str(),
+                                        error != nullptr ? error : "unknown");
+                            }
+                            else if (missing_textures < 5)
+                            {
+                                emit("[ps3] texture missing: %s (%s / %s)\n", name.c_str(),
+                                    alias.c_str(), path.c_str());
+                            }
+                            found = cache.emplace(name, entry).first;
+                        }
+                        if (found->second.ok)
+                        {
+                            shader_texture[draw.shader_id] = found->second.texture;
+                            shader_has_texture[draw.shader_id] = true;
+                            ++uploaded_textures;
+                        }
+                        else
+                        {
+                            ++missing_textures;
+                        }
+                    }
+                    emit("[ps3] level textures: %lu uploaded, %lu missing, %lu shader entries used, %lu ms\n",
+                        uploaded_textures, missing_textures, (unsigned long)level.shaders.size(),
+                        (unsigned long)(SDL_GetTicks() - tex_start));
+                    textures_ok = uploaded_textures > 0;
+                }
+                ok = ok && textures_ok;
+
+                if (stats.ready && level_ok && textures_ok && !level_mesh.draws.empty())
+                {
+                    float bbox_min[3];
+                    float bbox_max[3];
+                    if (level.has_bbox)
+                    {
+                        for (int axis = 0; axis < 3; ++axis)
+                        {
+                            bbox_min[axis] = level.bb_min[axis];
+                            bbox_max[axis] = level.bb_max[axis];
+                        }
+                    }
+                    else
+                    {
+                        for (int axis = 0; axis < 3; ++axis)
+                        {
+                            bbox_min[axis] = level_mesh.draws[0].sphere_center[axis] -
+                                level_mesh.draws[0].sphere_radius;
+                            bbox_max[axis] = level_mesh.draws[0].sphere_center[axis] +
+                                level_mesh.draws[0].sphere_radius;
+                        }
+                        for (const ps3render::LevelDraw& draw : level_mesh.draws)
+                            for (int axis = 0; axis < 3; ++axis)
+                            {
+                                bbox_min[axis] = std::min(bbox_min[axis],
+                                    draw.sphere_center[axis] - draw.sphere_radius);
+                                bbox_max[axis] = std::max(bbox_max[axis],
+                                    draw.sphere_center[axis] + draw.sphere_radius);
+                            }
+                    }
+                    const float center[3] = {
+                        (bbox_min[0] + bbox_max[0]) * 0.5f,
+                        (bbox_min[1] + bbox_max[1]) * 0.5f,
+                        (bbox_min[2] + bbox_max[2]) * 0.5f,
+                    };
+                    float extent = 0.0f;
+                    for (int axis = 0; axis < 3; ++axis)
+                        extent = std::max(extent, bbox_max[axis] - bbox_min[axis]);
+                    if (extent < 1.0f)
+                        extent = 1.0f;
+                    const float orbit_radius = extent * 0.45f;
+                    const float eye[3] = {
+                        center[0] + orbit_radius,
+                        center[1] + orbit_radius * 0.45f,
+                        center[2],
+                    };
+                    const float aspect = stats.height > 0 ?
+                        (float)stats.width / (float)stats.height : 16.0f / 9.0f;
+                    const Mat4 projection = mat4_perspective(60.0f * 3.14159265f / 180.0f, aspect,
+                        5.0f, extent * 3.0f);
+                    const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
+                    emit("[ps3] camera: center (%.1f %.1f %.1f), extent %.1f, eye (%.1f %.1f %.1f)\n",
+                        center[0], center[1], center[2], extent, eye[0], eye[1], eye[2]);
+
+                    const float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                    const Uint32 start = SDL_GetTicks();
+                    u32 frames = 0;
+                    for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
+                    {
+                        sysUtilCheckCallback();
+                        ps3RsxSetClearColor(kClearColour);
+                        GEnv.Render->Begin();
+                        GEnv.Render->Clear();
+                        pipeline.begin_frame(stats.width, stats.height);
+                        pipeline.set_mvp(view_projection.m);
+                        pipeline.set_tint(tint);
+                        pipeline.set_alpha_test(0.0f);
+                        u32 bound_shader = 0xffffffffu;
+                        for (const ps3render::LevelDraw& draw : level_mesh.draws)
+                        {
+                            if (draw.shader_id != bound_shader)
+                            {
+                                const ps3render::Texture2D& texture =
+                                    (draw.shader_id < shader_has_texture.size() &&
+                                     shader_has_texture[draw.shader_id]) ?
+                                    shader_texture[draw.shader_id] : fallback_texture;
+                                pipeline.bind_texture(texture);
+                                bound_shader = draw.shader_id;
+                            }
+                            ps3render::BasicMesh mesh;
+                            mesh.vertex_offset = draw.vertex_offset;
+                            mesh.vertex_count = draw.vertex_count;
+                            mesh.vertex_stride = draw.vertex_stride;
+                            mesh.index_offset = draw.index_offset;
+                            mesh.index_count = draw.index_count;
+                            pipeline.draw(mesh);
+                        }
+                        GEnv.Render->End();
+                        ++frames;
+                    }
+                    const Uint32 elapsed = SDL_GetTicks() - start;
+                    emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu draws/frame\n", frames,
+                        elapsed, elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
+                        (unsigned long)level_mesh.draws.size());
+                    ok = ok && (frames == kFrameCount || !g_running);
+
+                    const bool idle_ok = ps3RsxWaitIdle();
+                    emit("[ps3] wait idle: %s\n", idle_ok ? "ok" : "failed");
+                    ok = ok && idle_ok;
+                    if (idle_ok)
+                    {
+                        const u32 cols = 16;
+                        const u32 rows = 9;
+                        unsigned long sampled = 0;
+                        unsigned long non_clear = 0;
+                        unsigned long non_black = 0;
+                        for (u32 row = 0; row < rows; ++row)
+                        {
+                            const u32 y = (stats.height * (2 * row + 1)) / (2 * rows);
+                            for (u32 col = 0; col < cols; ++col)
+                            {
+                                const u32 x = (stats.width * (2 * col + 1)) / (2 * cols);
+                                u32 pixel = 0;
+                                if (!ps3RsxReadPixel(x, y, pixel))
+                                    continue;
+                                ++sampled;
+                                if (!colour_is_clear(pixel, kClearColour))
+                                    ++non_clear;
+                                if ((pixel & 0x00ffffffu) != 0)
+                                    ++non_black;
+                            }
+                        }
+                        emit("[ps3] readback: %lu/%lu sampled pixels differ from clear, %lu non-black\n",
+                            non_clear, sampled, non_black);
+                        const bool readback_ok = sampled >= (cols * rows) / 2 && non_clear >= 16;
+                        emit("[ps3] render check: %s\n", readback_ok ? "ok" : "FAILED");
+                        ok = ok && readback_ok;
+                    }
+                }
+                else
+                {
+                    emit("[ps3] render skipped: ready=%d level=%d textures=%d draws=%lu\n",
+                        stats.ready ? 1 : 0, level_ok ? 1 : 0, textures_ok ? 1 : 0,
+                        (unsigned long)level_mesh.draws.size());
+                }
+
+                GEnv.Render->OnDeviceDestroy(false);
+                SDL_DestroyWindow(window);
+            }
+        }
+    }
+
+    SDL_Quit();
+    Core._destroy();
+    if (GEnv.Render != nullptr)
+    {
+        GEnv.Render->Destroy();
+        Ps3RsxStats final_stats = {};
+        ps3RsxGetStats(final_stats);
+        emit("[ps3] Render::Destroy -> ready=%d\n", final_stats.ready ? 1 : 0);
+        ok = ok && !final_stats.ready;
+    }
+    if (module != nullptr)
+    {
+        module->ClearEnv();
+        emit("[ps3] ClearEnv: Render=%p Factory=%p\n", (void*)GEnv.Render, (void*)GEnv.RenderFactory);
+        ok = ok && GEnv.Render == nullptr && GEnv.RenderFactory == nullptr;
+    }
+
+    emit("[ps3] rsx level test finished: %s\n", ok ? "PASS" : "FAILED");
+    if (g_log)
+        std::fclose(g_log);
+    return ok ? 0 : 1;
+}

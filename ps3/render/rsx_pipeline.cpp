@@ -168,10 +168,13 @@ void BasicPipeline::draw(const BasicMesh& mesh)
     if (!m_ready || mesh.vertex_count == 0 || mesh.index_count == 0)
         return;
 
+    const u32 stride = mesh.vertex_stride != 0 ? mesh.vertex_stride : kBasicVertexStride;
+    if (stride > 0xffu)
+        return;
     rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_position_attrib), 0, mesh.vertex_offset,
-        static_cast<u8>(kBasicVertexStride), 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        static_cast<u8>(stride), 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_texcoord_attrib), 0, mesh.vertex_offset + 12,
-        static_cast<u8>(kBasicVertexStride), 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+        static_cast<u8>(stride), 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxLoadFragmentProgramLocation(m_context, m_fpo, m_fp_offset, GCM_LOCATION_RSX);
     rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, mesh.index_offset, mesh.index_count,
         GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
