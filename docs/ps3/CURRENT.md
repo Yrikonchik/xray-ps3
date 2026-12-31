@@ -240,7 +240,24 @@ by month under [`log/`](log/) and should be searched on demand.
   `Event::~Event()` destroying an uninitialized POSIX mutex/cond in
   `Device.PresentationFinished` (`Event(nullptr)`); fixed in the submodule
   `xrCore/Threading/Event.cpp` by initializing `m_id` in all POSIX
-  constructors. No geometry/shaders or full `CRenderDevice` loop yet.
+  constructors. No full `CRenderDevice` loop yet.
+- Shared RSX geometry/shader pipeline slice (`ps3/render/rsx_pipeline.{h,cpp}`,
+  original shader pair `ps3/render/shaders/basic.{vcg,fcg}` -> generated
+  `basic_shaders.c`, rebuild script `tools/ps3-render-shaders.sh`): resolves the
+  basic program, uploads RSX-local 20-byte float3 position + float2 texcoord
+  meshes and single-level A8R8G8B8 textures (PS3 byte order through
+  `ps3tex::swap_payload`), sets viewport/depth/blend state and draws indexed
+  triangles. `ps3/render/rsx_renderer` gained `ps3RsxGetContext()`,
+  `ps3RsxWaitIdle()` and `ps3RsxReadPixel()` (last-presented-buffer tracking).
+  `ps3_rsx_geom_test` (app id `RSXGEOM1`, final package **2,247,920 B**) draws
+  a 16x16 four-quadrant textured quad for 120 frames through the RSX renderer
+  module and checks five readback pixels. **Hardware-verified** (2026-12-31,
+  snapshot `20261231-223013`): position attr 0, texcoord attr 8, texture unit
+  0, mesh 4 vertices/6 indices, 16x16 A8R8G8B8 pitch 64, **120 frames in
+  1997 ms (60.1 fps)**, `wait idle: ok`, exact readback of red/green/blue/
+  yellow quadrants and clear colour outside the quad, `Destroy -> ready=0`,
+  ClearEnv ok, `PASS`, clean exit to XMB. No level geometry or full
+  `CRenderDevice` loop yet.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -272,9 +289,9 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  RSX geometry/shaders and full `CRenderDevice`/gameplay loop, GameModule), full
-  gameplay loop, physics, A-Life, scripting, and the rest of the full-game
-  subsystems.
+  full `CRenderDevice`/gameplay loop, GameModule), level geometry/texture
+  drawing through the renderer module, full gameplay loop, physics, A-Life,
+  scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -347,10 +364,11 @@ Candidate next slices (pick one, split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
-   ioMouse mouse and text-input paths), and the headless and real RSX
-   renderer-module tests pass on hardware. Next slices are a real PPC64
-   big-endian Lua interpreter/replacement, or geometry/shaders and full
-   `CRenderDevice` bring-up on top of the RSX module.
+   ioMouse mouse and text-input paths), and the headless, real RSX
+   renderer-module and RSX geometry/shader tests all pass on hardware. Next
+   slices are level geometry/texture drawing through the RSX pipeline, full
+   `CRenderDevice` bring-up, or a real PPC64 big-endian Lua
+   interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

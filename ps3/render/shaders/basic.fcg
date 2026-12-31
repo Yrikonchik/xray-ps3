@@ -1,0 +1,20 @@
+// Original PS3 bring-up fragment program: sample one 2D colour texture and
+// multiply by a per-draw tint. alphaTest is kept for later opaque/alpha passes:
+// alphaTest.x <= 0 keeps every texel.
+
+void main
+(
+	float2 texCoord : TEXCOORD0,
+
+	uniform sampler2D diffuseMap,
+	uniform float4 tint,
+	uniform float4 alphaTest,
+
+	out float4 oColor
+)
+{
+	float4 base = tex2D(diffuseMap, texCoord);
+	if (alphaTest.x > 0.0f && base.a < alphaTest.x)
+		discard;
+	oColor = base * tint;
+}

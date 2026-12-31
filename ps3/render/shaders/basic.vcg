@@ -1,0 +1,20 @@
+// Original PS3 bring-up vertex program: clip-space transform of one textured
+// mesh. Inputs are the shared basic vertex layout (ps3/render/rsx_pipeline.h):
+// float3 position, float2 texcoord, 20 bytes per vertex. mvp is a row-major
+// column-vector matrix (mul(mvp, v) applies model/view/projection), the same
+// convention as PSL1GHT's rsxtest sample and the demo shaders.
+
+void main
+(
+	float3 vertexPosition : POSITION,
+	float2 vertexTexCoord : TEXCOORD0,
+
+	uniform float4x4 mvp,
+
+	out float4 oPosition : POSITION,
+	out float2 oTexCoord : TEXCOORD0
+)
+{
+	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
+	oTexCoord = vertexTexCoord;
+}

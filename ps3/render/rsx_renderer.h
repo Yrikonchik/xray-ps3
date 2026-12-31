@@ -32,3 +32,7 @@ struct Ps3RsxStats
 /* Test/bring-up helpers outside the engine's IRender contract. */
 void ps3RsxGetStats(Ps3RsxStats& out);
 void ps3RsxSetClearColor(unsigned int argb);
+struct _gcmCtxData;
+struct _gcmCtxData* ps3RsxGetContext();
+bool ps3RsxWaitIdle();
+bool ps3RsxReadPixel(unsigned int x, unsigned int y, unsigned int& argb);
