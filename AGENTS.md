@@ -142,6 +142,12 @@ this repository, and never commit game data anywhere.
     ranges. Keep current findings/next step in `docs/ps3/CURRENT.md` and put
     history in the current month's `docs/ps3/log/YYYY-MM.md` for the next
     session; do not inline the monthly logs into always-loaded context.
+11. **Warn before console interaction.** Before doing anything interactive on
+    the PS3 console (launching/installing packages, webMAN/XMB navigation or
+    commands, pad/remote input, or anything that can disturb the user's
+    session), tell the user first and wait if appropriate. Routine read-only
+    FTP fetches and package uploads (`tools/ps3-fetch.py`,
+    `tools/ps3-upload-pkg.py`) do not need a warning.
 
 ## GitHub issues
 
