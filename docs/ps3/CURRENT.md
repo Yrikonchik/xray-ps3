@@ -204,17 +204,33 @@ by month under [`log/`](log/) and should be searched on demand.
   (`ps3/render/headless_renderer.{h,cpp}`): implements `RendererModule`
   (`ObtainSupportedModes` -> `renderer_ps3_headless`, `CheckGameRequirements`,
   `SetupEnv`/`ClearEnv` setting `GEnv.Render`/`GEnv.RenderFactory`) plus no-op
-  `IRender`/`IRenderFactory`/`IImGuiRender` stubs. New `ps3_renderer_test`
-  (package **2,214,064 B**, app id `RENDTST01`) exercises
+  `IRender`/`IRenderFactory`/`IImGuiRender` stubs (shared header-only
+  `ps3/render/ps3_render_base.h`). `ps3_renderer_test` (previously package
+  **2,214,064 B**, app id `RENDTST01`) exercises
   `CEngineAPI::CreateRendererList`, SetupEnv, window flags, device
   `Create/Reset/Begin/Clear/End`, resource/ImGui factory calls and ClearEnv;
   added to PS3 CI target list. **Hardware-verified** (snapshot
   `20261231-013008`): mode `renderer_ps3_headless`, CEngineAPI renderer list
   created, SetupEnv/GEnv wired, generation 1, window created flags `0x28`,
   `Render::Create -> 640x480 half=320,240`, device frame calls + ImGui factory
-  lifecycle + ClearEnv all ok, `renderer test finished: PASS`. No RSX rendering
-  or device/gameplay loop yet (`GetBackendAPI` reports the D3D9 enum value as a
-  placeholder).
+  lifecycle + ClearEnv all ok, `renderer test finished: PASS`.
+- Real RSX renderer module bring-up (`ps3/render/rsx_renderer.{h,cpp}`, mode
+  `renderer_ps3_rsx`, app id `RSXREND01`): `IRender::BackendAPI::PS3` was added
+  to the submodule `Render.h` (both PS3 modules now report it instead of the
+  D3D9 placeholder). The module brings up a real PSL1GHT video mode (720p /
+  480p / 576p preference), `rsxInit` with a 1 MiB command buffer + 4 MiB host
+  buffer, two X8R8G8B8 display buffers and a Z24S8 depth buffer in RSX memory,
+  VSync double-buffered flips in `IRender::End`, depth+colour clear in
+  `IRender::Clear`, `Reset` re-arm (video-mode switching still a stub), and
+  `Destroy` waits for the last flip, runs `rsxFinish` and frees the host
+  buffer. `ps3_rsx_renderer_test` (package **2,243,760 B**) drives it through
+  `CEngineAPI`: 120 `Begin/Clear/End` frames cycling clear colours, a `Reset`
+  halfway, ImGui factory lifecycle, teardown and `ClearEnv`; logs to
+  `/dev_hdd0/tmp/ps3_rsx_renderer_test.log`. Rebuilt `ps3_renderer_test`
+  (**2,215,536 B**) now also asserts `BackendAPI::PS3`. Both packages were
+  built cleanly and uploaded to `/dev_hdd0/packages`; **console run pending**
+  (no hardware result claimed yet). No geometry/shaders or full
+  `CRenderDevice` loop yet.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -246,8 +262,9 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  real RSX renderer module and device/gameplay loop, GameModule), full gameplay
-  loop, physics, A-Life, scripting, and the rest of the full-game subsystems.
+  RSX geometry/shaders and full `CRenderDevice`/gameplay loop, GameModule), full
+  gameplay loop, physics, A-Life, scripting, and the rest of the full-game
+  subsystems.
 
 ## Build and test quick reference
 
@@ -311,15 +328,19 @@ All code issues from the 2026-12-24 repository review are addressed:
 
 ## Next step
 
-The `ps3-demo` finish line is complete and verified; no demo code bug or
-hardware check is pending. Continue on the long-term proper port (`master`) as
-small slices. Candidate next slices (pick one, split if large):
+The `ps3-demo` finish line is complete and verified; no demo code bug is
+pending. Continue on the long-term proper port (`master`) as small slices.
+The uploaded `ps3_rsx_renderer_test` / rebuilt `ps3_renderer_test` packages need
+a console run to record hardware results. Candidate next slices (pick one,
+split if large):
 1. Continue `xrEngine` proper-port bring-up: it compiles and links,
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless renderer-module stub
-   passed its console run. Next slices are a real PPC64 big-endian Lua
-   interpreter/replacement and real RSX renderer/CRenderDevice bring-up.
+   passed its console run. The RSX renderer module now has a real clear/flip
+   loop (`ps3_rsx_renderer_test`, console run pending); next slices are a real
+   PPC64 big-endian Lua interpreter/replacement, or geometry/shaders and full
+   `CRenderDevice` bring-up on top of the RSX module.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are
