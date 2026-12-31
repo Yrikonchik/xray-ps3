@@ -113,9 +113,7 @@ public:
         }
         /* PS3-STUB: keep the 1 MiB-aligned GCM host/IO buffer allocated for
          * the process lifetime (same as the PSL1GHT samples, ps3_rstest and
-         * ps3_demo); the GCM context still references it after rsxFinish().
-         * Note: the renderer return-to-XMB hang is still open; see
-         * docs/ps3/log/2026-12.md 2026-12-31. */
+         * ps3_demo); the GCM context still references it after rsxFinish(). */
         m_ready = false;
         m_has_flipped = false;
         m_first_flip = true;
