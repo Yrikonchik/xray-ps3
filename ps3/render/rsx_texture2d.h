@@ -7,8 +7,9 @@
  * order, repack the chain into the RSX's linear layout, allocate RSX-local
  * memory and describe the result for basic shader sampling.
  *
- * 2D textures only for this slice (cubemaps are rejected with an explicit
- * error until the sky cube pass is brought over).
+ * 2D textures and six-face cubemaps are supported; cubemap faces are packed
+ * in DDS face order (+X,-X,+Y,-Y,+Z,-Z) with the 128-byte face alignment the
+ * RSX requires.
  */
 #ifndef PS3_RENDER_RSX_TEXTURE2D_H
 #define PS3_RENDER_RSX_TEXTURE2D_H

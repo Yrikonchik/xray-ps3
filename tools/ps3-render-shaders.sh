@@ -50,6 +50,8 @@ cgcomp_run -v level.vcg level_vpo.vpo
 cgcomp_run -f level.fcg level_fpo.fpo
 cgcomp_run -v level_base.vcg level_base_vpo.vpo
 cgcomp_run -f level_base.fcg level_base_fpo.fpo
+cgcomp_run -v sky.vcg sky_vpo.vpo
+cgcomp_run -f sky.fcg sky_fpo.fpo
 
 python3 - <<'PY'
 import os
@@ -80,7 +82,11 @@ with open("level_shaders.c", "w") as out:
     out.write(emit("level_base_vpo", "level_base_vpo.vpo"))
     out.write(emit("level_base_fpo", "level_base_fpo.fpo"))
 
-print("basic_shaders.c and level_shaders.c written")
+with open("sky_shaders.c", "w") as out:
+    out.write(emit("sky_vpo", "sky_vpo.vpo"))
+    out.write(emit("sky_fpo", "sky_fpo.fpo"))
+
+print("basic_shaders.c, level_shaders.c and sky_shaders.c written")
 PY
 
 ls -l basic_shaders.c basic_vpo.vpo basic_fpo.fpo level_shaders.c level_vpo.vpo level_fpo.fpo

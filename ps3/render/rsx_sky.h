@@ -1,0 +1,66 @@
+/*
+ * Shared PS3 RSX sky pass.
+ *
+ * Draws the R1 single-cubemap sky (ps3/render/shaders/sky.{vcg,fcg}) as one
+ * full-screen triangle with depth test/write and blending off. The caller
+ * supplies the camera forward/right/up rays with tan(fov/2) and aspect already
+ * folded into right/up, the cube map uploaded through rsx_texture2d.cpp, and
+ * the R1 sky colour. The fragment program applies the X-Ray half-box sky
+ * projection and returns sky_color * texCUBE(cube, direction) * 2.
+ */
+#ifndef PS3_RENDER_RSX_SKY_H
+#define PS3_RENDER_RSX_SKY_H
+
+#include "rsx_texture2d.h"
+
+#include <rsx/rsx.h>
+
+#include <cstdint>
+
+namespace ps3render
+{
+class SkyPipeline
+{
+public:
+    SkyPipeline() = default;
+    ~SkyPipeline() = default;
+
+    SkyPipeline(const SkyPipeline&) = delete;
+    SkyPipeline& operator=(const SkyPipeline&) = delete;
+
+    bool initialize(gcmContextData* context);
+    bool ready() const { return m_ready; }
+    const char* last_error() const { return m_error; }
+
+    void begin_frame(u32 width, u32 height);
+    void draw(const Texture2D& cube, const float forward[3], const float right[3],
+        const float up[3], const float colour[3]);
+
+    u32 position_attrib() const { return m_position_attrib; }
+    u32 sky_texture_unit() const { return m_texture_unit; }
+
+private:
+    gcmContextData* m_context = nullptr;
+    rsxVertexProgram* m_vpo = nullptr;
+    rsxFragmentProgram* m_fpo = nullptr;
+    void* m_vp_ucode = nullptr;
+    u32 m_vp_ucode_size = 0;
+    void* m_fp_ucode = nullptr;
+    u32 m_fp_ucode_size = 0;
+    u32* m_fp_buffer = nullptr;
+    u32 m_fp_offset = 0;
+    rsxProgramConst* m_forward_const = nullptr;
+    rsxProgramConst* m_right_const = nullptr;
+    rsxProgramConst* m_up_const = nullptr;
+    rsxProgramConst* m_colour_const = nullptr;
+    rsxProgramAttrib* m_position_program_attrib = nullptr;
+    rsxProgramAttrib* m_sky_sampler_attrib = nullptr;
+    u32 m_position_attrib = 0;
+    u32 m_texture_unit = 0;
+    u32 m_vertex_offset = 0;
+    bool m_ready = false;
+    const char* m_error = nullptr;
+};
+} // namespace ps3render
+
+#endif // PS3_RENDER_RSX_SKY_H

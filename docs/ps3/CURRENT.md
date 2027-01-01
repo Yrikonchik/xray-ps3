@@ -263,7 +263,8 @@ by month under [`log/`](log/) and should be searched on demand.
   linear mip-chain layout (`chain_layout`/`repack_chain`), falls back to
   level 0 for truncated chains, byte-swaps the payload and uploads into
   RSX-local memory; `rsx_pipeline` now binds `Texture2D` descriptors with
-  GCM format/mip metadata (cubemaps rejected for now). `ps3_rsx_dds_test`
+  GCM format/mip metadata (cubemaps were rejected in that slice; see the
+  sky-cubemap bullet below). `ps3_rsx_dds_test`
   (app id `RSXDDS001`, package **2,254,192 B**) uploads a synthetic 32x32
   two-level DXT1 texture plus a truncated chain, draws 120 frames with the
   basic quad and checks five readback pixels. **Hardware-verified**
@@ -368,6 +369,20 @@ by month under [`log/`](log/) and should be searched on demand.
   just past the 60 Hz vsync interval: a 3-sampler diagnostic with detail maps
   loaded/bound ran 59.0 fps (1,017 ms); display refresh was confirmed 60 Hz by
   `ps3_rsx_renderer_test` (59.7 fps).
+- Proper-port cubemap DDS upload + R1 sky cube pass (`rsx_texture2d.cpp`
+  cubemap support with 128-byte face-alignment check, `shaders/sky.{vcg,fcg}`
+  -> `sky_shaders.c`, `ps3/render/rsx_sky.{h,cpp}` `SkyPipeline`): uploads a
+  six-face DXT1 cubemap in DDS face order, draws the full-screen sky triangle
+  with the R1 sky2 rule and half-box UV projection (depth test/write off,
+  clamp wrap), and restores level state after the pass. New target
+  `ps3_rsx_sky_test` (app id `RSXSKY001`). **Hardware-verified** (2027-01-01,
+  snapshot `20270101-162740`, remote mtime `20270101142707`, package
+  **2,253,360 B**): sky pipeline position attr 0, sky unit 0; cubemap 32x32
+  DXT1 mips=1 pitch=64 gcm_format=6 cubemap=1; all six face-centre readbacks
+  exact (`+X` red, `-X` green, `+Y` blue, `-Y` yellow, `+Z` magenta, `-Z`
+  cyan); **120 frames in 1,985 ms (60.5 fps)**; wait idle ok, final `-Z` pixel
+  ok, `PASS`, clean exit to XMB. Not yet integrated into the level pass or
+  weather presets (sky colour/rotation/cloud blending).
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -399,10 +414,11 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), proper-port sky/trees,
-  dynamic lighting/shadows and finer per-visual culling/LOD windows on top of
-  the shaded/transparent/detail level slice, full gameplay loop, physics,
-  A-Life, scripting, and the rest of the full-game subsystems.
+  full `CRenderDevice`/gameplay loop, GameModule), sky/weather integration
+  into the level pass, proper-port trees, dynamic lighting/shadows and finer
+  per-visual culling/LOD windows on top of the shaded/transparent/detail level
+  slice, full gameplay loop, physics, A-Life, scripting, and the rest of the
+  full-game subsystems.
 
 ## Build and test quick reference
 
@@ -477,11 +493,12 @@ Candidate next slices (pick one, split if large):
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
-   portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map
-   and detail-performance tests all pass on hardware. Next slices are
-   proper-port trees/instanced visuals, sky/weather objects, finer per-visual
-   culling/LOD windows, full `CRenderDevice` bring-up, or a real PPC64
-   big-endian Lua interpreter/replacement.
+   portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
+  detail-performance and sky-cube tests all pass on hardware. Next slices are
+  wiring the sky cube into the level pass with weather presets, proper-port
+  trees/instanced visuals, finer per-visual culling/LOD windows, full
+  `CRenderDevice` bring-up, or a real PPC64 big-endian Lua interpreter/
+  replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

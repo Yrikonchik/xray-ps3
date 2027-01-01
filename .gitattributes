@@ -6,3 +6,4 @@ ps3/demo/shaders/demo_shaders.c linguist-generated=true
 # Generated from ps3/render/shaders/basic.{vcg,fcg} by tools/ps3-render-shaders.sh.
 ps3/render/shaders/basic_shaders.c linguist-generated=true
 ps3/render/shaders/level_shaders.c linguist-generated=true
+ps3/render/shaders/sky_shaders.c linguist-generated=true
