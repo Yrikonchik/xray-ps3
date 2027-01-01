@@ -402,6 +402,22 @@ by month under [`log/`](log/) and should be searched on demand.
   in-slice (depth-occluded sky between opaque/transparent, nearest-mip diffuse)
   stayed ~30.5 fps and were reverted; finer culling/LOD windows are the next
   performance step. `PASS`, clean exit to XMB.
+- Proper-port per-visual MT2 LOD windows (`rsx_level.{h,cpp}` +
+  `rsxleveltest/main.cpp`): MT2 progressive visuals are now one draw each
+  (`has_lod_windows`, `swi_first_window`, `swi_window_count`; `LevelMesh`
+  carries the 38,599 `OGF_SWIDATA` windows) instead of merged groups; each frame
+  picks `swi_window_for_lod(visual_lod(radius, distance, 1280, 720, 60, 0.75))`
+  and draws only that index sub-range (invalid window falls back/counts 0 here).
+  Level geometry upload is now 967 merged IBs/draws (411 MT2 per-visual draws).
+  **Hardware-verified** (2027-01-01, snapshot `20270101-170244`, remote mtime
+  `20270101150139`, package **2,361,520 B**): `MT2 LOD: 411 per-visual draws,
+  38599 windows from OGF_SWIDATA`; **60 frames in 984 ms (61.0 fps)**, 823/967
+  draws/frame, **606,949 tris/frame** (down from full-detail 1,340,015), MT2 LOD
+  draws 363, invalid 0, sector culled 114, frustum culled 30, scissor changes
+  30; detail preflight 563/823 detail draws (same 606,949 tris); readback
+  144/144 differ from clear / 138 non-black, `PASS`, clean exit to XMB. This
+  restores 60 fps headroom with the weather sky pass; still no per-visual MT0
+  SSA/LOD or trees.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -434,9 +450,9 @@ by month under [`log/`](log/) and should be searched on demand.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
   full `CRenderDevice`/gameplay loop, GameModule), sky weather blending/cloud
-  presets, proper-port trees, dynamic lighting/shadows and finer per-visual
-  culling/LOD windows on top of the shaded/transparent/detail level+sky slice,
-  full gameplay loop, physics, A-Life, scripting, and the rest of the
+  presets, proper-port trees, dynamic lighting/shadows and per-visual MT0
+  SSA/spatial culling on top of the shaded/transparent/detail level+sky+MT2-LOD
+  slice, full gameplay loop, physics, A-Life, scripting, and the rest of the
   full-game subsystems.
 
 ## Build and test quick reference
@@ -513,10 +529,10 @@ Candidate next slices (pick one, split if large):
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
-  detail-performance, sky-cube and weather-sky-level tests all pass on
-  hardware. Next slices are finer per-visual culling/LOD windows (also needed to
-  recover 60 fps headroom with sky+level), proper-port trees/instanced visuals,
-  sky rotation/cloud presets, full `CRenderDevice` bring-up, or a real PPC64
+  detail-performance, sky-cube, weather-sky-level and MT2-LOD tests all pass
+  on hardware (sky+level back at 61.0 fps). Next slices are proper-port
+  trees/instanced visuals, per-visual MT0 SSA/discard or spatial culling, sky
+  rotation/cloud presets, full `CRenderDevice` bring-up, or a real PPC64
   big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and

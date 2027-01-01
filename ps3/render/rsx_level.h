@@ -8,14 +8,16 @@
  * The conversion is the same one tools/level-verify.cpp checks on the host:
  * every vertex buffer is read through ps3geom::Reader, byte-swapped to RSX
  * order from its own declaration, repacked into 28-byte FloatVertex records
- * (position + diffuse UV + lightmap UV), and uploaded. MT0/MT2 visuals that
- * share a vertex buffer and shader are batched into one merged index buffer
- * with v_base-rebased indices (big-endian u16), so one draw covers the whole
- * group from the base of that vertex buffer. An index value outside the
- * visual's container is rejected rather than drawn as garbage.
+ * (position + diffuse UV + lightmap UV), and uploaded. MT0 visuals that share
+ * a vertex buffer, shader and sector are batched into one merged index buffer
+ * with v_base-rebased indices (big-endian u16). MT2 progressive visuals are
+ * kept as one draw each so their inline OGF_SWIDATA LOD windows can be picked
+ * per frame; each still stores its full rebased range and the window is a
+ * sub-range of it. An index value outside the visual's container is rejected
+ * rather than drawn as garbage.
  *
- * Trees/instanced visuals, LOD window selection, culling, lighting, fog and
- * transparency are deliberately left to later slices.
+ * Trees/instanced visuals, renderer-side culling/LOD selection, lighting, fog
+ * and transparency are deliberately left to later slices.
  */
 #ifndef PS3_RENDER_RSX_LEVEL_H
 #define PS3_RENDER_RSX_LEVEL_H
@@ -55,6 +57,11 @@ struct LevelDraw
     // distance-based program selection (detail vs base shader).
     float bb_min[3] = {};
     float bb_max[3] = {};
+    // MT2 progressive visuals are one draw each so the renderer can pick a
+    // per-visual LOD window from LevelMesh::swi_windows (index offset + count).
+    bool has_lod_windows = false;
+    u32 swi_first_window = 0;
+    u32 swi_window_count = 0;
 };
 
 struct LevelMesh
@@ -62,6 +69,8 @@ struct LevelMesh
     std::vector<LevelBuffer> vertex_buffers;
     std::vector<LevelBuffer> index_buffers;
     std::vector<LevelDraw> draws;
+    // Copy of Level::swi_windows referenced by the MT2 draws' LOD fields.
+    std::vector<ps3geom::SwiWindow> swi_windows;
     u64 total_vertices = 0;
     u64 total_indices = 0;
     u64 total_triangles = 0;
