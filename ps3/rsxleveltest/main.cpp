@@ -76,7 +76,12 @@ constexpr float kAlphaTestRef = 0.5f;
 constexpr const char* kTerrainDetailBase = "terrain\\terrain_escape";
 constexpr const char* kTerrainDetailTexture = "detail\\detail_grnd_grass";
 constexpr float kTerrainDetailScale = 144.0f;
-constexpr float kDetailRangeFactor = 0.8f;
+// Engine r__dtex_range (xrRender/TextureDescrManager.cpp:11). Groups whose
+// axis-aligned bounds lie entirely beyond this distance use the 3-sampler
+// base program instead of the 4-sampler detail program; at this orbit camera
+// (hundreds of metres above the level) the detail preflight still exercises
+// the detail program, while the timed frames select the base program.
+constexpr float kDetailEngineRange = 50.0f;
 
 std::FILE* g_log = nullptr;
 bool g_running = true;
@@ -840,10 +845,10 @@ int main()
                     emit("[ps3] fog: near %.1f m, far %.1f m, colour (%.2f %.2f %.2f)\n",
                         fog_near, fog_far, fog_colour[0], fog_colour[1], fog_colour[2]);
                     const float eye_position[4] = { eye[0], eye[1], eye[2], 1.0f };
-                    const float detail_range = extent * kDetailRangeFactor;
+                    const float detail_range = kDetailEngineRange;
                     const float detail_inv_range = 1.0f / detail_range;
-                    emit("[ps3] detail: %lu entries enabled, range %.1f m (%.1f x extent)\n",
-                        detail_ok, detail_range, kDetailRangeFactor);
+                    emit("[ps3] detail: %lu entries enabled, range %.1f m (engine r__dtex_range)\n",
+                        detail_ok, detail_range);
 
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
                     {
@@ -1011,22 +1016,77 @@ int main()
                         [&distance_sq](const ps3render::LevelDraw* a, const ps3render::LevelDraw* b) {
                             return distance_sq(a) > distance_sq(b);
                         });
+                    // Opaque draws are grouped by sector (so the portal scissor
+                    // changes stay bounded) and ordered near-to-far inside each
+                    // group, with the sector groups themselves nearest-first.
+                    // Front-to-back submission lets early-z reject occluded
+                    // fragments before the four-sampler fragment program runs.
+                    if (portal_cull_ready && !opaque_draws.empty())
+                    {
+                        const u32 sentinel = static_cast<u32>(level.sectors.size());
+                        auto sector_index = [&](const ps3render::LevelDraw* draw) -> u32 {
+                            return draw->sector == ps3geom::kNoSectorVisual ||
+                                draw->sector >= sentinel ? sentinel : draw->sector;
+                        };
+                        std::vector<float> sector_nearest(sentinel + 1, 1.0e30f);
+                        for (const ps3render::LevelDraw* draw : opaque_draws)
+                        {
+                            const u32 index = sector_index(draw);
+                            sector_nearest[index] = std::min(sector_nearest[index], distance_sq(draw));
+                        }
+                        std::vector<u32> sector_order(sentinel + 1);
+                        for (u32 i = 0; i <= sentinel; ++i)
+                            sector_order[i] = i;
+                        std::stable_sort(sector_order.begin(), sector_order.end(),
+                            [&sector_nearest](u32 a, u32 b) {
+                                return sector_nearest[a] < sector_nearest[b];
+                            });
+                        std::vector<u32> sector_rank(sentinel + 1);
+                        for (u32 rank = 0; rank <= sentinel; ++rank)
+                            sector_rank[sector_order[rank]] = rank;
+                        std::stable_sort(opaque_draws.begin(), opaque_draws.end(),
+                            [&](const ps3render::LevelDraw* a, const ps3render::LevelDraw* b) {
+                                const u32 ra = sector_rank[sector_index(a)];
+                                const u32 rb = sector_rank[sector_index(b)];
+                                if (ra != rb)
+                                    return ra < rb;
+                                return distance_sq(a) < distance_sq(b);
+                            });
+                    }
                     emit("[ps3] materials: %lu opaque, %lu alpha, %lu add, %lu multiply draws; "
                          "%lu alpha-tested; %lu transparent sorted back-to-front\n",
                         blend_counts[0], blend_counts[1], blend_counts[2], blend_counts[3],
                         alpha_test_draws, (unsigned long)transparent_draws.size());
                     emit("[ps3] culling: sector culled %lu, scissor culled %lu, frustum culled %lu; "
-                         "submitting %lu opaque + %lu transparent draws/frame\n",
+                         "submitting %lu opaque (front-to-back) + %lu transparent (back-to-front) "
+                         "draws/frame\n",
                         culled_sector, culled_scissor, culled_frustum,
                         (unsigned long)opaque_draws.size(),
                         (unsigned long)transparent_draws.size());
 
-                    const Uint32 start = SDL_GetTicks();
-                    u32 frames = 0;
-                    unsigned long last_submitted = 0;
-                    unsigned long last_scissor_changes = 0;
-                    for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
-                    {
+                    auto draw_bbox_distance = [&eye](const ps3render::LevelDraw& draw) -> float {
+                        if (draw.bb_max[0] < draw.bb_min[0])
+                        {
+                            const float dx = draw.sphere_center[0] - eye[0];
+                            const float dy = draw.sphere_center[1] - eye[1];
+                            const float dz = draw.sphere_center[2] - eye[2];
+                            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                            return std::max(0.0f, distance - draw.sphere_radius);
+                        }
+                        float distance_sq = 0.0f;
+                        for (int axis = 0; axis < 3; ++axis)
+                        {
+                            float delta = 0.0f;
+                            if (eye[axis] < draw.bb_min[axis])
+                                delta = draw.bb_min[axis] - eye[axis];
+                            else if (eye[axis] > draw.bb_max[axis])
+                                delta = eye[axis] - draw.bb_max[axis];
+                            distance_sq += delta * delta;
+                        }
+                        return std::sqrt(distance_sq);
+                    };
+                    auto render_frame = [&](bool force_detail, unsigned long& submitted_out,
+                        unsigned long& scissor_out, unsigned long& detail_out) {
                         sysUtilCheckCallback();
                         ps3RsxSetClearColor(kClearColour);
                         GEnv.Render->Begin();
@@ -1036,6 +1096,9 @@ int main()
                         pipeline.set_fog(fog_plane, fog_colour);
                         pipeline.set_alpha_test(0.0f);
                         u32 bound_shader = 0xffffffffu;
+                        bool bound_shader_detail = pipeline.detail_program_active();
+                        bool bound_program_detail = pipeline.detail_program_active();
+                        bool have_bound_shader = false;
                         u32 current_sector = 0xffffffffu;
                         ps3render::LevelBlend current_blend = ps3render::LevelBlend::opaque;
                         bool current_depth_write = true;
@@ -1043,6 +1106,7 @@ int main()
                         bool current_fog = true;
                         unsigned long submitted = 0;
                         unsigned long scissor_changes = 0;
+                        unsigned long detail_draws = 0;
                         auto draw_pass = [&](const std::vector<const ps3render::LevelDraw*>& list) {
                             for (const ps3render::LevelDraw* ptr : list)
                             {
@@ -1094,7 +1158,19 @@ int main()
                                     }
                                     current_fog = material.fog;
                                 }
-                                if (draw.shader_id != bound_shader)
+                                const bool has_detail = draw.shader_id < shader_has_detail.size() &&
+                                    shader_has_detail[draw.shader_id];
+                                const bool use_detail = has_detail &&
+                                    (force_detail || draw_bbox_distance(draw) <= detail_range);
+                                if (use_detail)
+                                    ++detail_draws;
+                                if (use_detail != bound_program_detail)
+                                {
+                                    pipeline.use_detail_program(use_detail);
+                                    bound_program_detail = use_detail;
+                                }
+                                if (!have_bound_shader || draw.shader_id != bound_shader ||
+                                    use_detail != bound_shader_detail)
                                 {
                                     ShaderTextures textures;
                                     if (draw.shader_id < shader_textures.size())
@@ -1109,8 +1185,6 @@ int main()
                                         textures.detail = neutral_texture;
                                     pipeline.bind_textures(textures.diffuse, textures.sun, textures.hemi,
                                         textures.detail);
-                                    const bool has_detail = draw.shader_id < shader_has_detail.size() &&
-                                        shader_has_detail[draw.shader_id];
                                     const float detail_scale = has_detail ?
                                         shader_detail_scale[draw.shader_id] : 1.0f;
                                     const float detail_params[4] = {
@@ -1119,6 +1193,8 @@ int main()
                                     };
                                     pipeline.set_detail(eye_position, detail_params);
                                     bound_shader = draw.shader_id;
+                                    bound_shader_detail = use_detail;
+                                    have_bound_shader = true;
                                 }
                                 ps3render::BasicMesh mesh;
                                 mesh.vertex_offset = draw.vertex_offset;
@@ -1135,18 +1211,37 @@ int main()
                         if (portal_cull_ready && current_sector != 0xffffffffu)
                             pipeline.set_scissor(0, 0, stats.width, stats.height);
                         GEnv.Render->End();
+                        submitted_out = submitted;
+                        scissor_out = scissor_changes;
+                        detail_out = detail_draws;
+                    };
+
+                    const Uint32 start = SDL_GetTicks();
+                    u32 frames = 0;
+                    unsigned long last_submitted = 0;
+                    unsigned long last_scissor_changes = 0;
+                    unsigned long last_detail_draws = 0;
+                    for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
+                    {
+                        render_frame(false, last_submitted, last_scissor_changes,
+                            last_detail_draws);
                         ++frames;
-                        last_submitted = submitted;
-                        last_scissor_changes = scissor_changes;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
                     emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu/%lu draws/frame "
-                         "(scissor changes %lu)\n",
+                         "(detail draws %lu, scissor changes %lu)\n",
                         frames, elapsed,
                         elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
                         last_submitted, (unsigned long)level_mesh.draws.size(),
-                        last_scissor_changes);
+                        last_detail_draws, last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
+
+                    unsigned long preflight_submitted = 0;
+                    unsigned long preflight_scissor = 0;
+                    unsigned long preflight_detail = 0;
+                    render_frame(true, preflight_submitted, preflight_scissor, preflight_detail);
+                    emit("[ps3] detail preflight: %lu/%lu draws through the 4-sampler detail program\n",
+                        preflight_detail, preflight_submitted);
 
                     const bool idle_ok = ps3RsxWaitIdle();
                     emit("[ps3] wait idle: %s\n", idle_ok ? "ok" : "failed");

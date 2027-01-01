@@ -348,6 +348,26 @@ by month under [`log/`](log/) and should be searched on demand.
   in 1,955 ms (30.7 fps)** — fourth-sampler/detail path costs about half the
   frame rate vs 59.1 fps before; readback 75/144 differ from clear / 144
   non-black, `PASS`, clean exit to XMB.
+- Proper-port detail-path performance tuning + two-variant level programs:
+  `level.{vcg,fcg}` uses squared-distance fade (no `sqrt` per vertex), one fade
+  interpolant and a leaner branchless detail blend; new `level_base.{vcg,fcg}`
+  is the 3-sampler no-detail program (both compiled into `level_shaders.c`).
+  `LevelPipeline` now owns both programs (`use_detail_program(bool)`), caches
+  per-unit texture descriptors, and uses bilinear+nearest-mip filtering for
+  sun/hemi/detail (diffuse stays trilinear). `LevelDraw` carries each merged
+  group's axis-aligned bounds; `ps3_rsx_level_test` picks the detail program
+  only for groups within the engine `r__dtex_range` (50 m), sorts opaque draws
+  nearest-sector/front-to-back, runs an untimed detail-preflight frame, and
+  times 60 presented frames. **Hardware-verified** (2027-01-01, snapshot
+  `20270101-161515`, remote mtime `20270101141442`, package **2,355,824 B**):
+  detail range 50.0 m (engine); **60 frames in 1,015 ms (59.1 fps)**, 502/612
+  draws/frame (detail draws 0 at the high orbit camera, scissor changes 30),
+  **detail preflight 375/502 draws through the 4-sampler detail program**,
+  readback 75/144 differ from clear / 144 non-black (from the preflight frame),
+  `PASS`, clean exit to XMB. Diagnostics confirmed the 4-sampler shader was
+  just past the 60 Hz vsync interval: a 3-sampler diagnostic with detail maps
+  loaded/bound ran 59.0 fps (1,017 ms); display refresh was confirmed 60 Hz by
+  `ps3_rsx_renderer_test` (59.7 fps).
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -380,10 +400,9 @@ by month under [`log/`](log/) and should be searched on demand.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
   full `CRenderDevice`/gameplay loop, GameModule), proper-port sky/trees,
-  dynamic lighting/shadows, detail-path performance tuning and finer
-  per-visual culling/LOD windows on top of the shaded/transparent/detail level
-  slice, full gameplay loop, physics, A-Life, scripting, and the rest of the
-  full-game subsystems.
+  dynamic lighting/shadows and finer per-visual culling/LOD windows on top of
+  the shaded/transparent/detail level slice, full gameplay loop, physics,
+  A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -458,11 +477,11 @@ Candidate next slices (pick one, split if large):
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
-   portal/sector-scene, portal-culled, R1 lightmap/fog, transparency and
-   detail-map tests all pass on hardware. Next slices are proper-port trees/
-   instanced visuals, sky/weather objects, detail-path performance tuning,
-   finer per-visual culling/LOD windows, full `CRenderDevice` bring-up, or a
-   real PPC64 big-endian Lua interpreter/replacement.
+   portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map
+   and detail-performance tests all pass on hardware. Next slices are
+   proper-port trees/instanced visuals, sky/weather objects, finer per-visual
+   culling/LOD windows, full `CRenderDevice` bring-up, or a real PPC64
+   big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

@@ -1,0 +1,25 @@
+// Original PS3 level vertex program without detail: clip-space transform,
+// diffuse UV, lightmap UV and per-vertex weather-fog factor. Used for groups
+// whose geometry lies entirely past the R1 detail fade range (and for level
+// materials without a detail association).
+
+void main
+(
+	float3 vertexPosition : POSITION,
+	float2 vertexTexCoord : TEXCOORD0,
+	float2 vertexLightmap : TEXCOORD1,
+
+	uniform float4x4 mvp,
+	uniform float4 fog_plane,
+
+	out float4 oPosition : POSITION,
+	out float2 oTexCoord : TEXCOORD0,
+	out float2 oLightmap : TEXCOORD1,
+	out float oFog : TEXCOORD2
+)
+{
+	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
+	oTexCoord = vertexTexCoord;
+	oLightmap = vertexLightmap;
+	oFog = dot(float4(vertexPosition, 1.0f), fog_plane);
+}
