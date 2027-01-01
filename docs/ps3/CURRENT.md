@@ -481,6 +481,18 @@ by month under [`log/`](log/) and should be searched on demand.
   0.11)`; timed **60 frames in 1,002 ms (59.9 fps)** with tree wind draws 0;
   detail preflight **tree wind draws 488** (and tree detail draws 267); readback
   144/144 differ from clear / 138 non-black, `PASS`, clean exit to XMB.
+- Opt-in debug screenshots for proper-port render tests
+  (`ps3/debug/screenshot.{h,cpp}` shared PNG writer/trigger parser,
+  `rsx_renderer.cpp` `ps3RsxReadPixels`, `ps3_rsx_level_test` support under
+  `XRAY_PS3_SCREENSHOTS` default OFF, `tools/ps3-fetch.py` now fetches
+  `ps3_*.png`). **Hardware-verified debug build** (screenshot ON trigger
+  `frame:30,frame:60`, package **2,390,640 B**, snapshot `20270101-232822`,
+  remote mtime `20270101212007`): log wrote both `1280x720 2765798`-byte PNGs;
+  `ps3_demo` debug build (triggers `frame:30,degree:90,180,270`, package
+  **1,019,504 B**, remote mtime `20270101212114`) wrote all four PNGs and was
+  visually correct; default OFF builds unchanged. Enabling screenshots adds a
+  wait-idle/PNG-write hitch (level test screenshot build measured 31.2 fps);
+  keep public builds OFF.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -597,9 +609,13 @@ Candidate next slices (pick one, split if large):
   (full sky+trees+level at 59.9 fps). Next slices are static tree bake/run
   coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic LOD
   variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
-  real PPC64 big-endian Lua interpreter/replacement. Open user report: black
-  terrain blocks close to the camera were seen (probably `ps3_demo`, package/
-  screenshot not yet identified) — investigate and confirm with a log/image.
+  real PPC64 big-endian Lua interpreter/replacement. Open issue confirmed by
+  screenshots: `ps3_rsx_level_test` shows pure-black terrain blocks in the
+  foreground terrain (identical in base frame 30 and detail/wind preflight
+  frame 60); `ps3_demo` screenshots are visually clean with no pure-black
+  pixels. Likely candidate to check: unbaked/shadowed terrain exposed by the
+  test's weaker fog (near 604.4 m/far 2900.9 m vs demo 143.8/1675.3 m), or a
+  material/lightmap path difference; needs root-causing.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are
