@@ -2,7 +2,7 @@
 // luminance-in-alpha baked lightmaps (sun and hemi), optional diffuse detail
 // map with distance fade, and linear weather fog. A neutral grey page with
 // alpha 128 makes an absent lightmap a no-op after the x2 luminance decode;
-// detail_params.z = 0 yields detailFactors = (0, 0.5), so detail * 2 = 1.
+// detail_params.z = 0 yields detailMul = 0, so detail * 2 = 1.
 
 void main
 (
@@ -10,7 +10,7 @@ void main
 	float2 lightmapCoord : TEXCOORD1,
 	float vertexFog : TEXCOORD2,
 	float2 detailCoord : TEXCOORD3,
-	float2 detailFactors : TEXCOORD4,
+	float detailMul : TEXCOORD4,
 
 	uniform sampler2D diffuseMap,
 	uniform sampler2D sunMap,
@@ -26,15 +26,16 @@ void main
 	if (alphaTest.x > 0.0f && base.a < alphaTest.x)
 		discard;
 
-	float sun = tex2D(sunMap, lightmapCoord).a * 2.0f;
-	float hemi = tex2D(hemiMap, lightmapCoord).a * 2.0f;
-	float3 detail = float3(detailFactors.y, detailFactors.y, detailFactors.y);
-	if (detailFactors.x > 0.0f)
-	{
-		float3 sample = tex2D(detailMap, detailCoord).rgb;
-		detail = sample * detailFactors.x + detailFactors.y;
-	}
-	float3 colour = base.rgb * (sun * hemi) * (detail * 2.0f);
+	// Sun and hemi are luminance in alpha decoded * 2 each, so their product
+	// gets one shared * 4 constant instead of two separate decodes.
+	float light = tex2D(sunMap, lightmapCoord).a * tex2D(hemiMap, lightmapCoord).a * 4.0f;
+	// detailMul = 0 for materials without detail and for fragments past the
+	// fade range; detail * 2 collapses to sample * (2*detailMul) + (1-detailMul),
+	// which is exactly 1 when detailMul is 0. The fetch is unconditional so the
+	// fragment program has no per-pixel branch.
+	float3 detail2 = tex2D(detailMap, detailCoord).rgb * (detailMul * 2.0f) +
+		(1.0f - detailMul);
+	float3 colour = base.rgb * light * detail2;
 	float3 fogged = lerp(fog_color.rgb, colour, saturate(vertexFog));
 	oColor = float4(fogged, base.a);
 }

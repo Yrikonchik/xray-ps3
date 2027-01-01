@@ -1,7 +1,10 @@
 // Original PS3 level vertex program: clip-space transform, diffuse UV,
-// lightmap UV, per-vertex weather-fog factor and terrain-detail fade factors.
-// Matches ps3geom::FloatVertex (28 bytes: position 0, diffuse UV 12, lightmap
-// UV 20).
+// lightmap UV, per-vertex weather-fog factor and terrain-detail fade. Matches
+// ps3geom::FloatVertex (28 bytes: position 0, diffuse UV 12, lightmap UV 20).
+//
+// The detail fade is squared directly: dtl = min(distance^2 / range^2, 1),
+// so no length()/sqrt is needed per vertex. Only one fade interpolant is
+// passed on; the fragment program reconstructs the additive term from it.
 
 void main
 (
@@ -19,7 +22,7 @@ void main
 	out float2 oLightmap : TEXCOORD1,
 	out float oFog : TEXCOORD2,
 	out float2 oDetailCoord : TEXCOORD3,
-	out float2 oDetail : TEXCOORD4
+	out float oDetailMul : TEXCOORD4
 )
 {
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
@@ -27,9 +30,8 @@ void main
 	oLightmap = vertexLightmap;
 	oFog = dot(float4(vertexPosition, 1.0f), fog_plane);
 
-	float dt_distance = length(vertexPosition - eye_position.xyz) * detail_params.w;
-	float dtl = min(dt_distance * dt_distance, 1.0f);
+	float3 dt_delta = (vertexPosition - eye_position.xyz) * detail_params.w;
+	float dtl = min(dot(dt_delta, dt_delta), 1.0f);
 	oDetailCoord = vertexTexCoord * detail_params.xy;
-	oDetail.x = (1.0f - dtl) * detail_params.z;
-	oDetail.y = 0.5f * (1.0f + detail_params.z * (dtl - 1.0f));
+	oDetailMul = (1.0f - dtl) * detail_params.z;
 }

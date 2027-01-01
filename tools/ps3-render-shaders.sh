@@ -48,6 +48,8 @@ cgcomp_run -v basic.vcg basic_vpo.vpo
 cgcomp_run -f basic.fcg basic_fpo.fpo
 cgcomp_run -v level.vcg level_vpo.vpo
 cgcomp_run -f level.fcg level_fpo.fpo
+cgcomp_run -v level_base.vcg level_base_vpo.vpo
+cgcomp_run -f level_base.fcg level_base_fpo.fpo
 
 python3 - <<'PY'
 import os
@@ -75,6 +77,8 @@ with open("basic_shaders.c", "w") as out:
 with open("level_shaders.c", "w") as out:
     out.write(emit("level_vpo", "level_vpo.vpo"))
     out.write(emit("level_fpo", "level_fpo.fpo"))
+    out.write(emit("level_base_vpo", "level_base_vpo.vpo"))
+    out.write(emit("level_base_fpo", "level_base_fpo.fpo"))
 
 print("basic_shaders.c and level_shaders.c written")
 PY

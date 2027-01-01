@@ -51,6 +51,10 @@ struct LevelDraw
     u32 sector = ps3geom::kNoSectorVisual;
     float sphere_center[3] = {};
     float sphere_radius = 0.0f;
+    // Axis-aligned bounds of the merged group's source visuals, for tighter
+    // distance-based program selection (detail vs base shader).
+    float bb_min[3] = {};
+    float bb_max[3] = {};
 };
 
 struct LevelMesh

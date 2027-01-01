@@ -270,7 +270,11 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         if (group.has_bounds)
         {
             for (int axis = 0; axis < 3; ++axis)
+            {
+                draw.bb_min[axis] = group.bb_min[axis];
+                draw.bb_max[axis] = group.bb_max[axis];
                 draw.sphere_center[axis] = (group.bb_min[axis] + group.bb_max[axis]) * 0.5f;
+            }
             float radius_sq = 0.0f;
             for (int axis = 0; axis < 3; ++axis)
             {

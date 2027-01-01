@@ -150,10 +150,14 @@ the basic quad for 120 frames and checks five readback pixels (log:
 `ps3_rsx_level_test` loads `l01_escape` `level`/`level.geom` through xrCore,
 uploads all buffers with `ps3/render/rsx_level.cpp`, uploads diffuse + sun/hemi
 lightmap DDS textures, portal-culls/scissors the MT0/MT2 visuals and draws them
-with the R1-style level+fog program (`rsx_level_pipeline.cpp`), applying
+with the R1-style level+fog programs (`rsx_level_pipeline.cpp`), applying
 material blend/alpha-test rules, diffuse detail maps from `textures.ltx` and a
-back-to-front transparent pass for 60 frames, checking a 16x9 readback grid
-(log: `/dev_hdd0/tmp/ps3_rsx_level_test.log`).
+back-to-front transparent pass. The pipeline has a 4-sampler detail program and
+a 3-sampler base program; draw groups whose bounds lie beyond the engine
+`r__dtex_range` (50 m) use the base program, and an untimed detail-preflight
+frame exercises the detail program on the same scene. The timed 60-frame loop is
+followed by a 16x9 readback grid check (log:
+`/dev_hdd0/tmp/ps3_rsx_level_test.log`).
 `ps3_sdl_test` exercises the PS3 SDL event queue/gamecontroller, keyboard and
 mouse backend over `ioPad`/`ioKb`/`ioMouse`, display-mode queries and window
 state events for 10 s (logs to `/dev_hdd0/tmp/ps3_sdl_test.log`); the SDL stub
