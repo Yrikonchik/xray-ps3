@@ -20,6 +20,7 @@
 #include "rsx_level_pipeline.h"
 #include "rsx_pipeline.h"
 #include "rsx_renderer.h"
+#include "rsx_sky.h"
 #include "rsx_texture2d.h"
 
 #include "FS.h"
@@ -314,6 +315,194 @@ struct ShaderTextures
     ps3render::Texture2D hemi;
     ps3render::Texture2D detail;
 };
+
+std::string ascii_lower(const char* text)
+{
+    std::string out = text != nullptr ? text : "";
+    for (char& c : out)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return out;
+}
+
+const CInifile::Sect* find_ini_section(CInifile& ini, const std::string& name)
+{
+    const std::string wanted = ascii_lower(name.c_str());
+    for (CInifile::Sect* section : ini.sections())
+    {
+        if (section != nullptr && ascii_lower(section->Name.c_str()) == wanted)
+            return section;
+    }
+    return nullptr;
+}
+
+bool find_ini_item(const CInifile::Sect& section, const char* key, std::string& value)
+{
+    const std::string wanted = ascii_lower(key);
+    for (const CInifile::Item& item : section.Data)
+    {
+        if (ascii_lower(item.first.c_str()) == wanted)
+        {
+            value = item.second.c_str() != nullptr ? item.second.c_str() : "";
+            return true;
+        }
+    }
+    return false;
+}
+
+struct WeatherSky
+{
+    bool ok = false;
+    std::string config_path;
+    std::string env_section;
+    std::string texture;
+    float colour[3] = { 0.5f, 0.5f, 0.5f };
+    float rotation_degrees = 0.0f;
+};
+
+// Resolves the ShoC `[weathers] default` -> 09:00 -> environment section from
+// system.ltx through the real CInifile/FS path and applies the engine's
+// CEnvDescriptor::load old-style sky_color halving.
+bool load_weather_sky(WeatherSky& out)
+{
+    out = {};
+    string_path config_path;
+    const char* const candidates[4][2] = {
+        { "$game_config$", "system.ltx" },
+        { "$game_data$", "config\\system.ltx" },
+        { "$game_data$", "configs\\system.ltx" },
+        { "$game_config$", "configs\\system.ltx" },
+    };
+    bool found = false;
+    for (const auto& candidate : candidates)
+    {
+        config_path[0] = 0;
+        const char* resolved = FS.update_path(config_path, candidate[0], candidate[1], false);
+        if (resolved != nullptr && config_path[0] != 0 && FS.exist(config_path))
+        {
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    out.config_path = config_path;
+    CInifile ini(config_path, true);
+
+    std::string weather_section;
+    if (const CInifile::Sect* weathers = find_ini_section(ini, "weathers"))
+    {
+        std::string value;
+        if (find_ini_item(*weathers, "default", value))
+            weather_section = ascii_lower(value.c_str());
+    }
+    std::string env_section;
+    if (!weather_section.empty())
+    {
+        if (const CInifile::Sect* weather = find_ini_section(ini, weather_section))
+        {
+            for (const CInifile::Item& item : weather->Data)
+            {
+                const std::string key = ascii_lower(item.first.c_str());
+                if (key.size() >= 5 && key.compare(0, 5, "09:00") == 0)
+                {
+                    env_section = ascii_lower(item.second.c_str() != nullptr ?
+                        item.second.c_str() : "");
+                    break;
+                }
+            }
+        }
+    }
+    if (env_section.empty())
+    {
+        for (CInifile::Sect* section : ini.sections())
+        {
+            if (section == nullptr || section->Name.size() == 0)
+                continue;
+            const std::string name = ascii_lower(section->Name.c_str());
+            if (name.find("09") != std::string::npos && name.find("weather") != std::string::npos)
+            {
+                env_section = name;
+                break;
+            }
+        }
+    }
+    if (env_section.empty())
+        return false;
+    const CInifile::Sect* env = find_ini_section(ini, env_section);
+    if (env == nullptr)
+        return false;
+
+    std::string value;
+    if (!find_ini_item(*env, "sky_texture", value) || value.empty())
+        return false;
+    out.texture = value;
+    float colour[3] = { 1.0f, 1.0f, 1.0f };
+    if (find_ini_item(*env, "sky_color", value))
+    {
+        for (char& c : value)
+            if (c == ',')
+                c = ' ';
+        float r = 1.0f, g = 1.0f, b = 1.0f;
+        if (std::sscanf(value.c_str(), "%f %f %f", &r, &g, &b) == 3)
+        {
+            colour[0] = r;
+            colour[1] = g;
+            colour[2] = b;
+        }
+    }
+    // ShoC environment sections are loaded with old_style=true:
+    // CEnvDescriptor::load halves sky_color.
+    out.colour[0] = colour[0] * 0.5f;
+    out.colour[1] = colour[1] * 0.5f;
+    out.colour[2] = colour[2] * 0.5f;
+    out.rotation_degrees = 0.0f;
+    if (find_ini_item(*env, "sky_rotation", value))
+        out.rotation_degrees = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    out.env_section = env_section;
+    out.ok = true;
+    return true;
+}
+
+void camera_basis(const float eye[3], const float target[3], float forward[3], float right[3],
+    float up[3])
+{
+    const float world_up[3] = { 0.0f, 1.0f, 0.0f };
+    for (int axis = 0; axis < 3; ++axis)
+        forward[axis] = target[axis] - eye[axis];
+    const float forward_length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] +
+        forward[2] * forward[2]);
+    if (forward_length < 1.0e-6f)
+    {
+        forward[0] = 0.0f;
+        forward[1] = 0.0f;
+        forward[2] = -1.0f;
+    }
+    else
+    {
+        for (int axis = 0; axis < 3; ++axis)
+            forward[axis] /= forward_length;
+    }
+    right[0] = world_up[1] * forward[2] - world_up[2] * forward[1];
+    right[1] = world_up[2] * forward[0] - world_up[0] * forward[2];
+    right[2] = world_up[0] * forward[1] - world_up[1] * forward[0];
+    const float right_length = std::sqrt(right[0] * right[0] + right[1] * right[1] +
+        right[2] * right[2]);
+    if (right_length < 1.0e-6f)
+    {
+        right[0] = 1.0f;
+        right[1] = 0.0f;
+        right[2] = 0.0f;
+    }
+    else
+    {
+        for (int axis = 0; axis < 3; ++axis)
+            right[axis] /= right_length;
+    }
+    up[0] = forward[1] * right[2] - forward[2] * right[1];
+    up[1] = forward[2] * right[0] - forward[0] * right[2];
+    up[2] = forward[0] * right[1] - forward[1] * right[0];
+}
 } // namespace
 
 int main()
@@ -390,6 +579,27 @@ int main()
                         pipeline.position_attrib(), pipeline.texcoord_attrib(),
                         pipeline.lightmap_attrib(), pipeline.diffuse_unit(), pipeline.sun_unit(),
                         pipeline.hemi_unit(), pipeline.detail_unit());
+
+                ps3render::SkyPipeline sky_pipeline;
+                bool sky_pipeline_ok = context != nullptr && sky_pipeline.initialize(context);
+                if (!sky_pipeline_ok)
+                    emit("[ps3] sky pipeline init failed: %s\n",
+                        sky_pipeline.last_error() != nullptr ? sky_pipeline.last_error() : "no context");
+                else
+                    emit("[ps3] sky pipeline ready: position attr %u, sky unit %u\n",
+                        sky_pipeline.position_attrib(), sky_pipeline.sky_texture_unit());
+
+                WeatherSky weather;
+                const bool weather_ok = load_weather_sky(weather);
+                if (weather_ok)
+                    emit("[ps3] weather: %s section %s, sky_texture %s, sky_color (%.3f %.3f %.3f) "
+                         "(config x0.5 old-style), sky_rotation %.1f deg\n",
+                        weather.config_path.c_str(), weather.env_section.c_str(),
+                        weather.texture.c_str(), weather.colour[0], weather.colour[1],
+                        weather.colour[2], weather.rotation_degrees);
+                else
+                    emit("[ps3] weather: no ShoC 09:00 sky preset found in system.ltx\n");
+                bool sky_ready = false;
 
                 std::string geom_name;
                 std::string level_name;
@@ -756,6 +966,45 @@ int main()
                 }
                 ok = ok && textures_ok;
 
+                ps3render::Texture2D sky_cube;
+                if (weather_ok && sky_pipeline_ok && context != nullptr)
+                {
+                    std::string alias;
+                    std::string path;
+                    ps3geom::texture_path_for(weather.texture, kLevelDirName, alias, path);
+                    std::vector<std::uint8_t> sky_bytes;
+                    if (!read_fs_file(alias.c_str(), path.c_str(), sky_bytes))
+                    {
+                        emit("[ps3] sky: %s is missing (%s / %s)\n", weather.texture.c_str(),
+                            alias.c_str(), path.c_str());
+                    }
+                    else
+                    {
+                        const char* sky_error = nullptr;
+                        if (!ps3render::upload_dds_texture(context, sky_bytes.data(), sky_bytes.size(),
+                                sky_cube, &sky_error))
+                        {
+                            emit("[ps3] sky: upload failed (%s): %s\n",
+                                sky_error != nullptr ? sky_error : "unknown", path.c_str());
+                        }
+                        else if (!sky_cube.cubemap)
+                        {
+                            emit("[ps3] sky: %s is not a cubemap\n", path.c_str());
+                        }
+                        else
+                        {
+                            sky_ready = true;
+                            emit("[ps3] sky: %ux%u DXT1 mips=%u pitch=%u gcm_format=%u cubemap=1\n",
+                                sky_cube.width, sky_cube.height, sky_cube.mip_count, sky_cube.pitch,
+                                sky_cube.gcm_format);
+                        }
+                    }
+                }
+                else if (!weather_ok)
+                {
+                    emit("[ps3] sky: skipped (no weather sky preset)\n");
+                }
+
                 struct SectorPixelRect
                 {
                     bool valid = false;
@@ -849,6 +1098,20 @@ int main()
                     const float detail_inv_range = 1.0f / detail_range;
                     emit("[ps3] detail: %lu entries enabled, range %.1f m (engine r__dtex_range)\n",
                         detail_ok, detail_range);
+                    float sky_forward[3];
+                    float sky_right[3];
+                    float sky_up[3];
+                    camera_basis(eye, center, sky_forward, sky_right, sky_up);
+                    const float sky_tan_half = std::tan(60.0f * 3.14159265f / 180.0f * 0.5f);
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        sky_right[axis] *= sky_tan_half * aspect;
+                        sky_up[axis] *= sky_tan_half;
+                    }
+                    const float sky_rotation_rad =
+                        weather.rotation_degrees * (3.14159265f / 180.0f);
+                    const float sky_colour[3] = { weather.colour[0], weather.colour[1],
+                        weather.colour[2] };
 
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
                     {
@@ -1091,6 +1354,12 @@ int main()
                         ps3RsxSetClearColor(kClearColour);
                         GEnv.Render->Begin();
                         GEnv.Render->Clear();
+                        if (sky_ready)
+                        {
+                            sky_pipeline.begin_frame(stats.width, stats.height);
+                            sky_pipeline.draw(sky_cube, sky_forward, sky_right, sky_up, sky_colour,
+                                sky_rotation_rad);
+                        }
                         pipeline.begin_frame(stats.width, stats.height);
                         pipeline.set_mvp(view_projection.m);
                         pipeline.set_fog(fog_plane, fog_colour);
