@@ -648,10 +648,11 @@ int main()
                     emit("[ps3] tree pipeline init failed: %s\n",
                         tree_pipeline.last_error() != nullptr ? tree_pipeline.last_error() : "no context");
                 else
-                    emit("[ps3] tree pipeline ready: position attr %u, uv %u, normal %u, hemi %u, unit %u\n",
+                    emit("[ps3] tree pipeline ready: position attr %u, uv %u, normal %u, hemi %u, "
+                         "unit %u, detail unit %u\n",
                         tree_pipeline.position_attrib(), tree_pipeline.texcoord_attrib(),
                         tree_pipeline.normal_attrib(), tree_pipeline.hemi_attrib(),
-                        tree_pipeline.texture_unit());
+                        tree_pipeline.texture_unit(), tree_pipeline.detail_unit());
 
                 WeatherSky weather;
                 const bool weather_ok = load_weather_sky(weather);
@@ -902,6 +903,9 @@ int main()
                 unsigned long detail_missing = 0;
                 unsigned long tree_diffuse_ok = 0;
                 unsigned long tree_diffuse_missing = 0;
+                unsigned long tree_detail_entries = 0;
+                unsigned long tree_detail_ok = 0;
+                unsigned long tree_detail_missing = 0;
                 std::vector<float> shader_detail_scale(level.shaders.size(), 1.0f);
                 std::vector<bool> shader_has_detail(level.shaders.size(), false);
                 bool textures_ok = level_ok;
@@ -1074,6 +1078,23 @@ int main()
                         textures.sun = neutral_texture;
                         textures.hemi = neutral_texture;
                         textures.detail = neutral_texture;
+                        const std::string base_key = ps3geom::normalize_texture_name(diffuse_name);
+                        const auto association = detail_associations.find(base_key);
+                        if (association != detail_associations.end())
+                        {
+                            ++tree_detail_entries;
+                            if (resolve(association->second.detail, textures.detail))
+                            {
+                                shader_detail_scale[tree.shader_id] = association->second.scale;
+                                shader_has_detail[tree.shader_id] = true;
+                                ++tree_detail_ok;
+                            }
+                            else
+                            {
+                                textures.detail = neutral_texture;
+                                ++tree_detail_missing;
+                            }
+                        }
                         shader_textures[tree.shader_id] = textures;
                     }
                     unsigned long unique_loaded = 0;
@@ -1086,9 +1107,11 @@ int main()
                         unique_loaded, diffuse_ok, diffuse_missing, sun_ok, sun_missing, hemi_ok,
                         hemi_missing, neutral_lightmap_entries, detail_ok, detail_missing, detail_entries,
                         (unsigned long)(SDL_GetTicks() - tex_start));
-                    emit("[ps3] tree textures: diffuse %lu ok / %lu missing across %lu instances\n",
+                    emit("[ps3] tree textures: diffuse %lu ok / %lu missing across %lu instances; "
+                         "detail %lu ok / %lu missing of %lu associated entries\n",
                         tree_diffuse_ok, tree_diffuse_missing,
-                        (unsigned long)tree_mesh.draws.size());
+                        (unsigned long)tree_mesh.draws.size(),
+                        tree_detail_ok, tree_detail_missing, tree_detail_entries);
                     textures_ok = diffuse_ok > 0;
                 }
                 ok = ok && textures_ok;
@@ -1543,7 +1566,7 @@ int main()
                         unsigned long& scissor_out, unsigned long& detail_out,
                         unsigned long long& triangles_out, unsigned long& lod_draws_out,
                         unsigned long& lod_invalid_out, unsigned long& range_ssa_out,
-                        unsigned long& range_frustum_out) {
+                        unsigned long& range_frustum_out, unsigned long& tree_detail_out) {
                         sysUtilCheckCallback();
                         ps3RsxSetClearColor(kClearColour);
                         GEnv.Render->Begin();
@@ -1554,6 +1577,7 @@ int main()
                             sky_pipeline.draw(sky_cube, sky_forward, sky_right, sky_up, sky_colour,
                                 sky_rotation_rad);
                         }
+                        unsigned long tree_detail_draws = 0;
                         if (tree_pipeline_ok && !tree_draws.empty())
                         {
                             tree_pipeline.begin_frame(stats.width, stats.height);
@@ -1562,6 +1586,9 @@ int main()
                                 weather_sun_dir);
                             tree_pipeline.set_fog(fog_plane, fog_colour);
                             u32 tree_sector = 0xffffffffu;
+                            u32 bound_tree_shader = 0xffffffffu;
+                            bool bound_tree_detail = tree_pipeline.detail_program_active();
+                            bool have_tree_shader = false;
                             for (const ps3render::TreeDraw* tree : tree_draws)
                             {
                                 if (portal_cull_ready && tree->sector != tree_sector)
@@ -1580,12 +1607,52 @@ int main()
                                     }
                                     tree_sector = tree->sector;
                                 }
+                                const bool has_detail = tree->shader_id < shader_has_detail.size() &&
+                                    shader_has_detail[tree->shader_id];
+                                bool use_detail = has_detail;
+                                if (use_detail && !force_detail)
+                                {
+                                    const float dx = tree->sphere_center[0] - eye[0];
+                                    const float dy = tree->sphere_center[1] - eye[1];
+                                    const float dz = tree->sphere_center[2] - eye[2];
+                                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                    const float near_distance =
+                                        std::max(0.0f, distance - tree->sphere_radius);
+                                    use_detail = near_distance <= detail_range;
+                                }
+                                if (use_detail)
+                                    ++tree_detail_draws;
+                                const bool program_changed = use_detail != bound_tree_detail;
+                                if (program_changed)
+                                {
+                                    tree_pipeline.use_detail_program(use_detail);
+                                    bound_tree_detail = use_detail;
+                                }
+                                if (!have_tree_shader || tree->shader_id != bound_tree_shader ||
+                                    program_changed)
+                                {
+                                    const float detail_scale = has_detail ?
+                                        shader_detail_scale[tree->shader_id] : 1.0f;
+                                    const float detail_params[4] = {
+                                        detail_scale, detail_scale, has_detail ? 1.0f : 0.0f,
+                                        detail_inv_range,
+                                    };
+                                    tree_pipeline.set_detail(eye_position, detail_params);
+                                    bound_tree_shader = tree->shader_id;
+                                    have_tree_shader = true;
+                                }
                                 ps3render::Texture2D diffuse;
+                                ps3render::Texture2D detail;
                                 if (tree->shader_id < shader_textures.size())
+                                {
                                     diffuse = shader_textures[tree->shader_id].diffuse;
+                                    detail = shader_textures[tree->shader_id].detail;
+                                }
                                 if (diffuse.width == 0)
                                     diffuse = neutral_texture;
-                                tree_pipeline.draw(*tree, diffuse);
+                                if (detail.width == 0)
+                                    detail = neutral_texture;
+                                tree_pipeline.draw(*tree, diffuse, detail);
                             }
                             if (portal_cull_ready && tree_sector != 0xffffffffu)
                                 tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
@@ -1814,6 +1881,7 @@ int main()
                         lod_invalid_out = lod_invalid;
                         range_ssa_out = range_ssa_culled;
                         range_frustum_out = range_frustum_culled;
+                        tree_detail_out = tree_detail_draws;
                     };
 
                     const Uint32 start = SDL_GetTicks();
@@ -1825,24 +1893,26 @@ int main()
                     unsigned long last_lod_invalid = 0;
                     unsigned long last_range_ssa = 0;
                     unsigned long last_range_frustum = 0;
+                    unsigned long last_tree_detail = 0;
                     unsigned long long last_triangles = 0;
                     for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
                     {
                         render_frame(false, last_submitted, last_scissor_changes,
                             last_detail_draws, last_triangles, last_lod_draws,
-                            last_lod_invalid, last_range_ssa, last_range_frustum);
+                            last_lod_invalid, last_range_ssa, last_range_frustum,
+                            last_tree_detail);
                         ++frames;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
                     emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu/%lu draws/frame "
                          "(%llu tris, MT2 LOD draws %lu, invalid %lu, MT0 ranges culled SSA %lu "
-                         "frustum %lu, detail draws %lu, scissor changes %lu)\n",
+                         "frustum %lu, detail draws %lu, tree detail draws %lu, scissor changes %lu)\n",
                         frames, elapsed,
                         elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
                         last_submitted, (unsigned long)level_mesh.draws.size(),
                         last_triangles, last_lod_draws, last_lod_invalid,
                         last_range_ssa, last_range_frustum,
-                        last_detail_draws, last_scissor_changes);
+                        last_detail_draws, last_tree_detail, last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
 
                     unsigned long preflight_submitted = 0;
@@ -1852,14 +1922,17 @@ int main()
                     unsigned long preflight_lod_invalid = 0;
                     unsigned long preflight_range_ssa = 0;
                     unsigned long preflight_range_frustum = 0;
+                    unsigned long preflight_tree_detail = 0;
                     unsigned long long preflight_triangles = 0;
                     render_frame(true, preflight_submitted, preflight_scissor, preflight_detail,
                         preflight_triangles, preflight_lod_draws, preflight_lod_invalid,
-                        preflight_range_ssa, preflight_range_frustum);
+                        preflight_range_ssa, preflight_range_frustum, preflight_tree_detail);
                     emit("[ps3] detail preflight: %lu/%lu draws through the 4-sampler detail program "
-                         "(%llu tris, MT2 LOD draws %lu, MT0 ranges culled SSA %lu frustum %lu)\n",
+                         "(%llu tris, MT2 LOD draws %lu, MT0 ranges culled SSA %lu frustum %lu), "
+                         "tree detail draws %lu\n",
                         preflight_detail, preflight_submitted, preflight_triangles,
-                        preflight_lod_draws, preflight_range_ssa, preflight_range_frustum);
+                        preflight_lod_draws, preflight_range_ssa, preflight_range_frustum,
+                        preflight_tree_detail);
 
                     const bool idle_ok = ps3RsxWaitIdle();
                     emit("[ps3] wait idle: %s\n", idle_ok ? "ok" : "failed");

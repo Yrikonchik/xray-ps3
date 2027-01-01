@@ -81,55 +81,81 @@ public:
         const float sun_dir[3]);
     void set_fog(const float plane[4], const float colour[4]);
     void set_scissor(u32 x, u32 y, u32 width, u32 height);
-    void draw(const TreeDraw& tree, const Texture2D& diffuse);
+    void set_detail(const float eye_position[4], const float detail_params[4]);
+    void use_detail_program(bool detail);
+    bool detail_program_active() const { return m_detail_program_active; }
+    void draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail);
 
-    u32 position_attrib() const { return m_position_attrib; }
-    u32 texcoord_attrib() const { return m_texcoord_attrib; }
-    u32 normal_attrib() const { return m_normal_attrib; }
-    u32 hemi_attrib() const { return m_hemi_attrib; }
-    u32 texture_unit() const { return m_texture_unit; }
+    u32 position_attrib() const { return m_base.position_attrib; }
+    u32 texcoord_attrib() const { return m_base.texcoord_attrib; }
+    u32 normal_attrib() const { return m_base.normal_attrib; }
+    u32 hemi_attrib() const { return m_base.hemi_attrib; }
+    u32 texture_unit() const { return m_base.texture_unit; }
+    u32 detail_unit() const { return m_detail.detail_unit; }
 
 private:
+    struct Program
+    {
+        rsxVertexProgram* vpo = nullptr;
+        rsxFragmentProgram* fpo = nullptr;
+        void* vp_ucode = nullptr;
+        u32 vp_ucode_size = 0;
+        void* fp_ucode = nullptr;
+        u32 fp_ucode_size = 0;
+        u32* fp_buffer = nullptr;
+        u32 fp_offset = 0;
+        rsxProgramConst* mvp_const = nullptr;
+        rsxProgramConst* model_const = nullptr;
+        rsxProgramConst* c_scale_const = nullptr;
+        rsxProgramConst* c_bias_const = nullptr;
+        rsxProgramConst* c_sun_const = nullptr;
+        rsxProgramConst* hemi_color_const = nullptr;
+        rsxProgramConst* sun_color_const = nullptr;
+        rsxProgramConst* sun_dir_const = nullptr;
+        rsxProgramConst* ambient_const = nullptr;
+        rsxProgramConst* fog_plane_const = nullptr;
+        rsxProgramConst* eye_position_const = nullptr;
+        rsxProgramConst* detail_params_const = nullptr;
+        rsxProgramConst* alpha_test_const = nullptr;
+        rsxProgramConst* fog_colour_const = nullptr;
+        rsxProgramAttrib* position_program_attrib = nullptr;
+        rsxProgramAttrib* texcoord_program_attrib = nullptr;
+        rsxProgramAttrib* normal_program_attrib = nullptr;
+        rsxProgramAttrib* hemi_program_attrib = nullptr;
+        rsxProgramAttrib* diffuse_attrib = nullptr;
+        rsxProgramAttrib* detail_attrib = nullptr;
+        u32 position_attrib = 0;
+        u32 texcoord_attrib = 0;
+        u32 normal_attrib = 0;
+        u32 hemi_attrib = 0;
+        u32 texture_unit = 0;
+        u32 detail_unit = 0;
+        bool has_detail = false;
+    };
+
+    bool initialize_program(Program& program, const std::uint8_t* vpo_data,
+        const std::uint8_t* fpo_data, bool has_detail);
+    void load_active_program();
+    void upload_active_constants();
+
     gcmContextData* m_context = nullptr;
-    rsxVertexProgram* m_vpo = nullptr;
-    rsxFragmentProgram* m_fpo = nullptr;
-    void* m_vp_ucode = nullptr;
-    u32 m_vp_ucode_size = 0;
-    void* m_fp_ucode = nullptr;
-    u32 m_fp_ucode_size = 0;
-    u32* m_fp_buffer = nullptr;
-    u32 m_fp_offset = 0;
-    rsxProgramConst* m_mvp_const = nullptr;
-    rsxProgramConst* m_model_const = nullptr;
-    rsxProgramConst* m_c_scale_const = nullptr;
-    rsxProgramConst* m_c_bias_const = nullptr;
-    rsxProgramConst* m_c_sun_const = nullptr;
-    rsxProgramConst* m_hemi_color_const = nullptr;
-    rsxProgramConst* m_sun_color_const = nullptr;
-    rsxProgramConst* m_sun_dir_const = nullptr;
-    rsxProgramConst* m_ambient_const = nullptr;
-    rsxProgramConst* m_fog_plane_const = nullptr;
-    rsxProgramConst* m_alpha_test_const = nullptr;
-    rsxProgramConst* m_fog_colour_const = nullptr;
-    rsxProgramAttrib* m_position_program_attrib = nullptr;
-    rsxProgramAttrib* m_texcoord_program_attrib = nullptr;
-    rsxProgramAttrib* m_normal_program_attrib = nullptr;
-    rsxProgramAttrib* m_hemi_program_attrib = nullptr;
-    rsxProgramAttrib* m_diffuse_attrib = nullptr;
-    u32 m_position_attrib = 0;
-    u32 m_texcoord_attrib = 0;
-    u32 m_normal_attrib = 0;
-    u32 m_hemi_attrib = 0;
-    u32 m_texture_unit = 0;
+    Program m_base;
+    Program m_detail;
+    Program* m_active = nullptr;
+    bool m_detail_program_active = false;
     float m_view_projection[16] = {};
     float m_ambient[4] = {};
     float m_hemi_color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
     float m_sun_color[4] = {};
     float m_sun_dir[4] = {};
+    float m_fog_plane[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     float m_fog_colour[4] = {};
+    float m_eye_position[4] = {};
+    float m_detail_params[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
     float m_alpha_test = -1.0f;
-    Texture2D m_bound_texture;
-    bool m_bound_valid = false;
+    static constexpr int kTextureUnitCount = 16;
+    Texture2D m_bound_texture[kTextureUnitCount];
+    bool m_bound_valid[kTextureUnitCount] = {};
     bool m_ready = false;
     const char* m_error = nullptr;
 };

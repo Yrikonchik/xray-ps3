@@ -15,6 +15,8 @@ extern "C"
 {
     extern const std::uint8_t tree_vpo[];
     extern const std::uint8_t tree_fpo[];
+    extern const std::uint8_t tree_dt_vpo[];
+    extern const std::uint8_t tree_dt_fpo[];
 }
 
 namespace ps3render
@@ -346,6 +348,81 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
     return true;
 }
 
+bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_data,
+    const std::uint8_t* fpo_data, bool has_detail)
+{
+    program = {};
+    program.has_detail = has_detail;
+    program.vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(vpo_data));
+    program.fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(fpo_data));
+
+    rsxVertexProgramGetUCode(program.vpo, &program.vp_ucode, &program.vp_ucode_size);
+    program.mvp_const = rsxVertexProgramGetConst(program.vpo, "mvp");
+    program.model_const = rsxVertexProgramGetConst(program.vpo, "model");
+    program.c_scale_const = rsxVertexProgramGetConst(program.vpo, "c_scale");
+    program.c_bias_const = rsxVertexProgramGetConst(program.vpo, "c_bias");
+    program.c_sun_const = rsxVertexProgramGetConst(program.vpo, "c_sun");
+    program.hemi_color_const = rsxVertexProgramGetConst(program.vpo, "L_hemi_color");
+    program.sun_color_const = rsxVertexProgramGetConst(program.vpo, "L_sun_color");
+    program.sun_dir_const = rsxVertexProgramGetConst(program.vpo, "L_sun_dir_w");
+    program.ambient_const = rsxVertexProgramGetConst(program.vpo, "L_ambient");
+    program.fog_plane_const = rsxVertexProgramGetConst(program.vpo, "fog_plane");
+    if (has_detail)
+    {
+        program.eye_position_const = rsxVertexProgramGetConst(program.vpo, "eye_position");
+        program.detail_params_const = rsxVertexProgramGetConst(program.vpo, "detail_params");
+    }
+    program.position_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexPosition");
+    program.texcoord_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexTexCoord");
+    program.normal_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexNormal");
+    program.hemi_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexHemi");
+
+    rsxFragmentProgramGetUCode(program.fpo, &program.fp_ucode, &program.fp_ucode_size);
+    program.alpha_test_const = rsxFragmentProgramGetConst(program.fpo, "alphaTest");
+    program.fog_colour_const = rsxFragmentProgramGetConst(program.fpo, "fog_color");
+    program.diffuse_attrib = rsxFragmentProgramGetAttrib(program.fpo, "diffuseMap");
+    if (has_detail)
+        program.detail_attrib = rsxFragmentProgramGetAttrib(program.fpo, "detailMap");
+
+    if (program.mvp_const == nullptr || program.model_const == nullptr ||
+        program.c_scale_const == nullptr || program.c_bias_const == nullptr ||
+        program.c_sun_const == nullptr || program.hemi_color_const == nullptr ||
+        program.sun_color_const == nullptr || program.sun_dir_const == nullptr ||
+        program.ambient_const == nullptr || program.fog_plane_const == nullptr ||
+        program.alpha_test_const == nullptr || program.fog_colour_const == nullptr ||
+        program.position_program_attrib == nullptr ||
+        program.texcoord_program_attrib == nullptr ||
+        program.normal_program_attrib == nullptr || program.hemi_program_attrib == nullptr ||
+        program.diffuse_attrib == nullptr ||
+        (has_detail && (program.eye_position_const == nullptr ||
+            program.detail_params_const == nullptr || program.detail_attrib == nullptr)))
+    {
+        m_error = "tree shader is missing a uniform, attribute or sampler";
+        return false;
+    }
+    program.position_attrib = program.position_program_attrib->index;
+    program.texcoord_attrib = program.texcoord_program_attrib->index;
+    program.normal_attrib = program.normal_program_attrib->index;
+    program.hemi_attrib = program.hemi_program_attrib->index;
+    program.texture_unit = program.diffuse_attrib->index;
+    if (has_detail)
+        program.detail_unit = program.detail_attrib->index;
+
+    program.fp_buffer = static_cast<u32*>(rsxMemalign(64, program.fp_ucode_size));
+    if (program.fp_buffer == nullptr)
+    {
+        m_error = "out of RSX memory for tree fragment constants";
+        return false;
+    }
+    std::memcpy(program.fp_buffer, program.fp_ucode, program.fp_ucode_size);
+    if (rsxAddressToOffset(program.fp_buffer, &program.fp_offset) != 0)
+    {
+        m_error = "rsxAddressToOffset failed for tree fragment constants";
+        return false;
+    }
+    return true;
+}
+
 bool TreePipeline::initialize(gcmContextData* context)
 {
     m_error = nullptr;
@@ -356,62 +433,45 @@ bool TreePipeline::initialize(gcmContextData* context)
         return false;
     }
     m_context = context;
-
-    m_vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(tree_vpo));
-    m_fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(tree_fpo));
-    rsxVertexProgramGetUCode(m_vpo, &m_vp_ucode, &m_vp_ucode_size);
-    m_mvp_const = rsxVertexProgramGetConst(m_vpo, "mvp");
-    m_model_const = rsxVertexProgramGetConst(m_vpo, "model");
-    m_c_scale_const = rsxVertexProgramGetConst(m_vpo, "c_scale");
-    m_c_bias_const = rsxVertexProgramGetConst(m_vpo, "c_bias");
-    m_c_sun_const = rsxVertexProgramGetConst(m_vpo, "c_sun");
-    m_hemi_color_const = rsxVertexProgramGetConst(m_vpo, "L_hemi_color");
-    m_sun_color_const = rsxVertexProgramGetConst(m_vpo, "L_sun_color");
-    m_sun_dir_const = rsxVertexProgramGetConst(m_vpo, "L_sun_dir_w");
-    m_ambient_const = rsxVertexProgramGetConst(m_vpo, "L_ambient");
-    m_fog_plane_const = rsxVertexProgramGetConst(m_vpo, "fog_plane");
-    m_position_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexPosition");
-    m_texcoord_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexTexCoord");
-    m_normal_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexNormal");
-    m_hemi_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexHemi");
-
-    rsxFragmentProgramGetUCode(m_fpo, &m_fp_ucode, &m_fp_ucode_size);
-    m_alpha_test_const = rsxFragmentProgramGetConst(m_fpo, "alphaTest");
-    m_fog_colour_const = rsxFragmentProgramGetConst(m_fpo, "fog_color");
-    m_diffuse_attrib = rsxFragmentProgramGetAttrib(m_fpo, "diffuseMap");
-
-    if (m_mvp_const == nullptr || m_model_const == nullptr || m_c_scale_const == nullptr ||
-        m_c_bias_const == nullptr || m_c_sun_const == nullptr ||
-        m_hemi_color_const == nullptr || m_sun_color_const == nullptr ||
-        m_sun_dir_const == nullptr || m_ambient_const == nullptr ||
-        m_fog_plane_const == nullptr || m_alpha_test_const == nullptr ||
-        m_fog_colour_const == nullptr || m_position_program_attrib == nullptr ||
-        m_texcoord_program_attrib == nullptr || m_normal_program_attrib == nullptr ||
-        m_hemi_program_attrib == nullptr || m_diffuse_attrib == nullptr)
-    {
-        m_error = "tree shader is missing a uniform, attribute or sampler";
+    if (!initialize_program(m_base, tree_vpo, tree_fpo, false))
         return false;
-    }
-    m_position_attrib = m_position_program_attrib->index;
-    m_texcoord_attrib = m_texcoord_program_attrib->index;
-    m_normal_attrib = m_normal_program_attrib->index;
-    m_hemi_attrib = m_hemi_program_attrib->index;
-    m_texture_unit = m_diffuse_attrib->index;
-
-    m_fp_buffer = static_cast<u32*>(rsxMemalign(64, m_fp_ucode_size));
-    if (m_fp_buffer == nullptr)
-    {
-        m_error = "out of RSX memory for tree fragment constants";
+    if (!initialize_program(m_detail, tree_dt_vpo, tree_dt_fpo, true))
         return false;
-    }
-    std::memcpy(m_fp_buffer, m_fp_ucode, m_fp_ucode_size);
-    if (rsxAddressToOffset(m_fp_buffer, &m_fp_offset) != 0)
-    {
-        m_error = "rsxAddressToOffset failed for tree fragment constants";
-        return false;
-    }
+    m_active = &m_base;
+    m_detail_program_active = false;
     m_ready = true;
     return true;
+}
+
+void TreePipeline::upload_active_constants()
+{
+    if (m_active == nullptr)
+        return;
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->ambient_const, m_ambient);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->hemi_color_const, m_hemi_color);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->sun_color_const, m_sun_color);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->sun_dir_const, m_sun_dir);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->fog_plane_const, m_fog_plane);
+    if (m_active->has_detail)
+    {
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->eye_position_const,
+            m_eye_position);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->detail_params_const,
+            m_detail_params);
+    }
+    const float alpha[4] = { m_alpha_test > 0.0f ? m_alpha_test : 0.0f, 0.0f, 0.0f, 0.0f };
+    rsxSetFragmentProgramParameter(m_context, m_active->fpo, m_active->alpha_test_const, alpha,
+        m_active->fp_offset, GCM_LOCATION_RSX);
+    rsxSetFragmentProgramParameter(m_context, m_active->fpo, m_active->fog_colour_const, m_fog_colour,
+        m_active->fp_offset, GCM_LOCATION_RSX);
+}
+
+void TreePipeline::load_active_program()
+{
+    if (m_active == nullptr)
+        return;
+    rsxLoadVertexProgram(m_context, m_active->vpo, m_active->vp_ucode);
+    upload_active_constants();
 }
 
 void TreePipeline::begin_frame(u32 width, u32 height)
@@ -437,9 +497,10 @@ void TreePipeline::begin_frame(u32 width, u32 height)
     rsxSetDepthWriteEnable(m_context, 1);
     rsxSetBlendEnable(m_context, GCM_FALSE);
     rsxSetBlendEquation(m_context, GCM_FUNC_ADD, GCM_FUNC_ADD);
-    rsxLoadVertexProgram(m_context, m_vpo, m_vp_ucode);
     m_alpha_test = -1.0f;
-    m_bound_valid = false;
+    for (int i = 0; i < kTextureUnitCount; ++i)
+        m_bound_valid[i] = false;
+    load_active_program();
 }
 
 void TreePipeline::set_view_projection(const float mvp[16])
@@ -461,20 +522,21 @@ void TreePipeline::set_environment(const float ambient[3], const float hemi[4],
     m_sun_color[3] = 0.0f;
     std::memcpy(m_sun_dir, sun_dir, sizeof(float) * 3);
     m_sun_dir[3] = 0.0f;
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_ambient_const, m_ambient);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_hemi_color_const, m_hemi_color);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_sun_color_const, m_sun_color);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_sun_dir_const, m_sun_dir);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->ambient_const, m_ambient);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->hemi_color_const, m_hemi_color);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->sun_color_const, m_sun_color);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->sun_dir_const, m_sun_dir);
 }
 
 void TreePipeline::set_fog(const float plane[4], const float colour[4])
 {
     if (!m_ready)
         return;
+    std::memcpy(m_fog_plane, plane, sizeof(m_fog_plane));
     std::memcpy(m_fog_colour, colour, sizeof(m_fog_colour));
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_fog_plane_const, plane);
-    rsxSetFragmentProgramParameter(m_context, m_fpo, m_fog_colour_const, m_fog_colour,
-        m_fp_offset, GCM_LOCATION_RSX);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->fog_plane_const, m_fog_plane);
+    rsxSetFragmentProgramParameter(m_context, m_active->fpo, m_active->fog_colour_const, m_fog_colour,
+        m_active->fp_offset, GCM_LOCATION_RSX);
 }
 
 void TreePipeline::set_scissor(u32 x, u32 y, u32 width, u32 height)
@@ -485,7 +547,35 @@ void TreePipeline::set_scissor(u32 x, u32 y, u32 width, u32 height)
         static_cast<u16>(height));
 }
 
-void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse)
+void TreePipeline::set_detail(const float eye_position[4], const float detail_params[4])
+{
+    if (!m_ready)
+        return;
+    std::memcpy(m_eye_position, eye_position, sizeof(m_eye_position));
+    std::memcpy(m_detail_params, detail_params, sizeof(m_detail_params));
+    if (m_active->has_detail)
+    {
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->eye_position_const,
+            m_eye_position);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->detail_params_const,
+            m_detail_params);
+    }
+}
+
+void TreePipeline::use_detail_program(bool detail)
+{
+    if (!m_ready)
+        return;
+    Program* target = detail ? &m_detail : &m_base;
+    if (m_active == target)
+        return;
+    m_active = target;
+    m_detail_program_active = detail;
+    m_alpha_test = -1.0f;
+    load_active_program();
+}
+
+void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail)
 {
     if (!m_ready || tree.index_count == 0 || tree.vertex_count == 0)
         return;
@@ -494,11 +584,9 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse)
 
     float mvp[16];
     mat4_multiply(m_view_projection, tree.model_matrix, mvp);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_mvp_const, mvp);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_model_const, tree.model_matrix);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->mvp_const, mvp);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->model_const, tree.model_matrix);
 
-    // FTreeVisual::Load/Render: both _5color blocks are halved, multiplied by
-    // ps_r__Tree_SBC = 1.5 and only the R1 bias adds env.ambient.
     const float kHalfSbc = 1.5f * 0.5f;
     float c_scale[4] = {};
     float c_bias[4] = {};
@@ -512,58 +600,66 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse)
     c_bias[3] = kHalfSbc * tree.raw_bias[3];
     c_sun[0] = kHalfSbc * tree.raw_scale[4];
     c_sun[1] = kHalfSbc * tree.raw_bias[4];
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_c_scale_const, c_scale);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_c_bias_const, c_bias);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_c_sun_const, c_sun);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->c_scale_const, c_scale);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->c_bias_const, c_bias);
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->c_sun_const, c_sun);
 
     const float threshold = tree.alpha_test ? 0.5f : 0.0f;
     if (threshold != m_alpha_test)
     {
         const float values[4] = { threshold, 0.0f, 0.0f, 0.0f };
-        rsxSetFragmentProgramParameter(m_context, m_fpo, m_alpha_test_const, values, m_fp_offset,
-            GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(m_context, m_active->fpo, m_active->alpha_test_const, values,
+            m_active->fp_offset, GCM_LOCATION_RSX);
         m_alpha_test = threshold;
     }
 
-    if (!m_bound_valid || !same_texture(m_bound_texture, diffuse))
-    {
+    const auto bind_texture = [&](u32 unit, const Texture2D& texture) {
+        if (unit >= kTextureUnitCount || texture.width == 0 || texture.height == 0 ||
+            texture.pitch == 0)
+            return;
+        if (m_bound_valid[unit] && same_texture(m_bound_texture[unit], texture))
+            return;
         gcmTexture description;
         std::memset(&description, 0, sizeof(description));
-        description.format = static_cast<u8>(diffuse.gcm_format | GCM_TEXTURE_FORMAT_LIN);
-        description.mipmap = static_cast<u8>(diffuse.mip_count);
+        description.format = static_cast<u8>(texture.gcm_format | GCM_TEXTURE_FORMAT_LIN);
+        description.mipmap = static_cast<u8>(texture.mip_count);
         description.dimension = GCM_TEXTURE_DIMS_2D;
-        description.cubemap = diffuse.cubemap ? GCM_TRUE : GCM_FALSE;
+        description.cubemap = texture.cubemap ? GCM_TRUE : GCM_FALSE;
         description.remap = kTextureRemap;
-        description.width = diffuse.width;
-        description.height = diffuse.height;
+        description.width = texture.width;
+        description.height = texture.height;
         description.depth = 1;
         description.location = GCM_LOCATION_RSX;
-        description.pitch = diffuse.pitch;
-        description.offset = diffuse.offset;
+        description.pitch = texture.pitch;
+        description.offset = texture.offset;
 
-        rsxLoadTexture(m_context, static_cast<u8>(m_texture_unit), &description);
-        rsxTextureControl(m_context, static_cast<u8>(m_texture_unit), GCM_TRUE, 0,
-            static_cast<u16>(diffuse.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
-        rsxTextureFilter(m_context, static_cast<u8>(m_texture_unit), 0,
-            diffuse.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_NEAREST : GCM_TEXTURE_LINEAR,
+        rsxLoadTexture(m_context, static_cast<u8>(unit), &description);
+        rsxTextureControl(m_context, static_cast<u8>(unit), GCM_TRUE, 0,
+            static_cast<u16>(texture.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
+        rsxTextureFilter(m_context, static_cast<u8>(unit), 0,
+            texture.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_NEAREST : GCM_TEXTURE_LINEAR,
             GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-        rsxTextureWrapMode(m_context, static_cast<u8>(m_texture_unit), GCM_TEXTURE_REPEAT,
+        rsxTextureWrapMode(m_context, static_cast<u8>(unit), GCM_TEXTURE_REPEAT,
             GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
-        m_bound_texture = diffuse;
-        m_bound_valid = true;
-    }
+        m_bound_texture[unit] = texture;
+        m_bound_valid[unit] = true;
+    };
+    bind_texture(m_active->texture_unit, diffuse);
+    if (m_active->has_detail)
+        bind_texture(m_active->detail_unit, detail);
 
-    rsxLoadFragmentProgramLocation(m_context, m_fpo, m_fp_offset, GCM_LOCATION_RSX);
-    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_position_attrib), 0,
+    rsxLoadFragmentProgramLocation(m_context, m_active->fpo, m_active->fp_offset,
+        GCM_LOCATION_RSX);
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->position_attrib), 0,
         tree.vertex_offset, ps3geom::kTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32,
         GCM_LOCATION_RSX);
-    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_texcoord_attrib), 0,
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->texcoord_attrib), 0,
         tree.vertex_offset + 12, ps3geom::kTreeVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32,
         GCM_LOCATION_RSX);
-    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_normal_attrib), 0,
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->normal_attrib), 0,
         tree.vertex_offset + 20, ps3geom::kTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32,
         GCM_LOCATION_RSX);
-    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_hemi_attrib), 0,
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->hemi_attrib), 0,
         tree.vertex_offset + 32, ps3geom::kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32,
         GCM_LOCATION_RSX);
     rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, tree.index_offset, tree.index_count,

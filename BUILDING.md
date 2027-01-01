@@ -169,7 +169,10 @@ instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
 with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
 transform and flora lighting constants) and drawn through `shaders/tree.*`
 with R1 flora lighting, weather fog and alpha cut-out; per-instance sector,
-frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. The level
+frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. Tree bark
+detail uses a separate `tree_dt` program pair with `textures.ltx` detail maps,
+selected per instance within the engine `r__dtex_range` (50 m); the untimed
+detail preflight also exercises it. The level
 pipeline has a 4-sampler detail program and a 3-sampler base program; draw
 groups whose bounds lie beyond the engine `r__dtex_range` (50 m) use the base
 program, and an untimed detail-preflight frame exercises the detail program on

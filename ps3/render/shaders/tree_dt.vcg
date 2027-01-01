@@ -1,0 +1,50 @@
+// Original PS3 tree bark-detail vertex program: the flora lighting pass plus
+// the R1 detail fade computed from the world-space position and eye_position
+// (squared distance, one fade interpolant, no sqrt).
+
+void main
+(
+	float3 vertexPosition : POSITION,
+	float2 vertexTexCoord : TEXCOORD0,
+	float3 vertexNormal : NORMAL,
+	float vertexHemi : TEXCOORD1,
+
+	uniform float4x4 mvp,
+	uniform float4x4 model,
+	uniform float4 c_scale,
+	uniform float4 c_bias,
+	uniform float2 c_sun,
+	uniform float4 L_hemi_color,
+	uniform float3 L_sun_color,
+	uniform float3 L_sun_dir_w,
+	uniform float3 L_ambient,
+	uniform float4 fog_plane,
+	uniform float4 eye_position,
+	uniform float4 detail_params,
+
+	out float4 oPosition : POSITION,
+	out float2 oTexCoord : TEXCOORD0,
+	out float4 oColor : COLOR0,
+	out float oFog : TEXCOORD2,
+	out float2 oDetailCoord : TEXCOORD3,
+	out float oDetailMul : TEXCOORD4
+)
+{
+	float4 world = mul(model, float4(vertexPosition, 1.0f));
+	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
+	oTexCoord = vertexTexCoord;
+	oFog = dot(world, fog_plane);
+
+	float3 dt_delta = (world.xyz - eye_position.xyz) * detail_params.w;
+	float dtl = min(dot(dt_delta, dt_delta), 1.0f);
+	oDetailCoord = vertexTexCoord * detail_params.xy;
+	oDetailMul = (1.0f - dtl) * detail_params.z;
+
+	float3 N = normalize(mul(model, float4(vertexNormal, 0.0f)).xyz);
+	float L_base = vertexHemi;
+	float4 L_unpack = c_scale * L_base + c_bias;
+	float3 L_hemi = L_hemi_color.xyz * L_unpack.w;
+	float3 L_sun = L_sun_color * (0.25f + 0.75f * dot(N, -L_sun_dir_w)) *
+		(L_base * c_sun.x + c_sun.y);
+	oColor = float4(L_unpack.xyz + L_hemi + L_sun + L_ambient, 1.0f);
+}

@@ -1,0 +1,29 @@
+// Original PS3 tree bark-detail fragment program: diffuse * flora lighting
+// colour * 2, bark detail * 2, alpha cut-out test and weather fog. With
+// detailMul = 0 the detail term is exactly 1.
+
+void main
+(
+	float2 texCoord : TEXCOORD0,
+	float4 vertexColor : COLOR0,
+	float vertexFog : TEXCOORD2,
+	float2 detailCoord : TEXCOORD3,
+	float detailMul : TEXCOORD4,
+
+	uniform sampler2D diffuseMap,
+	uniform sampler2D detailMap,
+	uniform float4 alphaTest,
+	uniform float4 fog_color,
+
+	out float4 oColor
+)
+{
+	float4 base = tex2D(diffuseMap, texCoord);
+	if (alphaTest.x > 0.0f && base.a < alphaTest.x)
+		discard;
+	float3 colour = base.rgb * vertexColor.rgb * 2.0f;
+	float3 detail2 = tex2D(detailMap, detailCoord).rgb * (detailMul * 2.0f) +
+		(1.0f - detailMul);
+	colour = colour * detail2;
+	oColor = float4(lerp(fog_color.rgb, colour, saturate(vertexFog)), base.a);
+}
