@@ -17,6 +17,8 @@ extern "C"
     extern const std::uint8_t tree_fpo[];
     extern const std::uint8_t tree_dt_vpo[];
     extern const std::uint8_t tree_dt_fpo[];
+    extern const std::uint8_t tree_wind_vpo[];
+    extern const std::uint8_t tree_dt_wind_vpo[];
 }
 
 namespace ps3render
@@ -349,10 +351,11 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
 }
 
 bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_data,
-    const std::uint8_t* fpo_data, bool has_detail)
+    const std::uint8_t* fpo_data, bool has_detail, bool has_wind)
 {
     program = {};
     program.has_detail = has_detail;
+    program.has_wind = has_wind;
     program.vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(vpo_data));
     program.fpo = reinterpret_cast<rsxFragmentProgram*>(const_cast<std::uint8_t*>(fpo_data));
 
@@ -367,6 +370,13 @@ bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_
     program.sun_dir_const = rsxVertexProgramGetConst(program.vpo, "L_sun_dir_w");
     program.ambient_const = rsxVertexProgramGetConst(program.vpo, "L_ambient");
     program.fog_plane_const = rsxVertexProgramGetConst(program.vpo, "fog_plane");
+    if (has_wind)
+    {
+        program.view_projection_const = rsxVertexProgramGetConst(program.vpo, "view_projection");
+        program.wave_const = rsxVertexProgramGetConst(program.vpo, "wave");
+        program.wind_const = rsxVertexProgramGetConst(program.vpo, "wind");
+        program.consts_const = rsxVertexProgramGetConst(program.vpo, "consts");
+    }
     if (has_detail)
     {
         program.eye_position_const = rsxVertexProgramGetConst(program.vpo, "eye_position");
@@ -376,6 +386,8 @@ bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_
     program.texcoord_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexTexCoord");
     program.normal_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexNormal");
     program.hemi_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexHemi");
+    if (has_wind)
+        program.frac_program_attrib = rsxVertexProgramGetAttrib(program.vpo, "vertexFrac");
 
     rsxFragmentProgramGetUCode(program.fpo, &program.fp_ucode, &program.fp_ucode_size);
     program.alpha_test_const = rsxFragmentProgramGetConst(program.fpo, "alphaTest");
@@ -384,7 +396,7 @@ bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_
     if (has_detail)
         program.detail_attrib = rsxFragmentProgramGetAttrib(program.fpo, "detailMap");
 
-    if (program.mvp_const == nullptr || program.model_const == nullptr ||
+    if ((!has_wind && program.mvp_const == nullptr) || program.model_const == nullptr ||
         program.c_scale_const == nullptr || program.c_bias_const == nullptr ||
         program.c_sun_const == nullptr || program.hemi_color_const == nullptr ||
         program.sun_color_const == nullptr || program.sun_dir_const == nullptr ||
@@ -395,7 +407,10 @@ bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_
         program.normal_program_attrib == nullptr || program.hemi_program_attrib == nullptr ||
         program.diffuse_attrib == nullptr ||
         (has_detail && (program.eye_position_const == nullptr ||
-            program.detail_params_const == nullptr || program.detail_attrib == nullptr)))
+            program.detail_params_const == nullptr || program.detail_attrib == nullptr)) ||
+        (has_wind && (program.view_projection_const == nullptr ||
+            program.wave_const == nullptr || program.wind_const == nullptr ||
+            program.consts_const == nullptr || program.frac_program_attrib == nullptr)))
     {
         m_error = "tree shader is missing a uniform, attribute or sampler";
         return false;
@@ -404,6 +419,8 @@ bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_
     program.texcoord_attrib = program.texcoord_program_attrib->index;
     program.normal_attrib = program.normal_program_attrib->index;
     program.hemi_attrib = program.hemi_program_attrib->index;
+    if (has_wind)
+        program.frac_attrib = program.frac_program_attrib->index;
     program.texture_unit = program.diffuse_attrib->index;
     if (has_detail)
         program.detail_unit = program.detail_attrib->index;
@@ -433,12 +450,17 @@ bool TreePipeline::initialize(gcmContextData* context)
         return false;
     }
     m_context = context;
-    if (!initialize_program(m_base, tree_vpo, tree_fpo, false))
+    if (!initialize_program(m_base, tree_vpo, tree_fpo, false, false))
         return false;
-    if (!initialize_program(m_detail, tree_dt_vpo, tree_dt_fpo, true))
+    if (!initialize_program(m_detail, tree_dt_vpo, tree_dt_fpo, true, false))
+        return false;
+    if (!initialize_program(m_base_wind, tree_wind_vpo, tree_fpo, false, true))
+        return false;
+    if (!initialize_program(m_detail_wind, tree_dt_wind_vpo, tree_dt_fpo, true, true))
         return false;
     m_active = &m_base;
     m_detail_program_active = false;
+    m_wind_program_active = false;
     m_ready = true;
     return true;
 }
@@ -452,6 +474,14 @@ void TreePipeline::upload_active_constants()
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->sun_color_const, m_sun_color);
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->sun_dir_const, m_sun_dir);
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->fog_plane_const, m_fog_plane);
+    if (m_active->has_wind)
+    {
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->view_projection_const,
+            m_view_projection);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->wave_const, m_wave);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->wind_const, m_wind);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->consts_const, m_consts);
+    }
     if (m_active->has_detail)
     {
         rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->eye_position_const,
@@ -508,6 +538,9 @@ void TreePipeline::set_view_projection(const float mvp[16])
     if (!m_ready)
         return;
     std::memcpy(m_view_projection, mvp, sizeof(m_view_projection));
+    if (m_active != nullptr && m_active->has_wind)
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->view_projection_const,
+            m_view_projection);
 }
 
 void TreePipeline::set_environment(const float ambient[3], const float hemi[4],
@@ -562,15 +595,32 @@ void TreePipeline::set_detail(const float eye_position[4], const float detail_pa
     }
 }
 
-void TreePipeline::use_detail_program(bool detail)
+void TreePipeline::set_wind(const float wave[4], const float wind[4], const float consts[4])
 {
     if (!m_ready)
         return;
-    Program* target = detail ? &m_detail : &m_base;
+    std::memcpy(m_wave, wave, sizeof(m_wave));
+    std::memcpy(m_wind, wind, sizeof(m_wind));
+    std::memcpy(m_consts, consts, sizeof(m_consts));
+    if (m_active != nullptr && m_active->has_wind)
+    {
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->wave_const, m_wave);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->wind_const, m_wind);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->consts_const, m_consts);
+    }
+}
+
+void TreePipeline::use_programs(bool detail, bool wind)
+{
+    if (!m_ready)
+        return;
+    Program* target = wind ? (detail ? &m_detail_wind : &m_base_wind) :
+        (detail ? &m_detail : &m_base);
     if (m_active == target)
         return;
     m_active = target;
     m_detail_program_active = detail;
+    m_wind_program_active = wind;
     m_alpha_test = -1.0f;
     load_active_program();
 }
@@ -582,10 +632,14 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Te
     if (diffuse.width == 0 || diffuse.height == 0 || diffuse.pitch == 0)
         return;
 
-    float mvp[16];
-    mat4_multiply(m_view_projection, tree.model_matrix, mvp);
-    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->mvp_const, mvp);
-    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->model_const, tree.model_matrix);
+    if (!m_active->has_wind)
+    {
+        float mvp[16];
+        mat4_multiply(m_view_projection, tree.model_matrix, mvp);
+        rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->mvp_const, mvp);
+    }
+    rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->model_const,
+        tree.model_matrix);
 
     const float kHalfSbc = 1.5f * 0.5f;
     float c_scale[4] = {};
@@ -662,6 +716,10 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Te
     rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->hemi_attrib), 0,
         tree.vertex_offset + 32, ps3geom::kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32,
         GCM_LOCATION_RSX);
+    if (m_active->has_wind)
+        rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->frac_attrib), 0,
+            tree.vertex_offset + 36, ps3geom::kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32,
+            GCM_LOCATION_RSX);
     rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, tree.index_offset, tree.index_count,
         GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
 }

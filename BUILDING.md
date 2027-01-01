@@ -172,7 +172,10 @@ with R1 flora lighting, weather fog and alpha cut-out; per-instance sector,
 frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. Tree bark
 detail uses a separate `tree_dt` program pair with `textures.ltx` detail maps,
 selected per instance within the engine `r__dtex_range` (50 m); the untimed
-detail preflight also exercises it. The level
+detail preflight also exercises it. Flora wind uses `tree_wind`/`tree_dt_wind`
+vertex-program variants (R1 cyclic wave with the tree vertex fraction) selected
+when the screen-space motion bound reaches 0.5 px, with the detail preflight
+forcing wind on; the timed far-orbit pass uses the static programs. The level
 pipeline has a 4-sampler detail program and a 3-sampler base program; draw
 groups whose bounds lie beyond the engine `r__dtex_range` (50 m) use the base
 program, and an untimed detail-preflight frame exercises the detail program on

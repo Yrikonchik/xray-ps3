@@ -82,8 +82,10 @@ public:
     void set_fog(const float plane[4], const float colour[4]);
     void set_scissor(u32 x, u32 y, u32 width, u32 height);
     void set_detail(const float eye_position[4], const float detail_params[4]);
-    void use_detail_program(bool detail);
+    void set_wind(const float wave[4], const float wind[4], const float consts[4]);
+    void use_programs(bool detail, bool wind);
     bool detail_program_active() const { return m_detail_program_active; }
+    bool wind_program_active() const { return m_wind_program_active; }
     void draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail);
 
     u32 position_attrib() const { return m_base.position_attrib; }
@@ -114,35 +116,45 @@ private:
         rsxProgramConst* sun_dir_const = nullptr;
         rsxProgramConst* ambient_const = nullptr;
         rsxProgramConst* fog_plane_const = nullptr;
+        rsxProgramConst* view_projection_const = nullptr;
         rsxProgramConst* eye_position_const = nullptr;
         rsxProgramConst* detail_params_const = nullptr;
+        rsxProgramConst* wave_const = nullptr;
+        rsxProgramConst* wind_const = nullptr;
+        rsxProgramConst* consts_const = nullptr;
         rsxProgramConst* alpha_test_const = nullptr;
         rsxProgramConst* fog_colour_const = nullptr;
         rsxProgramAttrib* position_program_attrib = nullptr;
         rsxProgramAttrib* texcoord_program_attrib = nullptr;
         rsxProgramAttrib* normal_program_attrib = nullptr;
         rsxProgramAttrib* hemi_program_attrib = nullptr;
+        rsxProgramAttrib* frac_program_attrib = nullptr;
         rsxProgramAttrib* diffuse_attrib = nullptr;
         rsxProgramAttrib* detail_attrib = nullptr;
         u32 position_attrib = 0;
         u32 texcoord_attrib = 0;
         u32 normal_attrib = 0;
         u32 hemi_attrib = 0;
+        u32 frac_attrib = 0;
         u32 texture_unit = 0;
         u32 detail_unit = 0;
         bool has_detail = false;
+        bool has_wind = false;
     };
 
     bool initialize_program(Program& program, const std::uint8_t* vpo_data,
-        const std::uint8_t* fpo_data, bool has_detail);
+        const std::uint8_t* fpo_data, bool has_detail, bool has_wind);
     void load_active_program();
     void upload_active_constants();
 
     gcmContextData* m_context = nullptr;
     Program m_base;
     Program m_detail;
+    Program m_base_wind;
+    Program m_detail_wind;
     Program* m_active = nullptr;
     bool m_detail_program_active = false;
+    bool m_wind_program_active = false;
     float m_view_projection[16] = {};
     float m_ambient[4] = {};
     float m_hemi_color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -152,6 +164,9 @@ private:
     float m_fog_colour[4] = {};
     float m_eye_position[4] = {};
     float m_detail_params[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
+    float m_wave[4] = {};
+    float m_wind[4] = {};
+    float m_consts[4] = { 1.0f / 2048.0f, 1.0f / 2048.0f, 0.0f, 0.0f };
     float m_alpha_test = -1.0f;
     static constexpr int kTextureUnitCount = 16;
     Texture2D m_bound_texture[kTextureUnitCount];
