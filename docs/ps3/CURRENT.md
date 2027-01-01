@@ -493,6 +493,21 @@ by month under [`log/`](log/) and should be searched on demand.
   visually correct; default OFF builds unchanged. Enabling screenshots adds a
   wait-idle/PNG-write hitch (level test screenshot build measured 31.2 fps);
   keep public builds OFF.
+- Proper-port weather fog in the level test (`rsxleveltest/main.cpp`): parses
+  `fog_color`/`fog_density`/`fog_distance` from the same 09:00 weather section,
+  uses R1 fog colour x1.1 and near/far `(1-density)*0.85*distance` /
+  `0.99*distance` with the documented 0.7 x extent orbit scale (effective
+  near 143.8 m / far 1675.3 m, weather file 350 m). **Hardware-verified**
+  (2027-01-01, snapshot `20270101-233824`, remote mtime `20270101213759`,
+  package **2,391,088 B**): log shows
+  `fog: weather (0.478 0.506 0.545) x1.1 -> (0.526 0.557 0.600); density 0.90,
+  distance 1692.2 m (0.7 x extent, weather 350 m) -> near 143.8 m, far 1675.3 m`;
+  screenshots fetched and **the black terrain blocks are gone** (0 exact-black
+  pixels, 0 near-black sampled, min luminance 31 vs demo's 33) — they were
+  unbaked/shadowed terrain exposed by the old test fog, not a material or
+  geometry bug; readback 144/144 differ from clear / **144 non-black**; `PASS`,
+  clean exit to XMB. The screenshot build measured 30.5 fps because the
+  frame-30 trigger waits idle and writes a 2.7 MB PNG (debug-only cost).
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -609,13 +624,11 @@ Candidate next slices (pick one, split if large):
   (full sky+trees+level at 59.9 fps). Next slices are static tree bake/run
   coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic LOD
   variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
-  real PPC64 big-endian Lua interpreter/replacement. Open issue confirmed by
-  screenshots: `ps3_rsx_level_test` shows pure-black terrain blocks in the
-  foreground terrain (identical in base frame 30 and detail/wind preflight
-  frame 60); `ps3_demo` screenshots are visually clean with no pure-black
-  pixels. Likely candidate to check: unbaked/shadowed terrain exposed by the
-  test's weaker fog (near 604.4 m/far 2900.9 m vs demo 143.8/1675.3 m), or a
-  material/lightmap path difference; needs root-causing.
+  real PPC64 big-endian Lua interpreter/replacement. The black terrain blocks
+  seen in `ps3_rsx_level_test` screenshots were root-caused to unbaked/shadowed
+  terrain exposed by the test's old weak fog; switching the test to the real
+  weather fog preset (colour x1.1, density/distance, 0.7 x extent scale) removed
+  all exact-black pixels and matches the clean `ps3_demo` look.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are
