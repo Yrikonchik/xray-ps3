@@ -289,6 +289,78 @@ void test_scissors()
               result.scissors.empty(),
         "scissors are only computed when a view-projection matrix is supplied");
 }
+void test_sector_scene()
+{
+    Level level;
+    level.sectors.resize(5);
+    level.visuals.resize(8);
+
+    // 0 = MT1 node -> 1 (MT0 leaf), 2 (MT6 node -> 3 MT2 leaf)
+    level.visuals[0].type = 1;
+    level.visuals[0].has_header = true;
+    level.visuals[0].has_children = true;
+    level.visuals[0].children = {1, 2};
+    level.visuals[1].type = 0;
+    level.visuals[1].has_header = true;
+    level.visuals[1].has_container = true;
+    level.visuals[1].bb_min[0] = -10.0f; level.visuals[1].bb_max[0] = 0.0f;
+    level.visuals[2].type = 6;
+    level.visuals[2].has_header = true;
+    level.visuals[2].has_children = true;
+    level.visuals[2].children = {3};
+    level.visuals[3].type = 2;
+    level.visuals[3].has_header = true;
+    level.visuals[3].has_container = true;
+    level.visuals[3].bb_min[0] = 0.0f; level.visuals[3].bb_max[0] = 20.0f;
+    // 4 = unused leaf
+    level.visuals[4].type = 0;
+    level.visuals[4].has_header = true;
+    level.visuals[4].has_container = true;
+    // 5 <-> 6 cycle
+    level.visuals[5].type = 1;
+    level.visuals[5].has_children = true;
+    level.visuals[5].children = {6};
+    level.visuals[6].type = 1;
+    level.visuals[6].has_children = true;
+    level.visuals[6].children = {5};
+    // 7 has an out-of-range child.
+    level.visuals[7].type = 1;
+    level.visuals[7].has_children = true;
+    level.visuals[7].children = {99};
+
+    level.sectors[0].root_visual = 0;
+    level.sectors[1].root_visual = 2;
+    level.sectors[2].root_visual = 99;
+    level.sectors[3].root_visual = 5;
+    level.sectors[4].root_visual = 7;
+
+    SectorScene scene;
+    check(build_sector_scene(level, scene), "sector scene builds");
+    check(scene.error.empty(), "sector scene has no error");
+    check(scene.sector_visuals.size() == 5 && scene.sector_bounds.size() == 5,
+        "sector scene covers all sectors");
+    check(scene.sector_visuals[0].size() == 2 && scene.sector_visuals[1].size() == 1,
+        "sector 0 has two leaves and sector 1 has one");
+    const bool s0_ok = std::find(scene.sector_visuals[0].begin(), scene.sector_visuals[0].end(), 1u) !=
+            scene.sector_visuals[0].end() &&
+        std::find(scene.sector_visuals[0].begin(), scene.sector_visuals[0].end(), 3u) !=
+            scene.sector_visuals[0].end();
+    check(s0_ok, "sector 0 maps leaves 1 and 3 through the node hierarchy");
+    check(scene.sector_visuals[1].size() == 1 && scene.sector_visuals[1][0] == 3,
+        "sector 1 shares leaf 3");
+    check(scene.leaf_entries == 3 && scene.unique_visuals == 2,
+        "leaf entries and unique visuals are counted");
+    check(scene.visual_sector.size() == 8 && scene.visual_sector[1] == 0 &&
+              scene.visual_sector[3] == 0 && scene.visual_sector[4] == kNoSectorVisual,
+        "visual sector ownership is recorded");
+    check(scene.sector_bounds[0].valid && scene.sector_bounds[0].bb_min[0] == -10.0f &&
+              scene.sector_bounds[0].bb_max[0] == 20.0f && scene.sector_bounds[1].valid,
+        "sector bounds are unioned from its leaves");
+    check(scene.cycle_edges >= 1 && scene.out_of_range_children == 1,
+        "cycles and out-of-range children are counted");
+    check(!scene.warnings.empty(), "malformed hierarchy emits limited warnings");
+}
+
 void test_invalid()
 {
     Level level;
@@ -332,6 +404,7 @@ int main()
     test_graph();
     test_traversal();
     test_scissors();
+    test_sector_scene();
     test_invalid();
     if (g_failures == 0)
         std::printf("-- all %d checks passed --\n", g_checks);

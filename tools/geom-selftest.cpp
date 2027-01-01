@@ -388,6 +388,12 @@ std::vector<std::uint8_t> make_level()
         {
             ogf.chunk(22, Writer{}); // OGF_FASTPATH, contents are not parsed
 
+            // OGF_CHILDREN_L: u32 count, then count u32 visual ids.
+            Writer children;
+            children.u32(1);
+            children.u32(0);
+            ogf.chunk(10, children);
+
             // OGF_SWICONTAINER: one u32 id into fsL_SWIS.
             Writer swi_id;
             swi_id.u32(5);
@@ -498,6 +504,9 @@ void test_level()
                       level.swi_windows[1].num_verts == 25,
                 "SWI window 1 offset/tris/verts");
         }
+        check(level.visuals[1].has_children && level.visuals[1].children.size() == 1 &&
+                  level.visuals[1].children[0] == 0 && !level.visuals[0].has_children,
+            "visual 1's OGF_CHILDREN_L is read");
         check(level.visuals[1].has_swi_id && level.visuals[1].swi_id == 5 && !level.visuals[1].has_swi,
             "visual 1's OGF_SWICONTAINER id is read");
         check(level.visuals[1].has_treedef && level.visuals[1].tree_xform[0] == 1.0f &&
@@ -594,6 +603,20 @@ void test_level_errors()
     bad_container.chunk(3, bad_visuals);
     check(!parse_level(bad_container.bytes.data(), bad_container.bytes.size(), level), "short OGF_GCONTAINER is rejected");
     check(!level.error.empty(), "short OGF_GCONTAINER sets an error");
+
+    // OGF_CHILDREN_L whose payload does not hold the claimed child count.
+    Writer bad_children;
+    bad_children.u32(2);
+    bad_children.u32(0);
+    Writer bad_children_ogf;
+    bad_children_ogf.chunk(10, bad_children);
+    Writer bad_children_visuals;
+    bad_children_visuals.chunk(0, bad_children_ogf);
+    Writer bad_children_file;
+    bad_children_file.chunk(3, bad_children_visuals);
+    check(!parse_level(bad_children_file.bytes.data(), bad_children_file.bytes.size(), level),
+        "short OGF_CHILDREN_L is rejected");
+    check(!level.error.empty(), "short OGF_CHILDREN_L sets an error");
 }
 void test_endian_swap()
 {

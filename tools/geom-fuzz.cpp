@@ -243,6 +243,9 @@ void run_parser(const std::vector<std::uint8_t>& data)
     Level level;
     parse_level(ptr, data.size(), level);
 
+    SectorScene scene;
+    build_sector_scene(level, scene);
+
     PortalGraph graph;
     if (build_portal_graph(level, graph) && !graph.sector_portals.empty())
     {

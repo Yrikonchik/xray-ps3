@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2026-12-31 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
+Last updated: 2027-01-01 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -290,6 +290,20 @@ by month under [`log/`](log/) and should be searched on demand.
   non-black, `PASS`, clean exit to XMB. Still no LOD windows, culling,
   lighting, fog/sky, trees, transparency, portal visibility or full
   `CRenderDevice` loop.
+- Portal/sector visibility groundwork (`ps3/geom/level_format`, `portal_graph`):
+  the level parser now reads `OGF_CHILDREN_L` hierarchy nodes and keeps
+  visuals in file order; `SectorScene`/`build_sector_scene()` maps each
+  sector's root visual tree to leaf geometry visuals with per-sector bounds,
+  shared-leaf counts and cycle/out-of-range detection. Host `portal-selftest`
+  has **62 passing checks**; `geom-selftest` covers children parse/rejection;
+  `geom-fuzz` runs 2,000 iterations clean. `ps3_rsx_level_test` builds the
+  graph + scene and runs real-camera portal traversal with scissors.
+  **Hardware-verified** (2027-01-01, snapshot `20270101-030507`): portal graph
+  69/69 portals, 24 sectors, 1 component, 0 warnings; sector scene 7,782 leaf
+  entries / 7,782 unique visuals, 0 cycles, 0 bad children, 6 ms; camera eye
+  nearest sector 23 at 511.6 m, traversal **41 portals, 19/24 visible
+  sectors, 42 scissors, 0 invalid**, render unchanged (60 frames in 1,015 ms /
+  59.1 fps, 370 draws/frame, readback PASS). Not yet used to cull draws.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -398,11 +412,11 @@ Candidate next slices (pick one, split if large):
    `ps3_engine_link_test`, `ps3_sdl_test` and `ps3_input_test` all pass on
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless, real RSX
-   renderer-module, RSX geometry/shader, DDS texture-upload and level-geometry
-   tests all pass on hardware. Next slices are renderer/portal traversal
-   integration, proper-port level shading/fog/trees/transparency and draw
-   batching, full `CRenderDevice` bring-up, or a real PPC64 big-endian Lua
-   interpreter/replacement.
+   renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
+   and portal/sector-scene tests all pass on hardware. Next slices are using
+   the visible-sector set/scissors to cull draws and batch per sector,
+   proper-port level shading/fog/trees/transparency, full `CRenderDevice`
+   bring-up, or a real PPC64 big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

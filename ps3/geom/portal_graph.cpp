@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace ps3geom
@@ -536,6 +537,141 @@ bool traverse_portal_graph(const PortalGraph& graph, std::uint32_t start_sector,
             if (params.max_stack > 0 && stack.size() + 1 >= params.max_stack)
                 continue;
             stack.push_back({next, child, child_scissor});
+        }
+    }
+    return true;
+}
+
+
+bool build_sector_scene(const Level& level, SectorScene& out)
+{
+    out = SectorScene{};
+    if (level.sectors.size() > 0xFFFFFFFFull || level.visuals.size() > 0xFFFFFFFFull)
+    {
+        out.error = "sector scene: too many sectors or visuals";
+        return false;
+    }
+
+    const std::size_t sector_count = level.sectors.size();
+    out.sector_visuals.resize(sector_count);
+    out.sector_bounds.resize(sector_count);
+    out.visual_sector.assign(level.visuals.size(), kNoSectorVisual);
+
+    auto warn = [&out](const char* format, std::uint32_t a, std::uint32_t b) {
+        if (out.warnings.size() >= 8)
+            return;
+        char message[160];
+        std::snprintf(message, sizeof(message), format, static_cast<unsigned long>(a),
+            static_cast<unsigned long>(b));
+        out.warnings.push_back(message);
+    };
+
+    struct Frame
+    {
+        std::uint32_t visual = 0;
+        std::uint32_t next_child = 0;
+        bool entered = false;
+    };
+    std::vector<std::uint8_t> state(level.visuals.size(), 0);
+    std::vector<Frame> stack;
+    stack.reserve(64);
+
+    for (std::uint32_t sector = 0; sector < sector_count; ++sector)
+    {
+        std::fill(state.begin(), state.end(), 0);
+        stack.clear();
+        const std::uint32_t root = level.sectors[sector].root_visual;
+        if (root >= level.visuals.size())
+        {
+            warn("sector %lu: root visual %lu out of range", sector, root);
+            continue;
+        }
+        stack.push_back(Frame{root, 0, false});
+        while (!stack.empty())
+        {
+            Frame& frame = stack.back();
+            const std::uint32_t visual_index = frame.visual;
+            const Visual& visual = level.visuals[visual_index];
+
+            if (!frame.entered)
+            {
+                if (state[visual_index] == 1)
+                {
+                    ++out.cycle_edges;
+                    warn("sector %lu: visual %lu creates a cycle", sector, visual_index);
+                    stack.pop_back();
+                    continue;
+                }
+                if (state[visual_index] == 2)
+                {
+                    stack.pop_back();
+                    continue;
+                }
+                state[visual_index] = 1;
+                frame.entered = true;
+
+                if (visual.has_container)
+                {
+                    out.sector_visuals[sector].push_back(visual_index);
+                    ++out.leaf_entries;
+                    if (out.visual_sector[visual_index] == kNoSectorVisual)
+                    {
+                        out.visual_sector[visual_index] = sector;
+                        ++out.unique_visuals;
+                    }
+                    SectorBounds& bounds = out.sector_bounds[sector];
+                    if (visual.has_header)
+                    {
+                        if (!bounds.valid)
+                        {
+                            for (int axis = 0; axis < 3; ++axis)
+                            {
+                                bounds.bb_min[axis] = visual.bb_min[axis];
+                                bounds.bb_max[axis] = visual.bb_max[axis];
+                            }
+                            bounds.valid = true;
+                        }
+                        else
+                        {
+                            for (int axis = 0; axis < 3; ++axis)
+                            {
+                                bounds.bb_min[axis] = std::min(bounds.bb_min[axis], visual.bb_min[axis]);
+                                bounds.bb_max[axis] = std::max(bounds.bb_max[axis], visual.bb_max[axis]);
+                            }
+                        }
+                    }
+                }
+                if (visual.children.empty())
+                {
+                    state[visual_index] = 2;
+                    stack.pop_back();
+                    continue;
+                }
+            }
+
+            if (frame.next_child < level.visuals[visual_index].children.size())
+            {
+                const std::uint32_t child = level.visuals[visual_index].children[frame.next_child++];
+                if (child >= level.visuals.size())
+                {
+                    ++out.out_of_range_children;
+                    warn("sector %lu: child visual %lu out of range", sector, child);
+                    continue;
+                }
+                if (state[child] == 1)
+                {
+                    ++out.cycle_edges;
+                    warn("sector %lu: child visual %lu creates a cycle", sector, child);
+                    continue;
+                }
+                if (state[child] == 0)
+                    stack.push_back(Frame{child, 0, false});
+            }
+            else
+            {
+                state[visual_index] = 2;
+                stack.pop_back();
+            }
         }
     }
     return true;

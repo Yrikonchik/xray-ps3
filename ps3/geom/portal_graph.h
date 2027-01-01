@@ -121,6 +121,40 @@ bool traverse_portal_graph(const PortalGraph& graph, std::uint32_t start_sector,
     const float view[3], const Frustum& view_frustum,
     const PortalTraversalParams& params, PortalTraversalResult& out);
 
+// Sector membership built from the visual hierarchy: each sector's root
+// visual is walked through OGF_CHILDREN_L nodes (MT1/MT6) to the leaf visuals
+// with geometry containers. The renderer uses this to restrict drawing to the
+// sectors returned by traverse_portal_graph().
+struct SectorBounds
+{
+    bool valid = false;
+    float bb_min[3] = {};
+    float bb_max[3] = {};
+};
+
+struct SectorScene
+{
+    // One list per sector of leaf visual indices (into Level::visuals) with a
+    // geometry container; a visual shared by two sectors appears in both.
+    std::vector<std::vector<std::uint32_t>> sector_visuals;
+    std::vector<SectorBounds> sector_bounds;
+    // First sector that owns each leaf visual, or kNoSectorVisual.
+    std::vector<std::uint32_t> visual_sector;
+    std::uint32_t leaf_entries = 0;
+    std::uint32_t unique_visuals = 0;
+    std::uint32_t cycle_edges = 0;
+    std::uint32_t out_of_range_children = 0;
+    std::vector<std::string> warnings; // capped; counts above are complete
+    std::string error; // non-empty only for a failed build
+};
+
+constexpr std::uint32_t kNoSectorVisual = 0xffffffffu;
+
+// Walks every sector's visual tree. Cycles and out-of-range child/root ids are
+// counted and warned about, never followed forever. Returns false only when
+// the level cannot be represented; an empty visual graph is still valid.
+bool build_sector_scene(const Level& level, SectorScene& out);
+
 } // namespace ps3geom
 
 #endif // PS3GEOM_PORTAL_GRAPH_H
