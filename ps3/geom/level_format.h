@@ -325,6 +325,12 @@ struct Visual
     bool has_container = false;
     bool has_fastpath = false; // OGF_FASTPATH (22), ignored by the demo
 
+    // OGF_CHILDREN_L (10): a u32 count followed by that many indices into
+    // Level::visuals. Hierrarhy nodes (MT1/MT6) point at their child visuals;
+    // the parser keeps them so sector visibility can map leaf visuals.
+    bool has_children = false;
+    std::vector<std::uint32_t> children;
+
     std::uint32_t vb_index = 0;
     std::uint32_t v_base = 0;
     std::uint32_t v_count = 0;

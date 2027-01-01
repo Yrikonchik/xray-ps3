@@ -41,6 +41,7 @@ constexpr std::uint32_t fsP_Portals = 1;
 constexpr std::uint32_t fsP_Root = 2;
 constexpr std::uint32_t OGF_HEADER = 1;
 constexpr std::uint32_t OGF_SWIDATA = 6;
+constexpr std::uint32_t OGF_CHILDREN_L = 10;
 constexpr std::uint32_t OGF_TREEDEF2 = 12;
 constexpr std::uint32_t OGF_SWICONTAINER = 20;
 constexpr std::uint32_t OGF_GCONTAINER = 21;
@@ -507,6 +508,28 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
             {
                 info.has_fastpath = true;
             }
+            else if (part.id == OGF_CHILDREN_L)
+            {
+                // FHierrarhyVisual::Load: u32 count, then count u32 visual ids.
+                if (part.payload.length < 4)
+                    return fail(error, "fsL_VISUALS: OGF_CHILDREN_L is shorter than its count");
+                Cursor c = part.payload;
+                const std::uint32_t child_count = c.u32();
+                if (!c.ok)
+                    return fail(error, "fsL_VISUALS: truncated OGF_CHILDREN_L count");
+                if (std::uint64_t(child_count) * 4 != part.payload.length - 4)
+                    return fail(error, "fsL_VISUALS: OGF_CHILDREN_L size does not match its child count");
+                info.children.clear();
+                info.children.reserve(child_count);
+                for (std::uint32_t child = 0; child < child_count; ++child)
+                {
+                    info.children.push_back(c.u32());
+                    if (!c.ok)
+                        return fail(error, "fsL_VISUALS: truncated OGF_CHILDREN_L child");
+                }
+                info.has_children = true;
+                saw_any = true;
+            }
         }
 
         // A window is a sub-range of the visual's own index range, and its
@@ -561,8 +584,12 @@ bool parse_visuals(const Cursor& chunk, Level& out, std::string& error)
             out.warnings.push_back("fsL_VISUALS: visual without OGF_HEADER");
         }
 
-        if (saw_any)
-            out.visuals.push_back(info);
+        // Keep every visual in file order: OGF_CHILDREN_L and sector roots
+        // index into this array, so skipping an empty/unknown visual would
+        // shift every later visual id. A visual without recognized chunks is
+        // kept (with its warning if it also lacked OGF_HEADER).
+        (void)saw_any;
+        out.visuals.push_back(info);
     }
     return c.ok;
 }

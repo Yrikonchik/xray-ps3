@@ -229,7 +229,8 @@ g++ -std=c++17 -O2 -Wall -Wextra -I ps3/sdl/include/SDL2 -I ps3/sdl/src \
 
 `tools/portal-selftest.cpp` covers the shared portal graph and traversal
 (`ps3/geom/portal_graph.cpp`: portal planes/spheres, sector adjacency,
-components, frustum clipping/narrowing, SSA and facing).
+components, frustum clipping/narrowing, SSA, facing, scissors, and sector
+scene visual-tree mapping/cycles/bad child ids).
 
 CI also runs bounded mutation fuzz harnesses under ASan/UBSan:
 

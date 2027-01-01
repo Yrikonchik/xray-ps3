@@ -26,6 +26,7 @@
 #include "xrCore.h"
 #include "level_format.h"
 #include "level_textures.h"
+#include "portal_graph.h"
 #include "vertex_repack.h"
 
 #include <SDL.h>
@@ -379,6 +380,9 @@ int main()
                 ps3geom::Level level;
                 ps3geom::Geometry geometry;
                 ps3render::LevelMesh level_mesh;
+                ps3geom::PortalGraph portal_graph;
+                ps3geom::SectorScene sector_scene;
+                bool portal_scene_ok = false;
                 bool level_ok = pipeline_ok;
 
                 CStreamReader* geom_stream = nullptr;
@@ -476,6 +480,36 @@ int main()
                             (unsigned long)level_mesh.skipped_draws,
                             (unsigned long)(SDL_GetTicks() - upload_start));
                     level_ok = uploaded;
+                }
+                if (level_ok)
+                {
+                    const u32 portal_start = SDL_GetTicks();
+                    const bool graph_ok = ps3geom::build_portal_graph(level, portal_graph);
+                    const bool scene_ok = ps3geom::build_sector_scene(level, sector_scene);
+                    emit("[ps3] portal graph: %s, portals %lu/%lu valid, sectors %lu, components %lu, warnings %lu\n",
+                        graph_ok ? "ok" : "FAILED",
+                        (unsigned long)(portal_graph.portals.size() - portal_graph.invalid_portals),
+                        (unsigned long)portal_graph.portals.size(),
+                        (unsigned long)portal_graph.sector_portals.size(),
+                        (unsigned long)portal_graph.component_count,
+                        (unsigned long)portal_graph.warnings.size());
+                    emit("[ps3] sector scene: %s, leaf entries %lu, unique visuals %lu, cycle edges %lu, "
+                         "bad children %lu, warnings %lu, %lu ms\n",
+                        scene_ok ? "ok" : "FAILED", (unsigned long)sector_scene.leaf_entries,
+                        (unsigned long)sector_scene.unique_visuals,
+                        (unsigned long)sector_scene.cycle_edges,
+                        (unsigned long)sector_scene.out_of_range_children,
+                        (unsigned long)sector_scene.warnings.size(),
+                        (unsigned long)(SDL_GetTicks() - portal_start));
+                    for (unsigned long w = 0; w < portal_graph.warnings.size() && w < 3; ++w)
+                        emit("[ps3] portal warning: %s\n", portal_graph.warnings[w].c_str());
+                    for (unsigned long w = 0; w < sector_scene.warnings.size() && w < 3; ++w)
+                        emit("[ps3] sector scene warning: %s\n", sector_scene.warnings[w].c_str());
+                    portal_scene_ok = graph_ok && scene_ok &&
+                        portal_graph.sector_portals.size() == level.sectors.size() &&
+                        sector_scene.sector_visuals.size() == level.sectors.size() &&
+                        sector_scene.leaf_entries > 0;
+                    ok = ok && portal_scene_ok;
                 }
                 if (geom_reader != nullptr)
                     FS.r_close(geom_reader);
@@ -636,6 +670,67 @@ int main()
                     const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
                     emit("[ps3] camera: center (%.1f %.1f %.1f), extent %.1f, eye (%.1f %.1f %.1f)\n",
                         center[0], center[1], center[2], extent, eye[0], eye[1], eye[2]);
+
+                    if (portal_scene_ok && !sector_scene.sector_bounds.empty())
+                    {
+                        u32 start_sector = 0;
+                        float best_distance = 1.0e30f;
+                        for (u32 sector = 0; sector < sector_scene.sector_bounds.size(); ++sector)
+                        {
+                            const ps3geom::SectorBounds& bounds = sector_scene.sector_bounds[sector];
+                            if (!bounds.valid)
+                                continue;
+                            float distance_sq = 0.0f;
+                            for (int axis = 0; axis < 3; ++axis)
+                            {
+                                float delta = 0.0f;
+                                if (eye[axis] < bounds.bb_min[axis])
+                                    delta = bounds.bb_min[axis] - eye[axis];
+                                else if (eye[axis] > bounds.bb_max[axis])
+                                    delta = eye[axis] - bounds.bb_max[axis];
+                                distance_sq += delta * delta;
+                            }
+                            if (distance_sq < best_distance)
+                            {
+                                best_distance = distance_sq;
+                                start_sector = sector;
+                            }
+                        }
+                        const ps3geom::Frustum view_frustum =
+                            ps3geom::frustum_from_view_projection(view_projection.m);
+                        ps3geom::PortalTraversalParams traversal_params;
+                        traversal_params.view_projection = view_projection.m;
+                        ps3geom::PortalTraversalResult traversal;
+                        const bool traverse_ok = ps3geom::traverse_portal_graph(portal_graph,
+                            start_sector, eye, view_frustum, traversal_params, traversal);
+                        unsigned long invalid_scissors = 0;
+                        for (const ps3geom::SectorScissor& entry : traversal.scissors)
+                        {
+                            const ps3geom::PortalScissor& sc = entry.scissor;
+                            const bool valid = std::isfinite(sc.min_x) && std::isfinite(sc.min_y) &&
+                                std::isfinite(sc.max_x) && std::isfinite(sc.max_y) &&
+                                sc.min_x >= -0.001f && sc.min_y >= -0.001f &&
+                                sc.max_x <= 1.001f && sc.max_y <= 1.001f &&
+                                sc.min_x <= sc.max_x && sc.min_y <= sc.max_y;
+                            if (!valid)
+                                ++invalid_scissors;
+                        }
+                        emit("[ps3] portal traversal: start sector %lu (distance %.1f), %s, portals %lu, "
+                             "visible sectors %lu/%lu, scissors %lu (invalid %lu)\n",
+                            (unsigned long)start_sector, std::sqrt(best_distance),
+                            traverse_ok ? "ok" : "FAILED",
+                            (unsigned long)traversal.portals.size(),
+                            (unsigned long)traversal.sectors.size(),
+                            (unsigned long)portal_graph.sector_portals.size(),
+                            (unsigned long)traversal.scissors.size(),
+                            invalid_scissors);
+                        const bool traversal_ok = traverse_ok && !traversal.sectors.empty() &&
+                            traversal.sectors[0] == start_sector &&
+                            traversal.portals.size() <= portal_graph.portals.size() &&
+                            invalid_scissors == 0;
+                        emit("[ps3] portal traversal check: %s\n", traversal_ok ? "ok" : "FAILED");
+                        ok = ok && traversal_ok;
+                    }
 
                     const float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
                     const Uint32 start = SDL_GetTicks();
