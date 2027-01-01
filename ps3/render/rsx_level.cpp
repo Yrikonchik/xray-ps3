@@ -34,6 +34,9 @@ struct Group
     float bb_min[3] = {};
     float bb_max[3] = {};
     bool has_bounds = false;
+    bool has_lod_windows = false;
+    u32 swi_first_window = 0;
+    u32 swi_window_count = 0;
     std::vector<u16> indices;
 };
 
@@ -141,23 +144,45 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         if (scene != nullptr && sector == ps3geom::kNoSectorVisual)
             ++result.unmapped_source_visuals;
 
-        const std::tuple<u32, u16, u32> key(visual.vb_index, visual.shader_id, sector);
-        auto found = group_lookup.find(key);
         std::size_t group_index = 0;
-        if (found == group_lookup.end())
+        const bool progressive = visual.type == 2;
+        if (progressive)
         {
+            // A progressive visual's LOD window is a sub-range of its own
+            // index list, so each MT2 visual needs its own draw.
             group_index = groups.size();
-            group_lookup.emplace(key, group_index);
             Group group;
             group.vb_index = visual.vb_index;
             group.shader_id = visual.shader_id;
             group.sector = sector;
             group.type = visual.type;
+            if (visual.has_swi && visual.swi_window_count > 0)
+            {
+                group.has_lod_windows = true;
+                group.swi_first_window = visual.swi_first_window;
+                group.swi_window_count = visual.swi_window_count;
+            }
             groups.push_back(group);
         }
         else
         {
-            group_index = found->second;
+            const std::tuple<u32, u16, u32> key(visual.vb_index, visual.shader_id, sector);
+            auto found = group_lookup.find(key);
+            if (found == group_lookup.end())
+            {
+                group_index = groups.size();
+                group_lookup.emplace(key, group_index);
+                Group group;
+                group.vb_index = visual.vb_index;
+                group.shader_id = visual.shader_id;
+                group.sector = sector;
+                group.type = visual.type;
+                groups.push_back(group);
+            }
+            else
+            {
+                group_index = found->second;
+            }
         }
 
         Group& group = groups[group_index];
@@ -267,6 +292,9 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         draw.shader_id = group.shader_id;
         draw.type = group.type;
         draw.sector = group.sector;
+        draw.has_lod_windows = group.has_lod_windows;
+        draw.swi_first_window = group.swi_first_window;
+        draw.swi_window_count = group.swi_window_count;
         if (group.has_bounds)
         {
             for (int axis = 0; axis < 3; ++axis)
@@ -294,6 +322,7 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
             return a.vertex_offset < b.vertex_offset;
         });
 
+    result.swi_windows = level.swi_windows;
     out = std::move(result);
     return true;
 }

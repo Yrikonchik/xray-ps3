@@ -157,9 +157,12 @@ uploads all buffers with `ps3/render/rsx_level.cpp`, uploads diffuse + sun/hemi
 lightmap DDS textures, portal-culls/scissors the MT0/MT2 visuals and draws them
 with the R1-style level+fog programs (`rsx_level_pipeline.cpp`), applying
 material blend/alpha-test rules, diffuse detail maps from `textures.ltx` and a
-back-to-front transparent pass. It also resolves the ShoC 09:00 weather sky
-preset (`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and
-draws its six-face sky cubemap first each frame through `rsx_sky.cpp`. The level
+back-to-front transparent pass. MT2 progressive visuals are one draw each and
+the renderer picks their per-visual OGF_SWIDATA LOD window every frame with the
+engine `visual_lod`/`swi_window_for_lod` curve; MT0 visuals stay batched by
+vertex buffer/shader/sector. It also resolves the ShoC 09:00 weather sky preset
+(`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and draws
+its six-face sky cubemap first each frame through `rsx_sky.cpp`. The level
 pipeline has a 4-sampler detail program and a 3-sampler base program; draw
 groups whose bounds lie beyond the engine `r__dtex_range` (50 m) use the base
 program, and an untimed detail-preflight frame exercises the detail program on
