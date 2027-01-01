@@ -345,7 +345,10 @@ cmake --build build/ps3-openxray5 --target ps3_demo -j"$(nproc)"
 
 `XRAY_PS3_SCREENSHOT_TRIGGER` is a comma-separated list; each trigger fires
 once per run and writes one PNG (the render tests support `frame:N` and
-`time:S`; `ps3_demo` also supports orbit `degree:D`):
+`time:S`; `ps3_demo` also supports orbit `degree:D`). To enable the same debug
+screenshots in the proper-port level test, configure with the same flags and
+build target `ps3_rsx_level_test`; it writes `ps3_rsx_level_test_<tag>.png`
+beside `/dev_hdd0/tmp/ps3_rsx_level_test.log`.
 
 - `frame:N` — frame number counted from 0.
 - `time:S` — seconds since the demo loop started.
