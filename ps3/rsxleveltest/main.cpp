@@ -366,6 +366,10 @@ struct WeatherSky
     float sun[3] = { 0.50f, 0.47f, 0.415f };
     float sun_altitude = -24.0f;
     float sun_heading = 291.0f;
+    float tree_amplitude = 0.005f;
+    float tree_speed = 1.0f;
+    float tree_rotation = 10.0f;
+    float tree_wave[3] = { 0.1f, 0.01f, 0.11f };
 };
 
 int parse_float_list(const std::string& text, float* out, int max_count)
@@ -511,6 +515,20 @@ bool load_weather_sky(WeatherSky& out)
             out.sun_altitude = parsed[0];
             out.sun_heading = parsed[1];
         }
+    }
+    if (find_ini_item(*env, "trees_amplitude", value))
+        out.tree_amplitude = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    else if (find_ini_item(*env, "tree_amplitude_intensity", value))
+        out.tree_amplitude = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    if (find_ini_item(*env, "trees_speed", value))
+        out.tree_speed = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    if (find_ini_item(*env, "trees_rotation", value))
+        out.tree_rotation = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    if (find_ini_item(*env, "trees_wave", value))
+    {
+        float parsed[3] = {};
+        if (parse_float_list(value, parsed, 3) == 3)
+            std::memcpy(out.tree_wave, parsed, sizeof(out.tree_wave));
     }
     out.env_section = env_section;
     out.ok = true;
@@ -669,6 +687,10 @@ int main()
                         weather.hemi[0], weather.hemi[1], weather.hemi[2], weather.hemi[3],
                         weather.sun[0], weather.sun[1], weather.sun[2], weather.sun_altitude,
                         weather.sun_heading);
+                    emit("[ps3] tree wind: amplitude %.4f, speed %.2f, rotation %.1f, "
+                         "wave (%.2f %.2f %.2f)\n",
+                        weather.tree_amplitude, weather.tree_speed, weather.tree_rotation,
+                        weather.tree_wave[0], weather.tree_wave[1], weather.tree_wave[2]);
                 }
                 else
                     emit("[ps3] weather: no ShoC 09:00 sky preset found in system.ltx\n");
@@ -1541,6 +1563,7 @@ int main()
 
                     const float level_ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
                         (float)stats.height, 60.0f, kGeometryLod);
+                    const Uint32 app_start = SDL_GetTicks();
                     auto draw_bbox_distance = [&eye](const ps3render::LevelDraw& draw) -> float {
                         if (draw.bb_max[0] < draw.bb_min[0])
                         {
@@ -1566,7 +1589,8 @@ int main()
                         unsigned long& scissor_out, unsigned long& detail_out,
                         unsigned long long& triangles_out, unsigned long& lod_draws_out,
                         unsigned long& lod_invalid_out, unsigned long& range_ssa_out,
-                        unsigned long& range_frustum_out, unsigned long& tree_detail_out) {
+                        unsigned long& range_frustum_out, unsigned long& tree_detail_out,
+                        unsigned long& tree_wind_out) {
                         sysUtilCheckCallback();
                         ps3RsxSetClearColor(kClearColour);
                         GEnv.Render->Begin();
@@ -1578,6 +1602,7 @@ int main()
                                 sky_rotation_rad);
                         }
                         unsigned long tree_detail_draws = 0;
+                        unsigned long tree_wind_draws = 0;
                         if (tree_pipeline_ok && !tree_draws.empty())
                         {
                             tree_pipeline.begin_frame(stats.width, stats.height);
@@ -1585,9 +1610,24 @@ int main()
                             tree_pipeline.set_environment(weather.ambient, weather.hemi, weather.sun,
                                 weather_sun_dir);
                             tree_pipeline.set_fog(fog_plane, fog_colour);
+                            const float pi = 3.14159265f;
+                            const float time_seconds =
+                                static_cast<float>(SDL_GetTicks() - app_start) * 0.001f;
+                            const float rot = weather.tree_rotation != 0.0f ?
+                                weather.tree_rotation : 1.0f;
+                            const float tm_rot = 2.0f * pi * time_seconds / rot;
+                            const float wind[4] = { std::sin(tm_rot) * weather.tree_amplitude, 0.0f,
+                                std::cos(tm_rot) * weather.tree_amplitude, 0.0f };
+                            const float wave[4] = { weather.tree_wave[0] / (2.0f * pi),
+                                weather.tree_wave[1] / (2.0f * pi),
+                                weather.tree_wave[2] / (2.0f * pi),
+                                time_seconds * weather.tree_speed / (2.0f * pi) };
+                            const float consts[4] = { 1.0f / 2048.0f, 1.0f / 2048.0f, 0.0f, 0.0f };
+                            tree_pipeline.set_wind(wave, wind, consts);
                             u32 tree_sector = 0xffffffffu;
                             u32 bound_tree_shader = 0xffffffffu;
                             bool bound_tree_detail = tree_pipeline.detail_program_active();
+                            bool bound_tree_wind = tree_pipeline.wind_program_active();
                             bool have_tree_shader = false;
                             for (const ps3render::TreeDraw* tree : tree_draws)
                             {
@@ -1620,13 +1660,31 @@ int main()
                                         std::max(0.0f, distance - tree->sphere_radius);
                                     use_detail = near_distance <= detail_range;
                                 }
+                                bool use_wind = force_detail;
+                                if (!use_wind)
+                                {
+                                    const float dx = tree->sphere_center[0] - eye[0];
+                                    const float dy = tree->sphere_center[1] - eye[1];
+                                    const float dz = tree->sphere_center[2] - eye[2];
+                                    const float distance = std::max(1.0f,
+                                        std::sqrt(dx * dx + dy * dy + dz * dz));
+                                    const float max_disp = weather.tree_amplitude * 2.0f *
+                                        (2.0f * tree->sphere_radius) / 2048.0f;
+                                    const float pixels = max_disp * (float)stats.height /
+                                        (2.0f * distance * std::tan(30.0f * pi / 180.0f));
+                                    use_wind = pixels >= 0.5f;
+                                }
                                 if (use_detail)
                                     ++tree_detail_draws;
-                                const bool program_changed = use_detail != bound_tree_detail;
+                                if (use_wind)
+                                    ++tree_wind_draws;
+                                const bool program_changed =
+                                    use_detail != bound_tree_detail || use_wind != bound_tree_wind;
                                 if (program_changed)
                                 {
-                                    tree_pipeline.use_detail_program(use_detail);
+                                    tree_pipeline.use_programs(use_detail, use_wind);
                                     bound_tree_detail = use_detail;
+                                    bound_tree_wind = use_wind;
                                 }
                                 if (!have_tree_shader || tree->shader_id != bound_tree_shader ||
                                     program_changed)
@@ -1882,6 +1940,7 @@ int main()
                         range_ssa_out = range_ssa_culled;
                         range_frustum_out = range_frustum_culled;
                         tree_detail_out = tree_detail_draws;
+                        tree_wind_out = tree_wind_draws;
                     };
 
                     const Uint32 start = SDL_GetTicks();
@@ -1894,25 +1953,28 @@ int main()
                     unsigned long last_range_ssa = 0;
                     unsigned long last_range_frustum = 0;
                     unsigned long last_tree_detail = 0;
+                    unsigned long last_tree_wind = 0;
                     unsigned long long last_triangles = 0;
                     for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
                     {
                         render_frame(false, last_submitted, last_scissor_changes,
                             last_detail_draws, last_triangles, last_lod_draws,
                             last_lod_invalid, last_range_ssa, last_range_frustum,
-                            last_tree_detail);
+                            last_tree_detail, last_tree_wind);
                         ++frames;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
                     emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu/%lu draws/frame "
                          "(%llu tris, MT2 LOD draws %lu, invalid %lu, MT0 ranges culled SSA %lu "
-                         "frustum %lu, detail draws %lu, tree detail draws %lu, scissor changes %lu)\n",
+                         "frustum %lu, detail draws %lu, tree detail draws %lu, tree wind draws %lu, "
+                         "scissor changes %lu)\n",
                         frames, elapsed,
                         elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
                         last_submitted, (unsigned long)level_mesh.draws.size(),
                         last_triangles, last_lod_draws, last_lod_invalid,
                         last_range_ssa, last_range_frustum,
-                        last_detail_draws, last_tree_detail, last_scissor_changes);
+                        last_detail_draws, last_tree_detail, last_tree_wind,
+                        last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
 
                     unsigned long preflight_submitted = 0;
@@ -1923,16 +1985,18 @@ int main()
                     unsigned long preflight_range_ssa = 0;
                     unsigned long preflight_range_frustum = 0;
                     unsigned long preflight_tree_detail = 0;
+                    unsigned long preflight_tree_wind = 0;
                     unsigned long long preflight_triangles = 0;
                     render_frame(true, preflight_submitted, preflight_scissor, preflight_detail,
                         preflight_triangles, preflight_lod_draws, preflight_lod_invalid,
-                        preflight_range_ssa, preflight_range_frustum, preflight_tree_detail);
+                        preflight_range_ssa, preflight_range_frustum, preflight_tree_detail,
+                        preflight_tree_wind);
                     emit("[ps3] detail preflight: %lu/%lu draws through the 4-sampler detail program "
                          "(%llu tris, MT2 LOD draws %lu, MT0 ranges culled SSA %lu frustum %lu), "
-                         "tree detail draws %lu\n",
+                         "tree detail draws %lu, tree wind draws %lu\n",
                         preflight_detail, preflight_submitted, preflight_triangles,
                         preflight_lod_draws, preflight_range_ssa, preflight_range_frustum,
-                        preflight_tree_detail);
+                        preflight_tree_detail, preflight_tree_wind);
 
                     const bool idle_ok = ps3RsxWaitIdle();
                     emit("[ps3] wait idle: %s\n", idle_ok ? "ok" : "failed");

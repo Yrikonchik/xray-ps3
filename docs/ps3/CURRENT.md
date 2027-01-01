@@ -467,6 +467,20 @@ by month under [`log/`](log/) and should be searched on demand.
   preflight 563/582 level detail draws plus **tree detail draws 267**, same
   readback 144/144 differ from clear / 138 non-black, `PASS`, clean exit to
   XMB. Tree wind displacement remains deferred.
+- Proper-port flora wind (`shaders/tree_wind.vcg`/`tree_dt_wind.vcg` into
+  `tree_shaders.c`, `TreePipeline` 4-program base/detail × static/wind split,
+  `use_programs(detail, wind)`/`set_wind`): implements the R1 cyclic wave in
+  world space (`calc_cyclic`, height above instance base, per-vertex fraction
+  at offset 36, wind/wave/consts uniforms), displacing before `view_projection`
+  and fog. The test parses optional weather tree wind keys (defaults amplitude
+  0.005, speed 1, rotation 10, wave 0.10/0.01/0.11) and selects wind when the
+  conservative screen-space motion bound reaches 0.5 px; the detail preflight
+  forces wind on. **Hardware-verified** (2027-01-01, snapshot
+  `20270101-180254`, remote mtime `20270101160219`, package **2,382,128 B**):
+  `tree wind: amplitude 0.0050, speed 1.00, rotation 10.0, wave (0.10 0.01
+  0.11)`; timed **60 frames in 1,002 ms (59.9 fps)** with tree wind draws 0;
+  detail preflight **tree wind draws 488** (and tree detail draws 267); readback
+  144/144 differ from clear / 138 non-black, `PASS`, clean exit to XMB.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -498,11 +512,11 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), tree wind displacement,
-  sky weather blending/cloud presets, dynamic lighting/shadows and per-visual
-  MT2/MT11 dynamic LOD refinements on top of the shaded/transparent/detail
-  level+sky+MT2-LOD+trees+bark-detail+MT0-culling slice, full gameplay loop,
-  physics, A-Life, scripting, and the rest of the full-game subsystems.
+  full `CRenderDevice`/gameplay loop, GameModule), sky weather blending/cloud
+  presets, dynamic lighting/shadows and per-visual MT2/MT11 dynamic LOD
+  refinements on top of the shaded/transparent/detail level+sky+MT2-LOD+trees+
+  bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
+  scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -579,11 +593,13 @@ Candidate next slices (pick one, split if large):
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
-  tree-bark-detail and MT0-range-culling tests all pass on hardware (full
-  sky+trees+level at 59.2 fps). Next slices are tree wind displacement or static
-  bake/run coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic
-  LOD variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
-  real PPC64 big-endian Lua interpreter/replacement.
+  tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
+  (full sky+trees+level at 59.9 fps). Next slices are static tree bake/run
+  coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic LOD
+  variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
+  real PPC64 big-endian Lua interpreter/replacement. Open user report: black
+  terrain blocks close to the camera were seen (probably `ps3_demo`, package/
+  screenshot not yet identified) — investigate and confirm with a log/image.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are
