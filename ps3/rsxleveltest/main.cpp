@@ -814,6 +814,24 @@ int main()
                 }
                 else
                     emit("[ps3] weather: no ShoC 09:00 sky preset found in system.ltx\n");
+                const float deg_to_rad = 3.14159265f / 180.0f;
+                const float sun_pitch = weather.sun_altitude * deg_to_rad;
+                const float sun_heading = weather.sun_heading * deg_to_rad;
+                const float weather_sun_dir[3] = {
+                    -std::cos(sun_pitch) * std::sin(sun_heading),
+                    std::sin(sun_pitch),
+                    std::cos(sun_pitch) * std::cos(sun_heading),
+                };
+                ps3render::TreeBakeSettings tree_bake;
+                tree_bake.budget_bytes = 16u * 1024u * 1024u;
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    tree_bake.ambient[axis] = weather.ambient[axis];
+                    tree_bake.sun[axis] = weather.sun[axis];
+                    tree_bake.sun_dir[axis] = weather_sun_dir[axis];
+                }
+                for (int axis = 0; axis < 4; ++axis)
+                    tree_bake.hemi[axis] = weather.hemi[axis];
                 bool sky_ready = false;
 
                 std::string geom_name;
@@ -970,7 +988,7 @@ int main()
                             &upload_error, &sector_scene);
                         if (uploaded)
                             trees_uploaded = ps3render::upload_tree_geometry(source, geometry, level,
-                                tree_mesh, &tree_upload_error, &sector_scene);
+                                tree_mesh, &tree_upload_error, &sector_scene, &tree_bake);
                     }
                     else
                     {
@@ -979,7 +997,7 @@ int main()
                             &upload_error, &sector_scene);
                         if (uploaded)
                             trees_uploaded = ps3render::upload_tree_geometry(source, geometry, level,
-                                tree_mesh, &tree_upload_error, &sector_scene);
+                                tree_mesh, &tree_upload_error, &sector_scene, &tree_bake);
                     }
                     if (!uploaded)
                         emit("[ps3] level geometry upload failed: %s\n", upload_error.c_str());
@@ -1008,14 +1026,39 @@ int main()
                                 ++lod_draws;
                         emit("[ps3] MT2 LOD: %lu per-visual draws, %lu windows from OGF_SWIDATA\n",
                             lod_draws, (unsigned long)level_mesh.swi_windows.size());
-                        emit("[ps3] trees: %lu instances, %lu models, %lu vertices, %lu indices, "
-                             "%llu tris, skipped %lu\n",
+                        emit("[ps3] trees: %lu unbaked instances, %lu models, %lu vertices, "
+                             "%lu indices, %llu tris, skipped %lu\n",
                             (unsigned long)tree_mesh.draws.size(),
                             (unsigned long)tree_mesh.models,
                             (unsigned long)tree_mesh.total_vertices,
                             (unsigned long)tree_mesh.total_indices,
                             (unsigned long long)tree_mesh.total_triangles,
                             (unsigned long)tree_mesh.skipped);
+                        if (!tree_mesh.baked_groups.empty())
+                        {
+                            std::stable_sort(tree_mesh.baked_groups.begin(),
+                                tree_mesh.baked_groups.end(),
+                                [](const ps3render::BakedTreeGroup& a,
+                                    const ps3render::BakedTreeGroup& b) {
+                                    if (a.alpha_test != b.alpha_test)
+                                        return a.alpha_test < b.alpha_test;
+                                    return a.shader_id < b.shader_id;
+                                });
+                            emit("[ps3] tree bake: %lu groups, %lu instances, %llu vertices "
+                                 "(%lu KiB), %llu indices (%lu KiB), %llu tris, budget %lu KiB "
+                                 "(%lu KiB vertices used)\n",
+                                (unsigned long)tree_mesh.baked_groups.size(),
+                                (unsigned long)tree_mesh.baked_instances,
+                                (unsigned long long)tree_mesh.baked_vertices,
+                                (unsigned long)(tree_mesh.baked_vertices *
+                                    ps3render::kBakedTreeVertexStride / 1024),
+                                (unsigned long long)tree_mesh.baked_indices,
+                                (unsigned long)(tree_mesh.baked_indices * 2 / 1024),
+                                (unsigned long long)tree_mesh.baked_triangles,
+                                (unsigned long)(tree_bake.budget_bytes / 1024),
+                                (unsigned long)(tree_mesh.baked_vertices *
+                                    ps3render::kBakedTreeVertexStride / 1024));
+                        }
                     }
                     level_ok = uploaded && trees_uploaded;
                 }
@@ -1201,15 +1244,15 @@ int main()
                         shader_textures[draw.shader_id] = textures;
                     }
                     // Tree/prop shader entries only need their diffuse texture in
-                    // this slice (bark detail maps are deferred).
-                    for (const ps3render::TreeDraw& tree : tree_mesh.draws)
-                    {
-                        if (tree.shader_id >= level.shaders.size() || resolved[tree.shader_id] != 0)
-                            continue;
-                        resolved[tree.shader_id] = 1;
+                    // this slice (bark detail maps are deferred). Baked groups share
+                    // the same shader entries as the unbaked instances.
+                    const auto resolve_tree_shader = [&](u16 shader_id) {
+                        if (shader_id >= level.shaders.size() || resolved[shader_id] != 0)
+                            return;
+                        resolved[shader_id] = 1;
                         ShaderTextures textures;
                         const std::string diffuse_name =
-                            ps3geom::base_texture_name(level.shaders[tree.shader_id]);
+                            ps3geom::base_texture_name(level.shaders[shader_id]);
                         if (resolve(diffuse_name, textures.diffuse))
                             ++tree_diffuse_ok;
                         else
@@ -1227,8 +1270,8 @@ int main()
                             ++tree_detail_entries;
                             if (resolve(association->second.detail, textures.detail))
                             {
-                                shader_detail_scale[tree.shader_id] = association->second.scale;
-                                shader_has_detail[tree.shader_id] = true;
+                                shader_detail_scale[shader_id] = association->second.scale;
+                                shader_has_detail[shader_id] = true;
                                 ++tree_detail_ok;
                             }
                             else
@@ -1237,8 +1280,12 @@ int main()
                                 ++tree_detail_missing;
                             }
                         }
-                        shader_textures[tree.shader_id] = textures;
-                    }
+                        shader_textures[shader_id] = textures;
+                    };
+                    for (const ps3render::TreeDraw& tree : tree_mesh.draws)
+                        resolve_tree_shader(tree.shader_id);
+                    for (const ps3render::BakedTreeGroup& group : tree_mesh.baked_groups)
+                        resolve_tree_shader(group.shader_id);
                     unsigned long unique_loaded = 0;
                     for (const auto& item : cache)
                         if (item.second.ok)
@@ -1252,7 +1299,7 @@ int main()
                     emit("[ps3] tree textures: diffuse %lu ok / %lu missing across %lu instances; "
                          "detail %lu ok / %lu missing of %lu associated entries\n",
                         tree_diffuse_ok, tree_diffuse_missing,
-                        (unsigned long)tree_mesh.draws.size(),
+                        (unsigned long)(tree_mesh.draws.size() + tree_mesh.baked_instances),
                         tree_detail_ok, tree_detail_missing, tree_detail_entries);
                     textures_ok = diffuse_ok > 0;
                 }
@@ -1418,15 +1465,6 @@ int main()
                         weather.rotation_degrees * (3.14159265f / 180.0f);
                     const float sky_colour[3] = { weather.colour[0], weather.colour[1],
                         weather.colour[2] };
-                    const float deg_to_rad = 3.14159265f / 180.0f;
-                    const float sun_pitch = weather.sun_altitude * deg_to_rad;
-                    const float sun_heading = weather.sun_heading * deg_to_rad;
-                    const float weather_sun_dir[3] = {
-                        -std::cos(sun_pitch) * std::sin(sun_heading),
-                        std::sin(sun_pitch),
-                        std::cos(sun_pitch) * std::cos(sun_heading),
-                    };
-
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
                     {
                         u32 start_sector = 0;
@@ -1688,8 +1726,8 @@ int main()
                                     return a->sector < b->sector;
                                 return a->shader_id < b->shader_id;
                             });
-                        emit("[ps3] tree culling: %lu/%lu instances drawn (%llu tris; sector culled %lu, "
-                             "SSA culled %lu, frustum culled %lu)\n",
+                        emit("[ps3] tree culling: %lu/%lu unbaked instances drawn (%llu tris; "
+                             "sector culled %lu, SSA culled %lu, frustum culled %lu)\n",
                             (unsigned long)tree_draws.size(),
                             (unsigned long)tree_mesh.draws.size(), tree_triangles,
                             tree_sector_culled, tree_ssa_culled, tree_frustum_culled);
@@ -1698,6 +1736,12 @@ int main()
                     const float level_ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
                         (float)stats.height, 60.0f, kGeometryLod);
                     const Uint32 app_start = SDL_GetTicks();
+                    unsigned long last_baked_draws = 0;
+                    unsigned long last_baked_instances = 0;
+                    unsigned long last_baked_sector_culled = 0;
+                    unsigned long last_baked_ssa_culled = 0;
+                    unsigned long last_baked_frustum_culled = 0;
+                    unsigned long long last_baked_triangles = 0;
                     auto draw_bbox_distance = [&eye](const ps3render::LevelDraw& draw) -> float {
                         if (draw.bb_max[0] < draw.bb_min[0])
                         {
@@ -1737,7 +1781,14 @@ int main()
                         }
                         unsigned long tree_detail_draws = 0;
                         unsigned long tree_wind_draws = 0;
-                        if (tree_pipeline_ok && !tree_draws.empty())
+                        unsigned long baked_draws = 0;
+                        unsigned long baked_instances_drawn = 0;
+                        unsigned long baked_sector_culled = 0;
+                        unsigned long baked_ssa_culled = 0;
+                        unsigned long baked_frustum_culled = 0;
+                        unsigned long long baked_triangles = 0;
+                        if (tree_pipeline_ok && (!tree_draws.empty() ||
+                                !tree_mesh.baked_groups.empty()))
                         {
                             tree_pipeline.begin_frame(stats.width, stats.height);
                             tree_pipeline.set_view_projection(view_projection.m);
@@ -1758,97 +1809,240 @@ int main()
                                 time_seconds * weather.tree_speed / (2.0f * pi) };
                             const float consts[4] = { 1.0f / 2048.0f, 1.0f / 2048.0f, 0.0f, 0.0f };
                             tree_pipeline.set_wind(wave, wind, consts);
-                            u32 tree_sector = 0xffffffffu;
-                            u32 bound_tree_shader = 0xffffffffu;
-                            bool bound_tree_detail = tree_pipeline.detail_program_active();
-                            bool bound_tree_wind = tree_pipeline.wind_program_active();
-                            bool have_tree_shader = false;
-                            for (const ps3render::TreeDraw* tree : tree_draws)
+                            if (!tree_draws.empty())
                             {
-                                if (portal_cull_ready && tree->sector != tree_sector)
+                                u32 tree_sector = 0xffffffffu;
+                                u32 bound_tree_shader = 0xffffffffu;
+                                bool bound_tree_detail = tree_pipeline.detail_program_active();
+                                bool bound_tree_wind = tree_pipeline.wind_program_active();
+                                bool have_tree_shader = false;
+                                for (const ps3render::TreeDraw* tree : tree_draws)
                                 {
-                                    if (tree->sector != ps3geom::kNoSectorVisual &&
-                                        tree->sector < sector_rects.size() &&
-                                        sector_rects[tree->sector].valid)
+                                    if (portal_cull_ready && tree->sector != tree_sector)
                                     {
-                                        const SectorPixelRect& rect = sector_rects[tree->sector];
-                                        tree_pipeline.set_scissor(rect.x, rect.y, rect.width,
-                                            rect.height);
+                                        if (tree->sector != ps3geom::kNoSectorVisual &&
+                                            tree->sector < sector_rects.size() &&
+                                            sector_rects[tree->sector].valid)
+                                        {
+                                            const SectorPixelRect& rect = sector_rects[tree->sector];
+                                            tree_pipeline.set_scissor(rect.x, rect.y, rect.width,
+                                                rect.height);
+                                        }
+                                        else
+                                        {
+                                            tree_pipeline.set_scissor(0, 0, stats.width,
+                                                stats.height);
+                                        }
+                                        tree_sector = tree->sector;
                                     }
-                                    else
+                                    const bool has_detail = tree->shader_id < shader_has_detail.size() &&
+                                        shader_has_detail[tree->shader_id];
+                                    bool use_detail = has_detail;
+                                    if (use_detail && !force_detail)
                                     {
-                                        tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
+                                        const float dx = tree->sphere_center[0] - eye[0];
+                                        const float dy = tree->sphere_center[1] - eye[1];
+                                        const float dz = tree->sphere_center[2] - eye[2];
+                                        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                        const float near_distance =
+                                            std::max(0.0f, distance - tree->sphere_radius);
+                                        use_detail = near_distance <= detail_range;
                                     }
-                                    tree_sector = tree->sector;
+                                    bool use_wind = force_detail;
+                                    if (!use_wind)
+                                    {
+                                        const float dx = tree->sphere_center[0] - eye[0];
+                                        const float dy = tree->sphere_center[1] - eye[1];
+                                        const float dz = tree->sphere_center[2] - eye[2];
+                                        const float distance = std::max(1.0f,
+                                            std::sqrt(dx * dx + dy * dy + dz * dz));
+                                        const float max_disp = weather.tree_amplitude * 2.0f *
+                                            (2.0f * tree->sphere_radius) / 2048.0f;
+                                        const float pixels = max_disp * (float)stats.height /
+                                            (2.0f * distance *
+                                                std::tan(30.0f * pi / 180.0f));
+                                        use_wind = pixels >= 0.5f;
+                                    }
+                                    if (use_detail)
+                                        ++tree_detail_draws;
+                                    if (use_wind)
+                                        ++tree_wind_draws;
+                                    const bool program_changed =
+                                        use_detail != bound_tree_detail ||
+                                        use_wind != bound_tree_wind;
+                                    if (program_changed)
+                                    {
+                                        tree_pipeline.use_programs(use_detail, use_wind);
+                                        bound_tree_detail = use_detail;
+                                        bound_tree_wind = use_wind;
+                                    }
+                                    if (!have_tree_shader || tree->shader_id != bound_tree_shader ||
+                                        program_changed)
+                                    {
+                                        const float detail_scale = has_detail ?
+                                            shader_detail_scale[tree->shader_id] : 1.0f;
+                                        const float detail_params[4] = {
+                                            detail_scale, detail_scale, has_detail ? 1.0f : 0.0f,
+                                            detail_inv_range,
+                                        };
+                                        tree_pipeline.set_detail(eye_position, detail_params);
+                                        bound_tree_shader = tree->shader_id;
+                                        have_tree_shader = true;
+                                    }
+                                    ps3render::Texture2D diffuse;
+                                    ps3render::Texture2D detail;
+                                    if (tree->shader_id < shader_textures.size())
+                                    {
+                                        diffuse = shader_textures[tree->shader_id].diffuse;
+                                        detail = shader_textures[tree->shader_id].detail;
+                                    }
+                                    if (diffuse.width == 0)
+                                        diffuse = neutral_texture;
+                                    if (detail.width == 0)
+                                        detail = neutral_texture;
+                                    tree_pipeline.draw(*tree, diffuse, detail);
                                 }
-                                const bool has_detail = tree->shader_id < shader_has_detail.size() &&
-                                    shader_has_detail[tree->shader_id];
-                                bool use_detail = has_detail;
-                                if (use_detail && !force_detail)
+                                if (portal_cull_ready && tree_sector != 0xffffffffu)
+                                    tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
+                            }
+                            if (!tree_mesh.baked_groups.empty())
+                            {
+                                tree_pipeline.begin_baked_pass();
+                                u32 baked_sector = 0xffffffffu;
+                                for (const ps3render::BakedTreeGroup& group :
+                                    tree_mesh.baked_groups)
                                 {
-                                    const float dx = tree->sphere_center[0] - eye[0];
-                                    const float dy = tree->sphere_center[1] - eye[1];
-                                    const float dz = tree->sphere_center[2] - eye[2];
-                                    const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-                                    const float near_distance =
-                                        std::max(0.0f, distance - tree->sphere_radius);
-                                    use_detail = near_distance <= detail_range;
-                                }
-                                bool use_wind = force_detail;
-                                if (!use_wind)
-                                {
-                                    const float dx = tree->sphere_center[0] - eye[0];
-                                    const float dy = tree->sphere_center[1] - eye[1];
-                                    const float dz = tree->sphere_center[2] - eye[2];
-                                    const float distance = std::max(1.0f,
-                                        std::sqrt(dx * dx + dy * dy + dz * dz));
-                                    const float max_disp = weather.tree_amplitude * 2.0f *
-                                        (2.0f * tree->sphere_radius) / 2048.0f;
-                                    const float pixels = max_disp * (float)stats.height /
-                                        (2.0f * distance * std::tan(30.0f * pi / 180.0f));
-                                    use_wind = pixels >= 0.5f;
-                                }
-                                if (use_detail)
-                                    ++tree_detail_draws;
-                                if (use_wind)
-                                    ++tree_wind_draws;
-                                const bool program_changed =
-                                    use_detail != bound_tree_detail || use_wind != bound_tree_wind;
-                                if (program_changed)
-                                {
-                                    tree_pipeline.use_programs(use_detail, use_wind);
-                                    bound_tree_detail = use_detail;
-                                    bound_tree_wind = use_wind;
-                                }
-                                if (!have_tree_shader || tree->shader_id != bound_tree_shader ||
-                                    program_changed)
-                                {
-                                    const float detail_scale = has_detail ?
-                                        shader_detail_scale[tree->shader_id] : 1.0f;
+                                    if (portal_cull_ready && group.sector != baked_sector)
+                                    {
+                                        if (group.sector != ps3geom::kNoSectorVisual &&
+                                            group.sector < sector_rects.size() &&
+                                            sector_rects[group.sector].valid)
+                                        {
+                                            const SectorPixelRect& rect =
+                                                sector_rects[group.sector];
+                                            tree_pipeline.set_scissor(rect.x, rect.y, rect.width,
+                                                rect.height);
+                                        }
+                                        else
+                                        {
+                                            tree_pipeline.set_scissor(0, 0, stats.width,
+                                                stats.height);
+                                        }
+                                        baked_sector = group.sector;
+                                    }
+                                    if (portal_cull_ready &&
+                                        group.sector != ps3geom::kNoSectorVisual)
+                                    {
+                                        if (group.sector >= sector_visible.size() ||
+                                            !sector_visible[group.sector] ||
+                                            (sector_has_scissor[group.sector] &&
+                                                !sector_rects[group.sector].valid))
+                                        {
+                                            baked_sector_culled +=
+                                                (unsigned long)group.instances.size();
+                                            continue;
+                                        }
+                                    }
+                                    const bool has_detail =
+                                        group.shader_id < shader_has_detail.size() &&
+                                        shader_has_detail[group.shader_id];
+                                    const float detail_scale =
+                                        group.shader_id < shader_detail_scale.size() ?
+                                        shader_detail_scale[group.shader_id] : 1.0f;
                                     const float detail_params[4] = {
-                                        detail_scale, detail_scale, has_detail ? 1.0f : 0.0f,
-                                        detail_inv_range,
+                                        detail_scale, detail_scale,
+                                        has_detail ? 1.0f : 0.0f, detail_inv_range,
                                     };
                                     tree_pipeline.set_detail(eye_position, detail_params);
-                                    bound_tree_shader = tree->shader_id;
-                                    have_tree_shader = true;
+                                    ps3render::Texture2D diffuse;
+                                    ps3render::Texture2D detail;
+                                    if (group.shader_id < shader_textures.size())
+                                    {
+                                        diffuse = shader_textures[group.shader_id].diffuse;
+                                        detail = shader_textures[group.shader_id].detail;
+                                    }
+                                    if (diffuse.width == 0)
+                                        diffuse = neutral_texture;
+                                    if (detail.width == 0)
+                                        detail = neutral_texture;
+                                    bool in_run = false;
+                                    bool run_detail = false;
+                                    u32 run_vertex_offset = 0;
+                                    u32 run_index_offset = 0;
+                                    u32 run_index_count = 0;
+                                    const auto flush_run = [&]() {
+                                        if (!in_run)
+                                            return;
+                                        tree_pipeline.draw_baked_run(run_vertex_offset,
+                                            run_index_offset, run_index_count, diffuse, detail,
+                                            run_detail, group.alpha_test);
+                                        ++baked_draws;
+                                        in_run = false;
+                                        run_index_count = 0;
+                                    };
+                                    for (const ps3render::BakedTreeInstance& instance :
+                                        group.instances)
+                                    {
+                                        if (instance.sphere_radius > 0.0f &&
+                                            ps3geom::frustum_sphere_outside(view_frustum,
+                                                instance.sphere_center, instance.sphere_radius))
+                                        {
+                                            ++baked_frustum_culled;
+                                            flush_run();
+                                            continue;
+                                        }
+                                        const float dx = instance.sphere_center[0] - eye[0];
+                                        const float dy = instance.sphere_center[1] - eye[1];
+                                        const float dz = instance.sphere_center[2] - eye[2];
+                                        const float distance = std::sqrt(dx * dx + dy * dy +
+                                            dz * dz);
+                                        if (ps3geom::visual_too_small(instance.sphere_radius,
+                                                distance, level_ssa_screen, 3.5f))
+                                        {
+                                            ++baked_ssa_culled;
+                                            flush_run();
+                                            continue;
+                                        }
+                                        bool use_detail = has_detail;
+                                        if (use_detail && !force_detail)
+                                        {
+                                            const float near_distance = std::max(0.0f,
+                                                distance - instance.sphere_radius);
+                                            use_detail = near_distance <= detail_range;
+                                        }
+                                        if (use_detail)
+                                            ++tree_detail_draws;
+                                        ++baked_instances_drawn;
+                                        baked_triangles += instance.index_count / 3;
+                                        if (in_run &&
+                                            (instance.vertex_offset != run_vertex_offset ||
+                                                instance.index_offset != run_index_offset +
+                                                    run_index_count ||
+                                                use_detail != run_detail))
+                                            flush_run();
+                                        if (!in_run)
+                                        {
+                                            in_run = true;
+                                            run_vertex_offset = instance.vertex_offset;
+                                            run_index_offset = instance.index_offset;
+                                            run_index_count = instance.index_count;
+                                            run_detail = use_detail;
+                                        }
+                                        else
+                                            run_index_count += instance.index_count;
+                                    }
+                                    flush_run();
                                 }
-                                ps3render::Texture2D diffuse;
-                                ps3render::Texture2D detail;
-                                if (tree->shader_id < shader_textures.size())
-                                {
-                                    diffuse = shader_textures[tree->shader_id].diffuse;
-                                    detail = shader_textures[tree->shader_id].detail;
-                                }
-                                if (diffuse.width == 0)
-                                    diffuse = neutral_texture;
-                                if (detail.width == 0)
-                                    detail = neutral_texture;
-                                tree_pipeline.draw(*tree, diffuse, detail);
+                                if (portal_cull_ready && baked_sector != 0xffffffffu)
+                                    tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
                             }
-                            if (portal_cull_ready && tree_sector != 0xffffffffu)
-                                tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
                         }
+                        last_baked_draws = baked_draws;
+                        last_baked_instances = baked_instances_drawn;
+                        last_baked_sector_culled = baked_sector_culled;
+                        last_baked_ssa_culled = baked_ssa_culled;
+                        last_baked_frustum_culled = baked_frustum_culled;
+                        last_baked_triangles = baked_triangles;
                         pipeline.begin_frame(stats.width, stats.height);
                         pipeline.set_mvp(view_projection.m);
                         pipeline.set_fog(fog_plane, fog_colour);
@@ -2114,6 +2308,13 @@ int main()
                         last_detail_draws, last_tree_detail, last_tree_wind,
                         last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
+                    if (!tree_mesh.baked_groups.empty())
+                        emit("[ps3] tree bake draw: %lu draws/frame from %lu/%lu instances "
+                             "(%llu tris; sector culled %lu, SSA culled %lu, frustum culled %lu)\n",
+                            last_baked_draws, last_baked_instances,
+                            (unsigned long)tree_mesh.baked_instances,
+                            last_baked_triangles, last_baked_sector_culled,
+                            last_baked_ssa_culled, last_baked_frustum_culled);
 
                     unsigned long preflight_submitted = 0;
                     unsigned long preflight_scissor = 0;

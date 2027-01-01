@@ -171,7 +171,12 @@ instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
 with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
 transform and flora lighting constants) and drawn through `shaders/tree.*`
 with R1 flora lighting, weather fog and alpha cut-out; per-instance sector,
-frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. Tree bark
+frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. A static bake
+(`TreeBakeSettings`, 16 MiB vertex budget) pre-transforms repeated small tree
+models into world-space 32-byte `BakedTreeVertex` chunks with precomputed R1
+flora lighting and Morton-ordered instances, drawn through `tree_baked.vcg` by
+coalescing contiguous visible instance runs; unbaked models keep the instanced
+path (baked instances are static and do not use the wind variants). Tree bark
 detail uses a separate `tree_dt` program pair with `textures.ltx` detail maps,
 selected per instance within the engine `r__dtex_range` (50 m); the untimed
 detail preflight also exercises it. Flora wind uses `tree_wind`/`tree_dt_wind`

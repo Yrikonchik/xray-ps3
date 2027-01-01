@@ -6,6 +6,7 @@
 
 #include <rsx/rsx.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -19,6 +20,7 @@ extern "C"
     extern const std::uint8_t tree_dt_fpo[];
     extern const std::uint8_t tree_wind_vpo[];
     extern const std::uint8_t tree_dt_wind_vpo[];
+    extern const std::uint8_t tree_baked_vpo[];
 }
 
 namespace ps3render
@@ -74,11 +76,94 @@ void mat4_multiply(const float a[16], const float b[16], float out[16])
         }
     }
 }
+
+std::uint32_t tree_morton_key(float x, float z, float min_x, float max_x, float min_z,
+    float max_z)
+{
+    const auto quantize = [](float value, float lo, float hi) {
+        if (!(hi > lo))
+            return 0u;
+        float t = (value - lo) / (hi - lo);
+        if (!(t > 0.0f))
+            t = 0.0f;
+        if (t > 1.0f)
+            t = 1.0f;
+        return std::uint32_t(t * 1023.0f + 0.5f);
+    };
+    const std::uint32_t qx = quantize(x, min_x, max_x);
+    const std::uint32_t qz = quantize(z, min_z, max_z);
+    std::uint32_t key = 0;
+    for (int bit = 0; bit < 10; ++bit)
+    {
+        key |= ((qx >> bit) & 1u) << (2 * bit);
+        key |= ((qz >> bit) & 1u) << (2 * bit + 1);
+    }
+    return key;
+}
+
+/* Bakes one tree model vertex to world space and computes the same R1 flora
+ * lighting colour the instanced tree vertex program produces. */
+void bake_tree_vertex(const ps3geom::TreeVertex& v, const float raw_xform[16],
+    const float raw_scale[5], const float raw_bias[5], const TreeBakeSettings& settings,
+    BakedTreeVertex& out)
+{
+    const float* const m = raw_xform;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        out.position[axis] = v.position[0] * m[0 + axis] + v.position[1] * m[4 + axis] +
+            v.position[2] * m[8 + axis] + m[12 + axis];
+    }
+    out.uv[0] = v.uv[0];
+    out.uv[1] = v.uv[1];
+
+    float normal[3];
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        normal[axis] = v.normal[0] * m[0 + axis] + v.normal[1] * m[4 + axis] +
+            v.normal[2] * m[8 + axis];
+    }
+    const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] +
+        normal[2] * normal[2]);
+    if (length > 1.0e-8f)
+    {
+        normal[0] /= length;
+        normal[1] /= length;
+        normal[2] /= length;
+    }
+
+    constexpr float kHalfSbc = 1.5f * 0.5f;
+    float c_scale[4] = {};
+    float c_bias[4] = {};
+    float c_sun[2] = {};
+    for (int i = 0; i < 3; ++i)
+    {
+        c_scale[i] = kHalfSbc * raw_scale[i];
+        c_bias[i] = kHalfSbc * raw_bias[i] + settings.ambient[i];
+    }
+    c_scale[3] = kHalfSbc * raw_scale[3];
+    c_bias[3] = kHalfSbc * raw_bias[3];
+    c_sun[0] = kHalfSbc * raw_scale[4];
+    c_sun[1] = kHalfSbc * raw_bias[4];
+
+    const float l_base = v.hemi;
+    const float unpack_w = c_scale[3] * l_base + c_bias[3];
+    const float sun_dot = normal[0] * -settings.sun_dir[0] + normal[1] * -settings.sun_dir[1] +
+        normal[2] * -settings.sun_dir[2];
+    const float sun_term = 0.25f + 0.75f * sun_dot;
+    const float sun_scale = l_base * c_sun[0] + c_sun[1];
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float l_unpack = c_scale[axis] * l_base + c_bias[axis];
+        const float l_hemi = settings.hemi[axis] * unpack_w;
+        const float l_sun = settings.sun[axis] * sun_term * sun_scale;
+        out.color[axis] = l_unpack + l_hemi + l_sun + settings.ambient[axis];
+    }
+}
 } // namespace
 
 bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geometry,
     const ps3geom::Level& level, TreeMesh& out, std::string* error,
-    const ps3geom::SectorScene* scene)
+    const ps3geom::SectorScene* scene, const TreeBakeSettings* bake)
 {
     out = {};
     if (error != nullptr)
@@ -91,6 +176,7 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
         u32 sector = ps3geom::kNoSectorVisual;
         bool alpha_test = false;
         float model_matrix[16] = {};
+        float raw_xform[16] = {};
         float raw_scale[5] = {};
         float raw_bias[5] = {};
         float sphere_center[3] = {};
@@ -203,6 +289,8 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
             draw.sector = scene->visual_sector[visual_index];
         if (visual.shader_id < level.shaders.size())
             draw.alpha_test = classify_level_material(level.shaders[visual.shader_id]).alpha_test;
+        for (int i = 0; i < 16; ++i)
+            draw.raw_xform[i] = visual.tree_xform[i];
         ps3geom::tree_model_matrix(visual.tree_xform, draw.model_matrix);
         for (int i = 0; i < 5; ++i)
         {
@@ -310,6 +398,194 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
         }
     }
 
+    std::vector<bool> baked_pending(pending.size(), false);
+    if (bake != nullptr && bake->budget_bytes > 0 && !pending.empty())
+    {
+        std::vector<u32> compact_v(models.size(), 0);
+        for (std::size_t m = 0; m < models.size(); ++m)
+        {
+            const TreeModel& model = models[m];
+            const u16* const indices = index_cpu.data() + model.dst_index;
+            u32 largest = 0;
+            for (u32 i = 0; i < model.index_count; ++i)
+                if (indices[i] > largest)
+                    largest = indices[i];
+            compact_v[m] = largest + 1;
+        }
+
+        struct BakeGroup
+        {
+            u32 model = 0;
+            u16 shader_id = 0;
+            u32 sector = ps3geom::kNoSectorVisual;
+            bool alpha_test = false;
+            std::vector<std::size_t> instances;
+            std::uint64_t vertex_bytes = 0;
+            std::uint64_t index_bytes = 0;
+            double score = 0.0;
+        };
+        std::map<std::tuple<u32, u16, u32, bool>, BakeGroup> grouped;
+        for (std::size_t i = 0; i < pending.size(); ++i)
+        {
+            const PendingDraw& draw = pending[i];
+            if (draw.model >= models.size() || compact_v[draw.model] == 0 ||
+                compact_v[draw.model] > models[draw.model].v_count)
+                continue;
+            const auto key = std::make_tuple(static_cast<u32>(draw.model), draw.shader_id,
+                draw.sector, draw.alpha_test);
+            auto found = grouped.find(key);
+            if (found == grouped.end())
+            {
+                BakeGroup group;
+                group.model = static_cast<u32>(draw.model);
+                group.shader_id = draw.shader_id;
+                group.sector = draw.sector;
+                group.alpha_test = draw.alpha_test;
+                group.instances.push_back(i);
+                grouped.emplace(key, std::move(group));
+            }
+            else
+                found->second.instances.push_back(i);
+        }
+
+        std::vector<BakeGroup> candidates;
+        for (auto& entry : grouped)
+        {
+            BakeGroup& group = entry.second;
+            if (group.instances.size() < 2)
+                continue;
+            const TreeModel& model = models[group.model];
+            group.vertex_bytes = std::uint64_t(group.instances.size()) * compact_v[group.model] *
+                kBakedTreeVertexStride;
+            group.index_bytes = std::uint64_t(group.instances.size()) * model.index_count *
+                sizeof(u16);
+            if (group.vertex_bytes > bake->budget_bytes)
+                continue;
+            group.score = double(group.instances.size() - 1) /
+                double(group.vertex_bytes + group.index_bytes);
+            candidates.push_back(std::move(group));
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const BakeGroup& a, const BakeGroup& b) {
+            return a.score > b.score;
+        });
+
+        float tree_min_x = 1.0e30f;
+        float tree_max_x = -1.0e30f;
+        float tree_min_z = 1.0e30f;
+        float tree_max_z = -1.0e30f;
+        for (const PendingDraw& draw : pending)
+        {
+            tree_min_x = std::min(tree_min_x, draw.sphere_center[0]);
+            tree_max_x = std::max(tree_max_x, draw.sphere_center[0]);
+            tree_min_z = std::min(tree_min_z, draw.sphere_center[2]);
+            tree_max_z = std::max(tree_max_z, draw.sphere_center[2]);
+        }
+
+        std::vector<BakedTreeVertex> baked_vertices;
+        std::vector<u16> baked_indices;
+        std::uint64_t used_vertex_bytes = 0;
+        for (const BakeGroup& candidate : candidates)
+        {
+            if (used_vertex_bytes + candidate.vertex_bytes > bake->budget_bytes)
+                continue;
+            const TreeModel& model = models[candidate.model];
+            std::vector<std::size_t> instances = candidate.instances;
+            std::sort(instances.begin(), instances.end(), [&](std::size_t a, std::size_t b) {
+                const float ax = pending[a].sphere_center[0];
+                const float az = pending[a].sphere_center[2];
+                const float bx = pending[b].sphere_center[0];
+                const float bz = pending[b].sphere_center[2];
+                const std::uint32_t ka = tree_morton_key(ax, az, tree_min_x, tree_max_x,
+                    tree_min_z, tree_max_z);
+                const std::uint32_t kb = tree_morton_key(bx, bz, tree_min_x, tree_max_x,
+                    tree_min_z, tree_max_z);
+                return ka < kb || (ka == kb && a < b);
+            });
+
+            const ps3geom::TreeVertex* const model_vertices =
+                reinterpret_cast<const ps3geom::TreeVertex*>(vertex_cpu.data() +
+                    std::size_t(model.dst_vertex) * ps3geom::kTreeVertexStride);
+            const u16* const model_indices = index_cpu.data() + model.dst_index;
+            BakedTreeGroup group;
+            group.shader_id = candidate.shader_id;
+            group.sector = candidate.sector;
+            group.alpha_test = candidate.alpha_test;
+            const u32 compact = compact_v[candidate.model];
+            const u32 chunk_capacity = std::max(1u, 65535u / compact);
+            std::size_t chunk_start = 0;
+            while (chunk_start < instances.size())
+            {
+                const u32 chunk_count = static_cast<u32>(std::min<std::size_t>(chunk_capacity,
+                    instances.size() - chunk_start));
+                const u32 chunk_vertex_base = static_cast<u32>(baked_vertices.size());
+                for (u32 i = 0; i < chunk_count; ++i)
+                {
+                    const PendingDraw& draw = pending[instances[chunk_start + i]];
+                    const u32 local_vertex_base = i * compact;
+                    const std::size_t vertex_start = baked_vertices.size();
+                    baked_vertices.resize(vertex_start + compact);
+                    for (u32 v = 0; v < compact; ++v)
+                        bake_tree_vertex(model_vertices[v], draw.raw_xform, draw.raw_scale,
+                            draw.raw_bias, *bake, baked_vertices[vertex_start + v]);
+
+                    const std::size_t index_start = baked_indices.size();
+                    for (u32 k = 0; k < model.index_count; ++k)
+                        baked_indices.push_back(static_cast<u16>(model_indices[k] +
+                            local_vertex_base));
+
+                    BakedTreeInstance instance;
+                    for (int axis = 0; axis < 3; ++axis)
+                        instance.sphere_center[axis] = draw.sphere_center[axis];
+                    instance.sphere_radius = draw.sphere_radius;
+                    instance.vertex_offset = chunk_vertex_base * kBakedTreeVertexStride;
+                    instance.index_offset = static_cast<u32>(index_start * sizeof(u16));
+                    instance.index_count = model.index_count;
+                    group.instances.push_back(instance);
+                    baked_pending[instances[chunk_start + i]] = true;
+                    ++out.baked_instances;
+                    out.baked_triangles += model.index_count / 3;
+                }
+                chunk_start += chunk_count;
+            }
+            used_vertex_bytes += candidate.vertex_bytes;
+            if (!group.instances.empty())
+                out.baked_groups.push_back(std::move(group));
+        }
+
+        if (!baked_vertices.empty())
+        {
+            const std::size_t baked_vertex_bytes = baked_vertices.size() * kBakedTreeVertexStride;
+            const std::size_t baked_index_bytes = baked_indices.size() * sizeof(u16);
+            if (baked_vertex_bytes > 0xffffffffu || baked_index_bytes > 0xffffffffu)
+                return fail(error, "baked tree buffers exceed 32-bit offsets");
+            void* baked_vertex_memory = rsxMemalign(128,
+                static_cast<u32>(baked_vertex_bytes));
+            if (baked_vertex_memory == nullptr)
+                return fail(error, "out of RSX memory for baked tree vertices");
+            std::memcpy(baked_vertex_memory, baked_vertices.data(), baked_vertex_bytes);
+            u32 baked_vertex_base = 0;
+            if (rsxAddressToOffset(baked_vertex_memory, &baked_vertex_base) != 0)
+                return fail(error, "rsxAddressToOffset failed for baked tree vertices");
+            void* baked_index_memory = rsxMemalign(128, static_cast<u32>(baked_index_bytes));
+            if (baked_index_memory == nullptr)
+                return fail(error, "out of RSX memory for baked tree indices");
+            std::memcpy(baked_index_memory, baked_indices.data(), baked_index_bytes);
+            u32 baked_index_base = 0;
+            if (rsxAddressToOffset(baked_index_memory, &baked_index_base) != 0)
+                return fail(error, "rsxAddressToOffset failed for baked tree indices");
+            for (BakedTreeGroup& group : out.baked_groups)
+            {
+                for (BakedTreeInstance& instance : group.instances)
+                {
+                    instance.vertex_offset += baked_vertex_base;
+                    instance.index_offset += baked_index_base;
+                }
+            }
+            out.baked_vertices = baked_vertices.size();
+            out.baked_indices = baked_indices.size();
+        }
+    }
+
     void* vertex_memory = rsxMemalign(128, static_cast<u32>(vertex_bytes));
     if (vertex_memory == nullptr)
         return fail(error, "out of RSX memory for tree vertices");
@@ -328,8 +604,11 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
 
     out.total_vertices = total_vertices;
     out.total_indices = total_indices;
-    for (const PendingDraw& pending_draw : pending)
+    for (std::size_t pending_index = 0; pending_index < pending.size(); ++pending_index)
     {
+        if (baked_pending[pending_index])
+            continue;
+        const PendingDraw& pending_draw = pending[pending_index];
         const TreeModel& model = models[pending_draw.model];
         TreeDraw draw;
         draw.vertex_offset = vertex_base + model.dst_vertex * ps3geom::kTreeVertexStride;
@@ -440,6 +719,32 @@ bool TreePipeline::initialize_program(Program& program, const std::uint8_t* vpo_
     return true;
 }
 
+bool TreePipeline::initialize_baked_program(const std::uint8_t* vpo_data)
+{
+    m_baked_vp = {};
+    m_baked_vp.vpo = reinterpret_cast<rsxVertexProgram*>(const_cast<std::uint8_t*>(vpo_data));
+    rsxVertexProgramGetUCode(m_baked_vp.vpo, &m_baked_vp.vp_ucode, &m_baked_vp.vp_ucode_size);
+    m_baked_vp.mvp_const = rsxVertexProgramGetConst(m_baked_vp.vpo, "mvp");
+    m_baked_vp.fog_plane_const = rsxVertexProgramGetConst(m_baked_vp.vpo, "fog_plane");
+    m_baked_vp.eye_position_const = rsxVertexProgramGetConst(m_baked_vp.vpo, "eye_position");
+    m_baked_vp.detail_params_const = rsxVertexProgramGetConst(m_baked_vp.vpo, "detail_params");
+    m_baked_vp.position_attrib = rsxVertexProgramGetAttrib(m_baked_vp.vpo, "vertexPosition");
+    m_baked_vp.texcoord_attrib = rsxVertexProgramGetAttrib(m_baked_vp.vpo, "vertexTexCoord");
+    m_baked_vp.color_attrib = rsxVertexProgramGetAttrib(m_baked_vp.vpo, "vertexColor");
+    if (m_baked_vp.mvp_const == nullptr || m_baked_vp.fog_plane_const == nullptr ||
+        m_baked_vp.eye_position_const == nullptr || m_baked_vp.detail_params_const == nullptr ||
+        m_baked_vp.position_attrib == nullptr || m_baked_vp.texcoord_attrib == nullptr ||
+        m_baked_vp.color_attrib == nullptr)
+    {
+        m_error = "baked tree shader is missing a uniform or attribute";
+        return false;
+    }
+    m_baked_vp.m_position_attrib = m_baked_vp.position_attrib->index;
+    m_baked_vp.m_texcoord_attrib = m_baked_vp.texcoord_attrib->index;
+    m_baked_vp.m_color_attrib = m_baked_vp.color_attrib->index;
+    return true;
+}
+
 bool TreePipeline::initialize(gcmContextData* context)
 {
     m_error = nullptr;
@@ -458,9 +763,15 @@ bool TreePipeline::initialize(gcmContextData* context)
         return false;
     if (!initialize_program(m_detail_wind, tree_dt_wind_vpo, tree_dt_fpo, true, true))
         return false;
+    if (!initialize_baked_program(tree_baked_vpo))
+        return false;
     m_active = &m_base;
     m_detail_program_active = false;
     m_wind_program_active = false;
+    m_baked_active = false;
+    m_baked_vp_loaded = false;
+    m_baked_fragment = nullptr;
+    m_baked_alpha_test = -1.0f;
     m_ready = true;
     return true;
 }
@@ -528,6 +839,10 @@ void TreePipeline::begin_frame(u32 width, u32 height)
     rsxSetBlendEnable(m_context, GCM_FALSE);
     rsxSetBlendEquation(m_context, GCM_FUNC_ADD, GCM_FUNC_ADD);
     m_alpha_test = -1.0f;
+    m_baked_active = false;
+    m_baked_vp_loaded = false;
+    m_baked_fragment = nullptr;
+    m_baked_alpha_test = -1.0f;
     for (int i = 0; i < kTextureUnitCount; ++i)
         m_bound_valid[i] = false;
     load_active_program();
@@ -540,6 +855,9 @@ void TreePipeline::set_view_projection(const float mvp[16])
     std::memcpy(m_view_projection, mvp, sizeof(m_view_projection));
     if (m_active != nullptr && m_active->has_wind)
         rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->view_projection_const,
+            m_view_projection);
+    if (m_baked_vp_loaded)
+        rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.mvp_const,
             m_view_projection);
 }
 
@@ -570,6 +888,15 @@ void TreePipeline::set_fog(const float plane[4], const float colour[4])
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->fog_plane_const, m_fog_plane);
     rsxSetFragmentProgramParameter(m_context, m_active->fpo, m_active->fog_colour_const, m_fog_colour,
         m_active->fp_offset, GCM_LOCATION_RSX);
+    if (m_baked_vp_loaded)
+    {
+        rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.fog_plane_const,
+            m_fog_plane);
+        rsxSetFragmentProgramParameter(m_context, m_base.fpo, m_base.fog_colour_const,
+            m_fog_colour, m_base.fp_offset, GCM_LOCATION_RSX);
+        rsxSetFragmentProgramParameter(m_context, m_detail.fpo, m_detail.fog_colour_const,
+            m_fog_colour, m_detail.fp_offset, GCM_LOCATION_RSX);
+    }
 }
 
 void TreePipeline::set_scissor(u32 x, u32 y, u32 width, u32 height)
@@ -591,6 +918,13 @@ void TreePipeline::set_detail(const float eye_position[4], const float detail_pa
         rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->eye_position_const,
             m_eye_position);
         rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->detail_params_const,
+            m_detail_params);
+    }
+    if (m_baked_vp_loaded)
+    {
+        rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.eye_position_const,
+            m_eye_position);
+        rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.detail_params_const,
             m_detail_params);
     }
 }
@@ -623,6 +957,105 @@ void TreePipeline::use_programs(bool detail, bool wind)
     m_wind_program_active = wind;
     m_alpha_test = -1.0f;
     load_active_program();
+}
+
+void TreePipeline::bind_texture_unit(u32 unit, const Texture2D& texture)
+{
+    if (unit >= kTextureUnitCount || texture.width == 0 || texture.height == 0 ||
+        texture.pitch == 0)
+        return;
+    if (m_bound_valid[unit] && same_texture(m_bound_texture[unit], texture))
+        return;
+    gcmTexture description;
+    std::memset(&description, 0, sizeof(description));
+    description.format = static_cast<u8>(texture.gcm_format | GCM_TEXTURE_FORMAT_LIN);
+    description.mipmap = static_cast<u8>(texture.mip_count);
+    description.dimension = GCM_TEXTURE_DIMS_2D;
+    description.cubemap = texture.cubemap ? GCM_TRUE : GCM_FALSE;
+    description.remap = kTextureRemap;
+    description.width = texture.width;
+    description.height = texture.height;
+    description.depth = 1;
+    description.location = GCM_LOCATION_RSX;
+    description.pitch = texture.pitch;
+    description.offset = texture.offset;
+
+    rsxLoadTexture(m_context, static_cast<u8>(unit), &description);
+    rsxTextureControl(m_context, static_cast<u8>(unit), GCM_TRUE, 0,
+        static_cast<u16>(texture.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
+    rsxTextureFilter(m_context, static_cast<u8>(unit), 0,
+        texture.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_NEAREST : GCM_TEXTURE_LINEAR,
+        GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+    rsxTextureWrapMode(m_context, static_cast<u8>(unit), GCM_TEXTURE_REPEAT,
+        GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+    m_bound_texture[unit] = texture;
+    m_bound_valid[unit] = true;
+}
+
+void TreePipeline::begin_baked_pass()
+{
+    if (!m_ready)
+        return;
+    m_baked_active = true;
+    m_baked_vp_loaded = false;
+    m_baked_fragment = nullptr;
+    m_baked_alpha_test = -1.0f;
+    for (int i = 0; i < kTextureUnitCount; ++i)
+        m_bound_valid[i] = false;
+    rsxLoadVertexProgram(m_context, m_baked_vp.vpo, m_baked_vp.vp_ucode);
+    rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.mvp_const,
+        m_view_projection);
+    rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.fog_plane_const,
+        m_fog_plane);
+    rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.eye_position_const,
+        m_eye_position);
+    rsxSetVertexProgramParameter(m_context, m_baked_vp.vpo, m_baked_vp.detail_params_const,
+        m_detail_params);
+    rsxSetFragmentProgramParameter(m_context, m_base.fpo, m_base.fog_colour_const, m_fog_colour,
+        m_base.fp_offset, GCM_LOCATION_RSX);
+    rsxSetFragmentProgramParameter(m_context, m_detail.fpo, m_detail.fog_colour_const,
+        m_fog_colour, m_detail.fp_offset, GCM_LOCATION_RSX);
+    m_baked_vp_loaded = true;
+}
+
+void TreePipeline::draw_baked_run(u32 vertex_offset, u32 index_offset, u32 index_count,
+    const Texture2D& diffuse, const Texture2D& detail, bool use_detail, bool alpha_test)
+{
+    if (!m_ready || !m_baked_active || !m_baked_vp_loaded || index_count == 0)
+        return;
+    if (diffuse.width == 0 || diffuse.height == 0 || diffuse.pitch == 0)
+        return;
+    Program* const fragment = use_detail ? &m_detail : &m_base;
+    if (m_baked_fragment != fragment)
+    {
+        m_baked_fragment = fragment;
+        m_baked_alpha_test = -1.0f;
+    }
+    const float threshold = alpha_test ? 0.5f : 0.0f;
+    if (threshold != m_baked_alpha_test)
+    {
+        const float values[4] = { threshold, 0.0f, 0.0f, 0.0f };
+        rsxSetFragmentProgramParameter(m_context, fragment->fpo, fragment->alpha_test_const,
+            values, fragment->fp_offset, GCM_LOCATION_RSX);
+        m_baked_alpha_test = threshold;
+    }
+    bind_texture_unit(fragment->texture_unit, diffuse);
+    if (use_detail)
+        bind_texture_unit(fragment->detail_unit, detail);
+
+    rsxLoadFragmentProgramLocation(m_context, fragment->fpo, fragment->fp_offset,
+        GCM_LOCATION_RSX);
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_baked_vp.m_position_attrib), 0,
+        vertex_offset, kBakedTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32,
+        GCM_LOCATION_RSX);
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_baked_vp.m_texcoord_attrib), 0,
+        vertex_offset + 12, kBakedTreeVertexStride, 2, GCM_VERTEX_DATA_TYPE_F32,
+        GCM_LOCATION_RSX);
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_baked_vp.m_color_attrib), 0,
+        vertex_offset + 20, kBakedTreeVertexStride, 3, GCM_VERTEX_DATA_TYPE_F32,
+        GCM_LOCATION_RSX);
+    rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, index_offset, index_count,
+        GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
 }
 
 void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail)
@@ -667,40 +1100,9 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Te
         m_alpha_test = threshold;
     }
 
-    const auto bind_texture = [&](u32 unit, const Texture2D& texture) {
-        if (unit >= kTextureUnitCount || texture.width == 0 || texture.height == 0 ||
-            texture.pitch == 0)
-            return;
-        if (m_bound_valid[unit] && same_texture(m_bound_texture[unit], texture))
-            return;
-        gcmTexture description;
-        std::memset(&description, 0, sizeof(description));
-        description.format = static_cast<u8>(texture.gcm_format | GCM_TEXTURE_FORMAT_LIN);
-        description.mipmap = static_cast<u8>(texture.mip_count);
-        description.dimension = GCM_TEXTURE_DIMS_2D;
-        description.cubemap = texture.cubemap ? GCM_TRUE : GCM_FALSE;
-        description.remap = kTextureRemap;
-        description.width = texture.width;
-        description.height = texture.height;
-        description.depth = 1;
-        description.location = GCM_LOCATION_RSX;
-        description.pitch = texture.pitch;
-        description.offset = texture.offset;
-
-        rsxLoadTexture(m_context, static_cast<u8>(unit), &description);
-        rsxTextureControl(m_context, static_cast<u8>(unit), GCM_TRUE, 0,
-            static_cast<u16>(texture.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
-        rsxTextureFilter(m_context, static_cast<u8>(unit), 0,
-            texture.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_NEAREST : GCM_TEXTURE_LINEAR,
-            GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-        rsxTextureWrapMode(m_context, static_cast<u8>(unit), GCM_TEXTURE_REPEAT,
-            GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
-        m_bound_texture[unit] = texture;
-        m_bound_valid[unit] = true;
-    };
-    bind_texture(m_active->texture_unit, diffuse);
+    bind_texture_unit(m_active->texture_unit, diffuse);
     if (m_active->has_detail)
-        bind_texture(m_active->detail_unit, detail);
+        bind_texture_unit(m_active->detail_unit, detail);
 
     rsxLoadFragmentProgramLocation(m_context, m_active->fpo, m_active->fp_offset,
         GCM_LOCATION_RSX);

@@ -527,6 +527,38 @@ by month under [`log/`](log/) and should be searched on demand.
   488 tree wind, readback 144/144 differ / 144 non-black, `PASS`, clean exit
   to XMB. (Screenshots ON costs the frame-30/60 wait-idle + 2.7 MB PNG hitch;
   default OFF builds unchanged and CMake defaults remain OFF.)
+- Proper-port static tree bake + visible-run coalescing (`ps3/render/rsx_trees.
+  {h,cpp}`, `ps3/render/shaders/tree_baked.vcg` -> `tree_shaders.c`,
+  `ps3_rsx_level_test`): `TreeBakeSettings` + an optional bake pass in
+  `upload_tree_geometry` selects repeated small models by draw-savings/byte
+  within the same 16 MiB vertex budget as the demo, pre-transforms model
+  vertices to world space with the matching R1 flora lighting colour
+  (`32`-byte `BakedTreeVertex`), Morton-orders instances, chunks them so u16
+  indices stay local, and uploads baked vertex/index buffers; `TreePipeline`
+  gained `begin_baked_pass()`/`draw_baked_run()` using the baked vertex program
+  with the existing base/detail fragment programs, and the level test culls
+  baked groups/instances by sector/frustum/SSA and coalesces contiguous
+  visible runs. Unbaked models keep the instanced wind/detail path. Host
+  prediction from the real dump matched the previous demo selection exactly
+  (79 groups, 3,022 instances, 18,009 compact model vertices → 523,147 baked
+  vertices / 16,348 KiB + 1,068,276 indices / 2,086 KiB). **Hardware-verified**
+  (2027-01-02, snapshot `20270102-010549`, remote mtime `20270101230525`,
+  package **2,414,576 B**, debug screenshots `frame:30,frame:60`): log shows
+  `trees: 1488 unbaked instances, 176 models, 279266 vertices, 546540 indices,
+  1358177 tris, skipped 0`; `tree bake: 79 groups, 3022 instances, 523147
+  vertices (16348 KiB), 1068276 indices (2086 KiB), 356092 tris, budget 16384
+  KiB (16348 KiB vertices used)`; `tree textures: diffuse 51 ok / 0 missing
+  across 4510 instances; detail 38 ok / 0 missing`; unbaked culling `381/1488`
+  drawn (`319931` tris, SSA 1107); baked draw `107/3022` visible instances as
+  **107 coalesced draws** (`8623` tris, SSA 2915; the orbit-visible baked
+  subset is sparse so runs do not lengthen at this camera); timed draw loop
+  **60 frames in 1,983 ms (30.3 fps)** with the screenshot hitch, 582/967
+  level draws/frame, 335,555 level tris, tree detail 0 / wind 0; detail
+  preflight 563/582 draws, tree detail 267, tree wind **381** (baked visible
+  instances are static, so no wind); readback 144/144 differ / 144 non-black,
+  `PASS`, clean exit to XMB. Fetched PNGs visually match the previous fixed
+  render (frame-30 diff only a tiny 81x9 bbox); default OFF/screenshot
+  defaults unchanged.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -640,12 +672,13 @@ Candidate next slices (pick one, split if large):
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
-  (full sky+trees+level at 59.9 fps). Next slices are static tree bake/run
-  coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic LOD
-  variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
-  real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
+  (full sky+trees+level at 59.9 fps). Next slices are sky rotation/cloud
+  presets, per-visual MT2/MT11 dynamic LOD variations (MT11 still uses its
+  coarsest window), dynamic lighting/shadows, full `CRenderDevice` bring-up, or
+  a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
   bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame
-  texture-cache invalidation in `LevelPipeline::begin_frame()`). Debug
+  texture-cache invalidation in `LevelPipeline::begin_frame()`), and the static
+  tree bake/run coalescing slice is hardware-verified above. Debug
   screenshots are enabled in local build dirs (`build/ps3-master-fresh`,
   `build/ps3-clean`, triggers set); CMake defaults remain OFF.
 2. Continue shared demo-independent engine work: the sector/portal graph and

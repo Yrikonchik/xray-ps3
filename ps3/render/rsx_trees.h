@@ -8,10 +8,14 @@
  * decoded normal, hemisphere base and wind fraction) in one RSX vertex buffer,
  * copies each model's index range (MT11 uses its coarsest OGF_SWICONTAINER
  * window) into one RSX index buffer, and emits one TreeDraw instance per
- * visual. TreePipeline draws the R1 flora lighting/fog/alpha-cutout program
- * (ps3/render/shaders/tree.{vcg,fcg}).
+ * visual. TreePipeline draws the R1 flora lighting/fog/alpha-cutout programs
+ * (ps3/render/shaders/tree*.{vcg,fcg}).
  *
- * Wind displacement and bark detail maps are left for later slices.
+ * An optional static bake (TreeBakeSettings) pre-transforms selected repeated
+ * models into world-space 32-byte BakedTreeVertex chunks with the R1 flora
+ * lighting precomputed in vertex colour, Morton-orders their instances and
+ * lets TreePipeline coalesce contiguous visible runs into one indexed draw.
+ * Unbaked models keep the instanced path (and wind/detail variants).
  */
 #ifndef PS3_RENDER_RSX_TREES_H
 #define PS3_RENDER_RSX_TREES_H
@@ -44,23 +48,76 @@ struct TreeDraw
     float sphere_radius = 0.0f;
 };
 
+/* Static bake settings. The budget is RSX memory for baked vertices; 0
+ * disables the bake and keeps every instance on the instanced path. The
+ * environment values are the same ones passed to TreePipeline::set_environment
+ * so baked and instanced lighting match. */
+struct TreeBakeSettings
+{
+    std::size_t budget_bytes = 0;
+    float ambient[3] = { 0.0f, 0.0f, 0.0f };
+    float hemi[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float sun[3] = { 0.0f, 0.0f, 0.0f };
+    float sun_dir[3] = { 0.0f, 0.0f, 0.0f };
+};
+
+/* World-space baked tree vertex: position 3f, diffuse UV 2f, precomputed R1
+ * flora lighting colour 3f = 32 bytes (the baked vertex program binds this). */
+struct BakedTreeVertex
+{
+    float position[3];
+    float uv[2];
+    float color[3];
+};
+constexpr u32 kBakedTreeVertexStride = 32;
+static_assert(sizeof(BakedTreeVertex) == kBakedTreeVertexStride,
+    "the baked tree vertex program binds 32 bytes per vertex");
+
+/* One instance in a baked chunk. Every instance in a chunk shares the chunk's
+ * vertex base (u16 indices address local vertices) and consecutive Morton-
+ * ordered instances have consecutive index ranges, so a visible run is one
+ * indexed draw. */
+struct BakedTreeInstance
+{
+    float sphere_center[3];
+    float sphere_radius;
+    u32 vertex_offset; // RSX byte offset of the chunk
+    u32 index_offset;  // RSX byte offset of this instance's index range
+    u32 index_count;
+};
+
+/* All baked instances of one model/material/sector in Morton order. */
+struct BakedTreeGroup
+{
+    u16 shader_id = 0;
+    u32 sector = ps3geom::kNoSectorVisual;
+    bool alpha_test = false;
+    std::vector<BakedTreeInstance> instances;
+};
+
 struct TreeMesh
 {
-    std::vector<TreeDraw> draws;
+    std::vector<TreeDraw> draws; // unbaked instanced instances
+    std::vector<BakedTreeGroup> baked_groups;
     u32 models = 0;
     u32 total_vertices = 0;
     u32 total_indices = 0;
-    u64 total_triangles = 0; // sum over instances at their submitted window
+    u64 total_triangles = 0; // sum over unbaked instances at their submitted window
     u32 skipped = 0;
+    u32 baked_instances = 0;
+    u64 baked_vertices = 0;
+    u64 baked_indices = 0;
+    u64 baked_triangles = 0; // all baked instances at their coarsest window
 };
 
 // Reads/repacks/uploads all MT7/MT11 tree models and instances through the same
 // geometry Reader that produced `geometry`. `scene` optionally maps visuals to
-// sectors for portal/sector culling. Returns false with a reason in *error only
+// sectors for portal/sector culling; `bake` optionally selects repeated models
+// for the static world-space bake. Returns false with a reason in *error only
 // on data/upload failure; an empty tree set (no MT7/MT11 visuals) succeeds.
 bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geometry,
     const ps3geom::Level& level, TreeMesh& out, std::string* error = nullptr,
-    const ps3geom::SectorScene* scene = nullptr);
+    const ps3geom::SectorScene* scene = nullptr, const TreeBakeSettings* bake = nullptr);
 
 class TreePipeline
 {
@@ -87,6 +144,12 @@ public:
     bool detail_program_active() const { return m_detail_program_active; }
     bool wind_program_active() const { return m_wind_program_active; }
     void draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail);
+
+    // Baked pass: load the world-space baked vertex program once, then draw a
+    // coalesced run of contiguous instances with one indexed draw.
+    void begin_baked_pass();
+    void draw_baked_run(u32 vertex_offset, u32 index_offset, u32 index_count,
+        const Texture2D& diffuse, const Texture2D& detail, bool use_detail, bool alpha_test);
 
     u32 position_attrib() const { return m_base.position_attrib; }
     u32 texcoord_attrib() const { return m_base.texcoord_attrib; }
@@ -142,10 +205,29 @@ private:
         bool has_wind = false;
     };
 
+    struct BakedVertexProgram
+    {
+        rsxVertexProgram* vpo = nullptr;
+        void* vp_ucode = nullptr;
+        u32 vp_ucode_size = 0;
+        rsxProgramConst* mvp_const = nullptr;
+        rsxProgramConst* fog_plane_const = nullptr;
+        rsxProgramConst* eye_position_const = nullptr;
+        rsxProgramConst* detail_params_const = nullptr;
+        rsxProgramAttrib* position_attrib = nullptr;
+        rsxProgramAttrib* texcoord_attrib = nullptr;
+        rsxProgramAttrib* color_attrib = nullptr;
+        u32 m_position_attrib = 0;
+        u32 m_texcoord_attrib = 0;
+        u32 m_color_attrib = 0;
+    };
+
     bool initialize_program(Program& program, const std::uint8_t* vpo_data,
         const std::uint8_t* fpo_data, bool has_detail, bool has_wind);
+    bool initialize_baked_program(const std::uint8_t* vpo_data);
     void load_active_program();
     void upload_active_constants();
+    void bind_texture_unit(u32 unit, const Texture2D& texture);
 
     gcmContextData* m_context = nullptr;
     Program m_base;
@@ -155,6 +237,11 @@ private:
     Program* m_active = nullptr;
     bool m_detail_program_active = false;
     bool m_wind_program_active = false;
+    BakedVertexProgram m_baked_vp;
+    bool m_baked_active = false;
+    bool m_baked_vp_loaded = false;
+    Program* m_baked_fragment = nullptr;
+    float m_baked_alpha_test = -1.0f;
     float m_view_projection[16] = {};
     float m_ambient[4] = {};
     float m_hemi_color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
