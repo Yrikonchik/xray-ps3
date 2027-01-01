@@ -16,6 +16,7 @@
 #include "Render.h"
 
 #include "rsx_level.h"
+#include "rsx_level_pipeline.h"
 #include "rsx_pipeline.h"
 #include "rsx_renderer.h"
 #include "rsx_texture2d.h"
@@ -294,6 +295,13 @@ struct TextureCacheEntry
     bool ok = false;
     ps3render::Texture2D texture;
 };
+
+struct ShaderTextures
+{
+    ps3render::Texture2D diffuse;
+    ps3render::Texture2D sun;
+    ps3render::Texture2D hemi;
+};
 } // namespace
 
 int main()
@@ -359,14 +367,17 @@ int main()
                 GEnv.Render->SetupStates();
 
                 gcmContextData* context = ps3RsxGetContext();
-                ps3render::BasicPipeline pipeline;
+                ps3render::LevelPipeline pipeline;
                 bool pipeline_ok = context != nullptr && pipeline.initialize(context);
                 if (!pipeline_ok)
                     emit("[ps3] pipeline init failed: %s\n",
                         pipeline.last_error() != nullptr ? pipeline.last_error() : "no context");
                 else
-                    emit("[ps3] pipeline ready: position attr %u, texcoord attr %u, texture unit %u\n",
-                        pipeline.position_attrib(), pipeline.texcoord_attrib(), pipeline.texture_unit());
+                    emit("[ps3] pipeline ready: position attr %u, texcoord attr %u, lightmap attr %u; "
+                         "units diffuse %u, sun %u, hemi %u\n",
+                        pipeline.position_attrib(), pipeline.texcoord_attrib(),
+                        pipeline.lightmap_attrib(), pipeline.diffuse_unit(), pipeline.sun_unit(),
+                        pipeline.hemi_unit());
 
                 std::string geom_name;
                 std::string level_name;
@@ -520,11 +531,15 @@ int main()
                     FS.r_close(level_reader);
                 ok = ok && level_ok;
 
-                ps3render::Texture2D fallback_texture;
-                std::vector<ps3render::Texture2D> shader_texture;
-                std::vector<bool> shader_has_texture;
-                unsigned long uploaded_textures = 0;
-                unsigned long missing_textures = 0;
+                ps3render::Texture2D neutral_texture;
+                std::vector<ShaderTextures> shader_textures;
+                unsigned long diffuse_ok = 0;
+                unsigned long diffuse_missing = 0;
+                unsigned long sun_ok = 0;
+                unsigned long sun_missing = 0;
+                unsigned long hemi_ok = 0;
+                unsigned long hemi_missing = 0;
+                unsigned long neutral_lightmap_entries = 0;
                 bool textures_ok = level_ok;
                 if (level_ok)
                 {
@@ -535,29 +550,22 @@ int main()
                         grey[i * 4 + 0] = 128;
                         grey[i * 4 + 1] = 128;
                         grey[i * 4 + 2] = 128;
-                        grey[i * 4 + 3] = 255;
+                        grey[i * 4 + 3] = 128;
                     }
                     textures_ok = ps3render::upload_a8r8g8b8_texture(context, grey.data(), grey.size(),
-                        16, 16, fallback_texture, &fallback_error);
+                        16, 16, neutral_texture, &fallback_error);
                     if (!textures_ok)
-                        emit("[ps3] fallback texture upload failed: %s\n",
+                        emit("[ps3] neutral texture upload failed: %s\n",
                             fallback_error != nullptr ? fallback_error : "unknown");
                 }
                 if (textures_ok)
                 {
-                    shader_texture.resize(level.shaders.size());
-                    shader_has_texture.assign(level.shaders.size(), false);
+                    shader_textures.resize(level.shaders.size());
                     std::map<std::string, TextureCacheEntry> cache;
-                    const u32 tex_start = SDL_GetTicks();
-                    std::vector<unsigned long> resolved(level.shaders.size(), 0);
-                    for (const ps3render::LevelDraw& draw : level_mesh.draws)
-                    {
-                        if (draw.shader_id >= level.shaders.size() || resolved[draw.shader_id] != 0)
-                            continue;
-                        resolved[draw.shader_id] = 1;
-                        const std::string name = ps3geom::base_texture_name(level.shaders[draw.shader_id]);
+                    unsigned long missing_logs = 0;
+                    auto resolve = [&](const std::string& name, ps3render::Texture2D& out) -> bool {
                         if (name.empty())
-                            continue;
+                            return false;
                         auto found = cache.find(name);
                         if (found == cache.end())
                         {
@@ -589,32 +597,91 @@ int main()
                                 const char* error = nullptr;
                                 entry.ok = ps3render::upload_dds_texture(context, bytes.data(), bytes.size(),
                                     entry.texture, &error);
-                                if (!entry.ok && missing_textures < 5)
+                                if (!entry.ok && missing_logs < 5)
+                                {
                                     emit("[ps3] texture upload failed for %s: %s\n", name.c_str(),
                                         error != nullptr ? error : "unknown");
+                                    ++missing_logs;
+                                }
                             }
-                            else if (missing_textures < 5)
+                            else if (missing_logs < 5)
                             {
                                 emit("[ps3] texture missing: %s (%s / %s)\n", name.c_str(),
                                     alias.c_str(), path.c_str());
+                                ++missing_logs;
                             }
                             found = cache.emplace(name, entry).first;
                         }
                         if (found->second.ok)
                         {
-                            shader_texture[draw.shader_id] = found->second.texture;
-                            shader_has_texture[draw.shader_id] = true;
-                            ++uploaded_textures;
+                            out = found->second.texture;
+                            return true;
                         }
+                        return false;
+                    };
+
+                    const u32 tex_start = SDL_GetTicks();
+                    std::vector<unsigned long> resolved(level.shaders.size(), 0);
+                    for (const ps3render::LevelDraw& draw : level_mesh.draws)
+                    {
+                        if (draw.shader_id >= level.shaders.size() || resolved[draw.shader_id] != 0)
+                            continue;
+                        resolved[draw.shader_id] = 1;
+                        ShaderTextures textures;
+                        const std::string diffuse_name =
+                            ps3geom::base_texture_name(level.shaders[draw.shader_id]);
+                        if (resolve(diffuse_name, textures.diffuse))
+                            ++diffuse_ok;
                         else
                         {
-                            ++missing_textures;
+                            ++diffuse_missing;
+                            textures.diffuse = neutral_texture;
                         }
+
+                        std::string shader_name;
+                        std::vector<std::string> maps;
+                        std::string sun_name;
+                        std::string hemi_name;
+                        if (ps3geom::split_shader_entry(level.shaders[draw.shader_id], shader_name, maps))
+                        {
+                            if (maps.size() >= 2)
+                                sun_name = maps[1];
+                            if (maps.size() >= 3)
+                                hemi_name = maps[2];
+                        }
+                        if (!sun_name.empty() && resolve(sun_name, textures.sun))
+                            ++sun_ok;
+                        else
+                        {
+                            if (!sun_name.empty())
+                                ++sun_missing;
+                            else
+                                ++neutral_lightmap_entries;
+                            textures.sun = neutral_texture;
+                        }
+                        if (!hemi_name.empty() && resolve(hemi_name, textures.hemi))
+                            ++hemi_ok;
+                        else
+                        {
+                            if (!hemi_name.empty())
+                                ++hemi_missing;
+                            else
+                                ++neutral_lightmap_entries;
+                            textures.hemi = neutral_texture;
+                        }
+                        shader_textures[draw.shader_id] = textures;
                     }
-                    emit("[ps3] level textures: %lu uploaded, %lu missing, %lu shader entries used, %lu ms\n",
-                        uploaded_textures, missing_textures, (unsigned long)level.shaders.size(),
+                    unsigned long unique_loaded = 0;
+                    for (const auto& item : cache)
+                        if (item.second.ok)
+                            ++unique_loaded;
+                    emit("[ps3] level textures: %lu unique DDS uploaded; diffuse %lu ok / %lu missing, "
+                         "sun %lu ok / %lu missing, hemi %lu ok / %lu missing, %lu neutral lightmap slots, "
+                         "%lu ms\n",
+                        unique_loaded, diffuse_ok, diffuse_missing, sun_ok, sun_missing, hemi_ok,
+                        hemi_missing, neutral_lightmap_entries,
                         (unsigned long)(SDL_GetTicks() - tex_start));
-                    textures_ok = uploaded_textures > 0;
+                    textures_ok = diffuse_ok > 0;
                 }
                 ok = ok && textures_ok;
 
@@ -686,6 +753,26 @@ int main()
                         ps3geom::frustum_from_view_projection(view_projection.m);
                     emit("[ps3] camera: center (%.1f %.1f %.1f), extent %.1f, eye (%.1f %.1f %.1f)\n",
                         center[0], center[1], center[2], extent, eye[0], eye[1], eye[2]);
+                    float fog_forward[3] = { center[0] - eye[0], center[1] - eye[1], center[2] - eye[2] };
+                    const float fog_length = std::sqrt(fog_forward[0] * fog_forward[0] +
+                        fog_forward[1] * fog_forward[1] + fog_forward[2] * fog_forward[2]);
+                    if (fog_length > 1.0e-6f)
+                        for (float& value : fog_forward)
+                            value /= fog_length;
+                    const float fog_near = extent * 0.25f;
+                    const float fog_far = extent * 1.20f;
+                    const float fog_inv_range = 1.0f / (fog_far - fog_near);
+                    const float eye_depth = fog_forward[0] * eye[0] + fog_forward[1] * eye[1] +
+                        fog_forward[2] * eye[2];
+                    const float fog_plane[4] = {
+                        -fog_forward[0] * fog_inv_range,
+                        -fog_forward[1] * fog_inv_range,
+                        -fog_forward[2] * fog_inv_range,
+                        (fog_far + eye_depth) * fog_inv_range,
+                    };
+                    const float fog_colour[4] = { 0.45f, 0.50f, 0.55f, 1.0f };
+                    emit("[ps3] fog: near %.1f m, far %.1f m, colour (%.2f %.2f %.2f)\n",
+                        fog_near, fog_far, fog_colour[0], fog_colour[1], fog_colour[2]);
 
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
                     {
@@ -802,7 +889,6 @@ int main()
                         }
                     }
 
-                    const float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
                     const Uint32 start = SDL_GetTicks();
                     u32 frames = 0;
                     unsigned long last_submitted = 0;
@@ -818,7 +904,7 @@ int main()
                         GEnv.Render->Clear();
                         pipeline.begin_frame(stats.width, stats.height);
                         pipeline.set_mvp(view_projection.m);
-                        pipeline.set_tint(tint);
+                        pipeline.set_fog(fog_plane, fog_colour);
                         pipeline.set_alpha_test(0.0f);
                         u32 bound_shader = 0xffffffffu;
                         u32 current_sector = 0xffffffffu;
@@ -866,11 +952,16 @@ int main()
                             }
                             if (draw.shader_id != bound_shader)
                             {
-                                const ps3render::Texture2D& texture =
-                                    (draw.shader_id < shader_has_texture.size() &&
-                                     shader_has_texture[draw.shader_id]) ?
-                                    shader_texture[draw.shader_id] : fallback_texture;
-                                pipeline.bind_texture(texture);
+                                ShaderTextures textures;
+                                if (draw.shader_id < shader_textures.size())
+                                    textures = shader_textures[draw.shader_id];
+                                if (textures.diffuse.width == 0)
+                                    textures.diffuse = neutral_texture;
+                                if (textures.sun.width == 0)
+                                    textures.sun = neutral_texture;
+                                if (textures.hemi.width == 0)
+                                    textures.hemi = neutral_texture;
+                                pipeline.bind_textures(textures.diffuse, textures.sun, textures.hemi);
                                 bound_shader = draw.shader_id;
                             }
                             ps3render::BasicMesh mesh;
