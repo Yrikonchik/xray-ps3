@@ -7,6 +7,7 @@
 #include <rsx/rsx.h>
 #include <sysutil/video.h>
 
+#include <cstring>
 #include <malloc.h>
 #include <unistd.h>
 
@@ -167,6 +168,20 @@ public:
             return false;
         const u32* pixels = static_cast<const u32*>(m_color_buffer[m_last_fb]);
         argb = pixels[static_cast<std::size_t>(y) * (m_pitch / 4) + x];
+        return true;
+    }
+
+    bool read_pixels(u32* dst, u32 dst_stride_pixels) const
+    {
+        if (!m_ready || !m_has_flipped || m_last_fb >= kFrameBufferCount ||
+            m_color_buffer[m_last_fb] == nullptr || dst == nullptr ||
+            dst_stride_pixels < m_width)
+            return false;
+        const u32* pixels = static_cast<const u32*>(m_color_buffer[m_last_fb]);
+        const u32 src_stride = m_pitch / 4;
+        for (u32 y = 0; y < m_height; ++y)
+            std::memcpy(dst + std::size_t(y) * dst_stride_pixels,
+                pixels + std::size_t(y) * src_stride, std::size_t(m_width) * sizeof(u32));
         return true;
     }
 
@@ -398,4 +413,9 @@ bool ps3RsxWaitIdle()
 bool ps3RsxReadPixel(unsigned int x, unsigned int y, unsigned int& argb)
 {
     return g_module != nullptr && g_module->render().read_pixel(x, y, argb);
+}
+
+bool ps3RsxReadPixels(unsigned int* dst, unsigned int dst_stride_pixels)
+{
+    return g_module != nullptr && g_module->render().read_pixels(dst, dst_stride_pixels);
 }

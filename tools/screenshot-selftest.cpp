@@ -1,9 +1,9 @@
 /*
- * Host self-test for ps3/demo/screenshot.cpp (trigger parser + PNG writer).
+ * Host self-test for ps3/debug/screenshot.cpp (trigger parser + PNG writer).
  *
  * Build and run on the PC:
- *   g++ -std=c++17 -O2 -Wall -Wextra -I ps3/demo \
- *       tools/screenshot-selftest.cpp ps3/demo/screenshot.cpp \
+ *   g++ -std=c++17 -O2 -Wall -Wextra -I ps3/debug \
+ *       tools/screenshot-selftest.cpp ps3/debug/screenshot.cpp \
  *       -o /tmp/screenshot-selftest
  *   /tmp/screenshot-selftest
  */

@@ -327,11 +327,12 @@ host `liblzo2.so.2`; build instructions are in the file header.
 `tools/level-verify.cpp` verifies a level against `level` / `level.geom` dumps
 from a user-owned game installation; the dumps are not included.
 
-### 6. Optional debug screenshots (`ps3-demo`)
+### 6. Optional debug screenshots (`ps3-demo` / render tests)
 
-`ps3_demo` can save its current framebuffer as an uncompressed RGB PNG next to
-its log file on the PS3. This is **off by default**; enable it only for a
-build whose visual result you want to inspect:
+`ps3_demo` and `ps3_rsx_level_test` can save their current framebuffer as an
+uncompressed RGB PNG next to their log file on the PS3 (`<log>_<tag>.png`,
+e.g. `/dev_hdd0/tmp/ps3_rsx_level_test_frame_30.png`). This is **off by
+default**; enable it only for a build whose visual result you want to inspect:
 
 ```sh
 cmake -S openxray -B build/ps3-openxray5 -G Ninja \
@@ -343,7 +344,8 @@ cmake --build build/ps3-openxray5 --target ps3_demo -j"$(nproc)"
 ```
 
 `XRAY_PS3_SCREENSHOT_TRIGGER` is a comma-separated list; each trigger fires
-once, just before that frame is flipped, and writes one PNG:
+once per run and writes one PNG (the render tests support `frame:N` and
+`time:S`; `ps3_demo` also supports orbit `degree:D`):
 
 - `frame:N` — frame number counted from 0.
 - `time:S` — seconds since the demo loop started.
@@ -381,7 +383,7 @@ tools/ps3-fetch.py --host <your-ps3-ip> \
   --remote /dev_hdd0/tmp --match '*.log' --match 'ps3_demo_*.png'
 ```
 
-By default it fetches `ps3_*.log` and `ps3_demo_*.png` from
+By default it fetches `ps3_*.log` and `ps3_*.png` from
 `/dev_hdd0/tmp` (plus the `/dev_usb000` and `/dev_usb001` log/screenshot
 fallbacks) and `*.log` from `/dev_hdd0/tmp/xrtest/_appdata_/logs`. Each run is
 saved as `out/history/<timestamp>/` with a `manifest.json` (remote paths, sizes,
