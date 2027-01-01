@@ -1,0 +1,48 @@
+// Original PS3 tree flora vertex program: R1 per-vertex lighting, fog and
+// alpha-tested foliage for instanced MT7/MT11 models. Input layout is
+// ps3geom::TreeVertex (40 bytes): position 0, UV 12, normal 20, hemisphere
+// base 32, wind fraction 36 (unused in this slice).
+//
+//   L_unpack = c_scale * L_base + c_bias
+//   L_hemi   = L_hemi_color * L_unpack.w
+//   L_sun    = L_sun_color * (0.25 + 0.75*dot(N, -L_sun_dir_w))
+//                        * (L_base*c_sun.x + c_sun.y)
+//   L_final  = L_unpack.rgb + L_hemi + L_sun + L_ambient
+
+void main
+(
+	float3 vertexPosition : POSITION,
+	float2 vertexTexCoord : TEXCOORD0,
+	float3 vertexNormal : NORMAL,
+	float vertexHemi : TEXCOORD1,
+
+	uniform float4x4 mvp,
+	uniform float4x4 model,
+	uniform float4 c_scale,
+	uniform float4 c_bias,
+	uniform float2 c_sun,
+	uniform float4 L_hemi_color,
+	uniform float3 L_sun_color,
+	uniform float3 L_sun_dir_w,
+	uniform float3 L_ambient,
+	uniform float4 fog_plane,
+
+	out float4 oPosition : POSITION,
+	out float2 oTexCoord : TEXCOORD0,
+	out float4 oColor : COLOR0,
+	out float oFog : TEXCOORD2
+)
+{
+	float4 world = mul(model, float4(vertexPosition, 1.0f));
+	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
+	oTexCoord = vertexTexCoord;
+	oFog = dot(world, fog_plane);
+
+	float3 N = normalize(mul(model, float4(vertexNormal, 0.0f)).xyz);
+	float L_base = vertexHemi;
+	float4 L_unpack = c_scale * L_base + c_bias;
+	float3 L_hemi = L_hemi_color.xyz * L_unpack.w;
+	float3 L_sun = L_sun_color * (0.25f + 0.75f * dot(N, -L_sun_dir_w)) *
+		(L_base * c_sun.x + c_sun.y);
+	oColor = float4(L_unpack.xyz + L_hemi + L_sun + L_ambient, 1.0f);
+}

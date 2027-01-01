@@ -22,6 +22,7 @@
 #include "rsx_renderer.h"
 #include "rsx_sky.h"
 #include "rsx_texture2d.h"
+#include "rsx_trees.h"
 
 #include "FS.h"
 #include "LocatorAPI.h"
@@ -360,7 +361,32 @@ struct WeatherSky
     std::string texture;
     float colour[3] = { 0.5f, 0.5f, 0.5f };
     float rotation_degrees = 0.0f;
+    float ambient[3] = { 0.0775f, 0.07f, 0.0725f };
+    float hemi[4] = { 0.775f, 0.7f, 0.725f, 1.0f };
+    float sun[3] = { 0.50f, 0.47f, 0.415f };
+    float sun_altitude = -24.0f;
+    float sun_heading = 291.0f;
 };
+
+int parse_float_list(const std::string& text, float* out, int max_count)
+{
+    const char* p = text.c_str();
+    int count = 0;
+    while (*p != '\0' && count < max_count)
+    {
+        while (*p == ',' || *p == ' ' || *p == '\t')
+            ++p;
+        if (*p == '\0')
+            break;
+        char* end = nullptr;
+        const double value = std::strtod(p, &end);
+        if (end == p)
+            break;
+        out[count++] = static_cast<float>(value);
+        p = end;
+    }
+    return count;
+}
 
 // Resolves the ShoC `[weathers] default` -> 09:00 -> environment section from
 // system.ltx through the real CInifile/FS path and applies the engine's
@@ -442,16 +468,9 @@ bool load_weather_sky(WeatherSky& out)
     float colour[3] = { 1.0f, 1.0f, 1.0f };
     if (find_ini_item(*env, "sky_color", value))
     {
-        for (char& c : value)
-            if (c == ',')
-                c = ' ';
-        float r = 1.0f, g = 1.0f, b = 1.0f;
-        if (std::sscanf(value.c_str(), "%f %f %f", &r, &g, &b) == 3)
-        {
-            colour[0] = r;
-            colour[1] = g;
-            colour[2] = b;
-        }
+        float parsed[3] = { 1.0f, 1.0f, 1.0f };
+        if (parse_float_list(value, parsed, 3) == 3)
+            std::memcpy(colour, parsed, sizeof(colour));
     }
     // ShoC environment sections are loaded with old_style=true:
     // CEnvDescriptor::load halves sky_color.
@@ -461,6 +480,38 @@ bool load_weather_sky(WeatherSky& out)
     out.rotation_degrees = 0.0f;
     if (find_ini_item(*env, "sky_rotation", value))
         out.rotation_degrees = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    if (find_ini_item(*env, "ambient", value))
+    {
+        float parsed[3] = {};
+        if (parse_float_list(value, parsed, 3) == 3)
+            std::memcpy(out.ambient, parsed, sizeof(out.ambient));
+    }
+    if (find_ini_item(*env, "hemi_color", value))
+    {
+        float parsed[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        const int got = parse_float_list(value, parsed, 4);
+        if (got >= 3)
+        {
+            if (got == 3)
+                parsed[3] = 1.0f;
+            std::memcpy(out.hemi, parsed, sizeof(out.hemi));
+        }
+    }
+    if (find_ini_item(*env, "sun_color", value))
+    {
+        float parsed[3] = {};
+        if (parse_float_list(value, parsed, 3) == 3)
+            std::memcpy(out.sun, parsed, sizeof(out.sun));
+    }
+    if (find_ini_item(*env, "sun_dir", value))
+    {
+        float parsed[2] = { out.sun_altitude, out.sun_heading };
+        if (parse_float_list(value, parsed, 2) == 2)
+        {
+            out.sun_altitude = parsed[0];
+            out.sun_heading = parsed[1];
+        }
+    }
     out.env_section = env_section;
     out.ok = true;
     return true;
@@ -591,14 +642,33 @@ int main()
                     emit("[ps3] sky pipeline ready: position attr %u, sky unit %u\n",
                         sky_pipeline.position_attrib(), sky_pipeline.sky_texture_unit());
 
+                ps3render::TreePipeline tree_pipeline;
+                bool tree_pipeline_ok = context != nullptr && tree_pipeline.initialize(context);
+                if (!tree_pipeline_ok)
+                    emit("[ps3] tree pipeline init failed: %s\n",
+                        tree_pipeline.last_error() != nullptr ? tree_pipeline.last_error() : "no context");
+                else
+                    emit("[ps3] tree pipeline ready: position attr %u, uv %u, normal %u, hemi %u, unit %u\n",
+                        tree_pipeline.position_attrib(), tree_pipeline.texcoord_attrib(),
+                        tree_pipeline.normal_attrib(), tree_pipeline.hemi_attrib(),
+                        tree_pipeline.texture_unit());
+
                 WeatherSky weather;
                 const bool weather_ok = load_weather_sky(weather);
                 if (weather_ok)
+                {
                     emit("[ps3] weather: %s section %s, sky_texture %s, sky_color (%.3f %.3f %.3f) "
                          "(config x0.5 old-style), sky_rotation %.1f deg\n",
                         weather.config_path.c_str(), weather.env_section.c_str(),
                         weather.texture.c_str(), weather.colour[0], weather.colour[1],
                         weather.colour[2], weather.rotation_degrees);
+                    emit("[ps3] weather env: ambient (%.4f %.4f %.4f), hemi (%.3f %.3f %.3f %.2f), "
+                         "sun (%.3f %.3f %.3f), sun_dir (%.1f %.1f) deg\n",
+                        weather.ambient[0], weather.ambient[1], weather.ambient[2],
+                        weather.hemi[0], weather.hemi[1], weather.hemi[2], weather.hemi[3],
+                        weather.sun[0], weather.sun[1], weather.sun[2], weather.sun_altitude,
+                        weather.sun_heading);
+                }
                 else
                     emit("[ps3] weather: no ShoC 09:00 sky preset found in system.ltx\n");
                 bool sky_ready = false;
@@ -615,6 +685,7 @@ int main()
                 ps3geom::Level level;
                 ps3geom::Geometry geometry;
                 ps3render::LevelMesh level_mesh;
+                ps3render::TreeMesh tree_mesh;
                 ps3geom::PortalGraph portal_graph;
                 ps3geom::SectorScene sector_scene;
                 bool portal_scene_ok = false;
@@ -746,21 +817,31 @@ int main()
                 {
                     const u32 upload_start = SDL_GetTicks();
                     std::string upload_error;
+                    std::string tree_upload_error;
                     bool uploaded = false;
+                    bool trees_uploaded = true;
                     if (geom_stream != nullptr)
                     {
                         StreamReaderSource source(*geom_stream);
                         uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
                             &upload_error, &sector_scene);
+                        if (uploaded)
+                            trees_uploaded = ps3render::upload_tree_geometry(source, geometry, level,
+                                tree_mesh, &tree_upload_error, &sector_scene);
                     }
                     else
                     {
                         ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
                         uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
                             &upload_error, &sector_scene);
+                        if (uploaded)
+                            trees_uploaded = ps3render::upload_tree_geometry(source, geometry, level,
+                                tree_mesh, &tree_upload_error, &sector_scene);
                     }
                     if (!uploaded)
                         emit("[ps3] level geometry upload failed: %s\n", upload_error.c_str());
+                    else if (!trees_uploaded)
+                        emit("[ps3] tree geometry upload failed: %s\n", tree_upload_error.c_str());
                     else
                         emit("[ps3] level geometry uploaded: %lu VBs, %lu source IBs -> %lu merged IBs, "
                              "%llu vertices, %llu indices, %llu triangles, %lu draws (from %lu visuals, "
@@ -784,8 +865,16 @@ int main()
                                 ++lod_draws;
                         emit("[ps3] MT2 LOD: %lu per-visual draws, %lu windows from OGF_SWIDATA\n",
                             lod_draws, (unsigned long)level_mesh.swi_windows.size());
+                        emit("[ps3] trees: %lu instances, %lu models, %lu vertices, %lu indices, "
+                             "%llu tris, skipped %lu\n",
+                            (unsigned long)tree_mesh.draws.size(),
+                            (unsigned long)tree_mesh.models,
+                            (unsigned long)tree_mesh.total_vertices,
+                            (unsigned long)tree_mesh.total_indices,
+                            (unsigned long long)tree_mesh.total_triangles,
+                            (unsigned long)tree_mesh.skipped);
                     }
-                    level_ok = uploaded;
+                    level_ok = uploaded && trees_uploaded;
                 }
                 if (geom_reader != nullptr)
                     FS.r_close(geom_reader);
@@ -811,6 +900,8 @@ int main()
                 unsigned long detail_entries = 0;
                 unsigned long detail_ok = 0;
                 unsigned long detail_missing = 0;
+                unsigned long tree_diffuse_ok = 0;
+                unsigned long tree_diffuse_missing = 0;
                 std::vector<float> shader_detail_scale(level.shaders.size(), 1.0f);
                 std::vector<bool> shader_has_detail(level.shaders.size(), false);
                 bool textures_ok = level_ok;
@@ -963,6 +1054,28 @@ int main()
                         }
                         shader_textures[draw.shader_id] = textures;
                     }
+                    // Tree/prop shader entries only need their diffuse texture in
+                    // this slice (bark detail maps are deferred).
+                    for (const ps3render::TreeDraw& tree : tree_mesh.draws)
+                    {
+                        if (tree.shader_id >= level.shaders.size() || resolved[tree.shader_id] != 0)
+                            continue;
+                        resolved[tree.shader_id] = 1;
+                        ShaderTextures textures;
+                        const std::string diffuse_name =
+                            ps3geom::base_texture_name(level.shaders[tree.shader_id]);
+                        if (resolve(diffuse_name, textures.diffuse))
+                            ++tree_diffuse_ok;
+                        else
+                        {
+                            ++tree_diffuse_missing;
+                            textures.diffuse = neutral_texture;
+                        }
+                        textures.sun = neutral_texture;
+                        textures.hemi = neutral_texture;
+                        textures.detail = neutral_texture;
+                        shader_textures[tree.shader_id] = textures;
+                    }
                     unsigned long unique_loaded = 0;
                     for (const auto& item : cache)
                         if (item.second.ok)
@@ -973,6 +1086,9 @@ int main()
                         unique_loaded, diffuse_ok, diffuse_missing, sun_ok, sun_missing, hemi_ok,
                         hemi_missing, neutral_lightmap_entries, detail_ok, detail_missing, detail_entries,
                         (unsigned long)(SDL_GetTicks() - tex_start));
+                    emit("[ps3] tree textures: diffuse %lu ok / %lu missing across %lu instances\n",
+                        tree_diffuse_ok, tree_diffuse_missing,
+                        (unsigned long)tree_mesh.draws.size());
                     textures_ok = diffuse_ok > 0;
                 }
                 ok = ok && textures_ok;
@@ -1123,6 +1239,14 @@ int main()
                         weather.rotation_degrees * (3.14159265f / 180.0f);
                     const float sky_colour[3] = { weather.colour[0], weather.colour[1],
                         weather.colour[2] };
+                    const float deg_to_rad = 3.14159265f / 180.0f;
+                    const float sun_pitch = weather.sun_altitude * deg_to_rad;
+                    const float sun_heading = weather.sun_heading * deg_to_rad;
+                    const float weather_sun_dir[3] = {
+                        -std::cos(sun_pitch) * std::sin(sun_heading),
+                        std::sin(sun_pitch),
+                        std::cos(sun_pitch) * std::cos(sun_heading),
+                    };
 
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
                     {
@@ -1338,6 +1462,60 @@ int main()
                         (unsigned long)opaque_draws.size(),
                         (unsigned long)transparent_draws.size());
 
+                    std::vector<const ps3render::TreeDraw*> tree_draws;
+                    unsigned long tree_sector_culled = 0;
+                    unsigned long tree_ssa_culled = 0;
+                    unsigned long tree_frustum_culled = 0;
+                    unsigned long long tree_triangles = 0;
+                    if (tree_pipeline_ok && !tree_mesh.draws.empty())
+                    {
+                        const float ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
+                            (float)stats.height, 60.0f, kGeometryLod);
+                        for (const ps3render::TreeDraw& tree : tree_mesh.draws)
+                        {
+                            if (portal_cull_ready && tree.sector != ps3geom::kNoSectorVisual)
+                            {
+                                if (tree.sector >= sector_visible.size() ||
+                                    !sector_visible[tree.sector] ||
+                                    (sector_has_scissor[tree.sector] &&
+                                        !sector_rects[tree.sector].valid))
+                                {
+                                    ++tree_sector_culled;
+                                    continue;
+                                }
+                            }
+                            if (tree.sphere_radius > 0.0f &&
+                                ps3geom::frustum_sphere_outside(view_frustum, tree.sphere_center,
+                                    tree.sphere_radius))
+                            {
+                                ++tree_frustum_culled;
+                                continue;
+                            }
+                            const float dx = tree.sphere_center[0] - eye[0];
+                            const float dy = tree.sphere_center[1] - eye[1];
+                            const float dz = tree.sphere_center[2] - eye[2];
+                            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                            if (ps3geom::visual_too_small(tree.sphere_radius, distance, ssa_screen, 3.5f))
+                            {
+                                ++tree_ssa_culled;
+                                continue;
+                            }
+                            tree_draws.push_back(&tree);
+                            tree_triangles += tree.index_count / 3;
+                        }
+                        std::stable_sort(tree_draws.begin(), tree_draws.end(),
+                            [](const ps3render::TreeDraw* a, const ps3render::TreeDraw* b) {
+                                if (a->sector != b->sector)
+                                    return a->sector < b->sector;
+                                return a->shader_id < b->shader_id;
+                            });
+                        emit("[ps3] tree culling: %lu/%lu instances drawn (%llu tris; sector culled %lu, "
+                             "SSA culled %lu, frustum culled %lu)\n",
+                            (unsigned long)tree_draws.size(),
+                            (unsigned long)tree_mesh.draws.size(), tree_triangles,
+                            tree_sector_culled, tree_ssa_culled, tree_frustum_culled);
+                    }
+
                     auto draw_bbox_distance = [&eye](const ps3render::LevelDraw& draw) -> float {
                         if (draw.bb_max[0] < draw.bb_min[0])
                         {
@@ -1372,6 +1550,42 @@ int main()
                             sky_pipeline.begin_frame(stats.width, stats.height);
                             sky_pipeline.draw(sky_cube, sky_forward, sky_right, sky_up, sky_colour,
                                 sky_rotation_rad);
+                        }
+                        if (tree_pipeline_ok && !tree_draws.empty())
+                        {
+                            tree_pipeline.begin_frame(stats.width, stats.height);
+                            tree_pipeline.set_view_projection(view_projection.m);
+                            tree_pipeline.set_environment(weather.ambient, weather.hemi, weather.sun,
+                                weather_sun_dir);
+                            tree_pipeline.set_fog(fog_plane, fog_colour);
+                            u32 tree_sector = 0xffffffffu;
+                            for (const ps3render::TreeDraw* tree : tree_draws)
+                            {
+                                if (portal_cull_ready && tree->sector != tree_sector)
+                                {
+                                    if (tree->sector != ps3geom::kNoSectorVisual &&
+                                        tree->sector < sector_rects.size() &&
+                                        sector_rects[tree->sector].valid)
+                                    {
+                                        const SectorPixelRect& rect = sector_rects[tree->sector];
+                                        tree_pipeline.set_scissor(rect.x, rect.y, rect.width,
+                                            rect.height);
+                                    }
+                                    else
+                                    {
+                                        tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
+                                    }
+                                    tree_sector = tree->sector;
+                                }
+                                ps3render::Texture2D diffuse;
+                                if (tree->shader_id < shader_textures.size())
+                                    diffuse = shader_textures[tree->shader_id].diffuse;
+                                if (diffuse.width == 0)
+                                    diffuse = neutral_texture;
+                                tree_pipeline.draw(*tree, diffuse);
+                            }
+                            if (portal_cull_ready && tree_sector != 0xffffffffu)
+                                tree_pipeline.set_scissor(0, 0, stats.width, stats.height);
                         }
                         pipeline.begin_frame(stats.width, stats.height);
                         pipeline.set_mvp(view_projection.m);

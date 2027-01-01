@@ -1,0 +1,22 @@
+// Original PS3 tree flora fragment program: diffuse texture * per-vertex
+// lighting colour * 2, alpha cut-out test, then weather fog.
+
+void main
+(
+	float2 texCoord : TEXCOORD0,
+	float4 vertexColor : COLOR0,
+	float vertexFog : TEXCOORD2,
+
+	uniform sampler2D diffuseMap,
+	uniform float4 alphaTest,
+	uniform float4 fog_color,
+
+	out float4 oColor
+)
+{
+	float4 base = tex2D(diffuseMap, texCoord);
+	if (alphaTest.x > 0.0f && base.a < alphaTest.x)
+		discard;
+	float3 colour = base.rgb * vertexColor.rgb * 2.0f;
+	oColor = float4(lerp(fog_color.rgb, colour, saturate(vertexFog)), base.a);
+}
