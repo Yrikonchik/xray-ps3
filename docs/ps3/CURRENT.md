@@ -621,6 +621,23 @@ by month under [`log/`](log/) and should be searched on demand.
   wind 381, readback 144/144 differ / 144 non-black, `PASS`, clean exit to XMB.
   Cloud textures were identical (`sky\sky_oblaka`) for both presets, so
   two-texture cloud blending remains pending.
+- Proper-port per-visual MT11 LOD windows (`ps3/render/rsx_trees.{h,cpp}`,
+  `ps3_rsx_level_test`): MT11 models upload their full index ranges
+  (5,645,397 indices vs coarsest-only 546,540) and copy the 45,910 `fsL_SWIS`
+  windows; each visible unbaked MT11 instance selects a window per frame via
+  `visual_lod()`/`swi_window_for_lod()`, validates it inside the model range,
+  and the untimed detail preflight forces the finest window. The static bake
+  still uses the coarsest window so its selection/stats are unchanged.
+  **Hardware-verified** (2027-01-02, snapshot `20270102-015505`, remote mtime
+  `20270101235433`, package **2,433,456 B**, debug screenshots ON): `tree LOD:
+  97 MT11 models, 45910 windows from fsL_SWIS`; `tree culling: 381/1488
+  unbaked instances drawn (319931 tris; LOD draws 153, coarsest 153, invalid 0;
+  finest preflight 225673 tris; ...)` (at the orbit camera every visible MT11
+  picks the coarsest window per the host curve, all valid); preflight exercises
+  the finest windows (225,673 tris) plus tree detail 267 / wind 381; timed loop
+  **60 frames in 1,937 ms (31.0 fps)** with screenshot hitch, 582/967
+  draws/frame, 335,555 level tris, tree bake unchanged, readback 144/144 differ
+  / 144 non-black, `PASS`, clean exit to XMB. Frame-30 PNG visually unchanged.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -653,9 +670,8 @@ by month under [`log/`](log/) and should be searched on demand.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
   full `CRenderDevice`/gameplay loop, GameModule), two-texture cloud blending,
-  dynamic lighting/shadows and per-visual
-  MT2/MT11 dynamic LOD
-  refinements on top of the shaded/transparent/detail level+sky+MT2-LOD+trees+
+  dynamic lighting/shadows and further dynamic LOD refinements on top of the
+  shaded/transparent/detail level+sky+MT2-LOD+trees+
   bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
   scripting, and the rest of the full-game subsystems.
 
@@ -736,8 +752,7 @@ Candidate next slices (pick one, split if large):
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
   (full sky+trees+level at 59.9 fps). Next slices are two-texture cloud
-  blending, per-visual MT11 dynamic LOD
-  windows (MT11 still uses its coarsest window), dynamic lighting/shadows,
+  blending, dynamic lighting/shadows,
   full `CRenderDevice` bring-up, or
   a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
   bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame

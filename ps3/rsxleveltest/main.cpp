@@ -1237,6 +1237,9 @@ int main()
                             (unsigned long)tree_mesh.total_indices,
                             (unsigned long long)tree_mesh.total_triangles,
                             (unsigned long)tree_mesh.skipped);
+                        emit("[ps3] tree LOD: %lu MT11 models, %lu windows from fsL_SWIS\n",
+                            (unsigned long)tree_mesh.lod_models,
+                            (unsigned long)tree_mesh.swi_windows.size());
                         if (!tree_mesh.baked_groups.empty())
                         {
                             std::stable_sort(tree_mesh.baked_groups.begin(),
@@ -1942,11 +1945,24 @@ int main()
                         (unsigned long)opaque_draws.size(),
                         (unsigned long)transparent_draws.size());
 
-                    std::vector<const ps3render::TreeDraw*> tree_draws;
+                    struct VisibleTree
+                    {
+                        const ps3render::TreeDraw* tree = nullptr;
+                        u32 index_offset = 0;
+                        u32 index_count = 0;
+                        bool has_lod = false;
+                        u32 finest_index_offset = 0;
+                        u32 finest_index_count = 0;
+                    };
+                    std::vector<VisibleTree> tree_draws;
                     unsigned long tree_sector_culled = 0;
                     unsigned long tree_ssa_culled = 0;
                     unsigned long tree_frustum_culled = 0;
+                    unsigned long tree_lod_draws = 0;
+                    unsigned long tree_lod_coarsest = 0;
+                    unsigned long tree_lod_invalid = 0;
                     unsigned long long tree_triangles = 0;
+                    unsigned long long tree_finest_triangles = 0;
                     if (tree_pipeline_ok && !tree_mesh.draws.empty())
                     {
                         const float ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
@@ -1980,20 +1996,69 @@ int main()
                                 ++tree_ssa_culled;
                                 continue;
                             }
-                            tree_draws.push_back(&tree);
-                            tree_triangles += tree.index_count / 3;
+                            VisibleTree visible;
+                            visible.tree = &tree;
+                            visible.index_offset = tree.index_offset;
+                            visible.index_count = tree.index_count;
+                            if (tree.has_lod_windows && tree.swi_window_count > 0)
+                            {
+                                const float lod = ps3geom::visual_lod(tree.sphere_radius,
+                                    distance, (float)stats.width, (float)stats.height, 60.0f,
+                                    kGeometryLod);
+                                const u32 pick = ps3geom::swi_window_for_lod(
+                                    tree.swi_window_count, lod);
+                                if (tree.swi_first_window + pick < tree_mesh.swi_windows.size())
+                                {
+                                    const ps3geom::SwiWindow& window =
+                                        tree_mesh.swi_windows[tree.swi_first_window + pick];
+                                    const u64 end = std::uint64_t(window.offset) +
+                                        std::uint64_t(window.num_tris) * 3;
+                                    if (end <= tree.index_count && window.num_tris > 0)
+                                    {
+                                        visible.index_offset = tree.index_offset +
+                                            window.offset * 2;
+                                        visible.index_count =
+                                            static_cast<u32>(window.num_tris) * 3;
+                                        ++tree_lod_draws;
+                                        if (pick + 1 == tree.swi_window_count)
+                                            ++tree_lod_coarsest;
+                                    }
+                                    else
+                                        ++tree_lod_invalid;
+                                }
+                                else
+                                    ++tree_lod_invalid;
+                                const ps3geom::SwiWindow& finest =
+                                    tree_mesh.swi_windows[tree.swi_first_window];
+                                const u64 finest_end = std::uint64_t(finest.offset) +
+                                    std::uint64_t(finest.num_tris) * 3;
+                                if (finest.num_tris > 0 && finest_end <= tree.index_count)
+                                {
+                                    visible.has_lod = true;
+                                    visible.finest_index_offset = tree.index_offset +
+                                        finest.offset * 2;
+                                    visible.finest_index_count =
+                                        static_cast<u32>(finest.num_tris) * 3;
+                                    tree_finest_triangles += finest.num_tris;
+                                }
+                            }
+                            tree_draws.push_back(visible);
+                            tree_triangles += visible.index_count / 3;
                         }
                         std::stable_sort(tree_draws.begin(), tree_draws.end(),
-                            [](const ps3render::TreeDraw* a, const ps3render::TreeDraw* b) {
-                                if (a->sector != b->sector)
-                                    return a->sector < b->sector;
-                                return a->shader_id < b->shader_id;
+                            [](const VisibleTree& a, const VisibleTree& b) {
+                                if (a.tree->sector != b.tree->sector)
+                                    return a.tree->sector < b.tree->sector;
+                                return a.tree->shader_id < b.tree->shader_id;
                             });
                         emit("[ps3] tree culling: %lu/%lu unbaked instances drawn (%llu tris; "
-                             "sector culled %lu, SSA culled %lu, frustum culled %lu)\n",
+                             "LOD draws %lu, coarsest %lu, invalid %lu; finest preflight %llu "
+                             "tris; sector culled %lu, SSA culled %lu, frustum culled %lu)\n",
                             (unsigned long)tree_draws.size(),
                             (unsigned long)tree_mesh.draws.size(), tree_triangles,
-                            tree_sector_culled, tree_ssa_culled, tree_frustum_culled);
+                            tree_lod_draws, tree_lod_coarsest, tree_lod_invalid,
+                            tree_finest_triangles, tree_sector_culled, tree_ssa_culled,
+                            tree_frustum_culled);
                     }
 
                     const float level_ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
@@ -2096,8 +2161,9 @@ int main()
                                 bool bound_tree_detail = tree_pipeline.detail_program_active();
                                 bool bound_tree_wind = tree_pipeline.wind_program_active();
                                 bool have_tree_shader = false;
-                                for (const ps3render::TreeDraw* tree : tree_draws)
+                                for (const VisibleTree& visible_tree : tree_draws)
                                 {
+                                    const ps3render::TreeDraw* tree = visible_tree.tree;
                                     if (portal_cull_ready && tree->sector != tree_sector)
                                     {
                                         if (tree->sector != ps3geom::kNoSectorVisual &&
@@ -2180,7 +2246,13 @@ int main()
                                         diffuse = neutral_texture;
                                     if (detail.width == 0)
                                         detail = neutral_texture;
-                                    tree_pipeline.draw(*tree, diffuse, detail);
+                                    const bool force_finest =
+                                        force_detail && visible_tree.has_lod;
+                                    tree_pipeline.draw(*tree, diffuse, detail,
+                                        force_finest ? visible_tree.finest_index_offset :
+                                            visible_tree.index_offset,
+                                        force_finest ? visible_tree.finest_index_count :
+                                            visible_tree.index_count);
                                 }
                                 if (portal_cull_ready && tree_sector != 0xffffffffu)
                                     tree_pipeline.set_scissor(0, 0, stats.width, stats.height);

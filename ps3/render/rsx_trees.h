@@ -6,9 +6,10 @@
  * OGF_TREEDEF2 transform plus two _5color lighting blocks. upload_tree_geometry
  * repacks each unique model into ps3geom::TreeVertex (40-byte position, UV,
  * decoded normal, hemisphere base and wind fraction) in one RSX vertex buffer,
- * copies each model's index range (MT11 uses its coarsest OGF_SWICONTAINER
- * window) into one RSX index buffer, and emits one TreeDraw instance per
- * visual. TreePipeline draws the R1 flora lighting/fog/alpha-cutout programs
+ * copies each model's full index range into one RSX index buffer (MT11 keeps
+ * its OGF_SWICONTAINER windows so every instance can pick its per-frame LOD
+ * window), and emits one TreeDraw instance per visual. TreePipeline draws the
+ * R1 flora lighting/fog/alpha-cutout programs
  * (ps3/render/shaders/tree*.{vcg,fcg}).
  *
  * An optional static bake (TreeBakeSettings) pre-transforms selected repeated
@@ -46,6 +47,11 @@ struct TreeDraw
     float raw_bias[5] = {};
     float sphere_center[3] = {};
     float sphere_radius = 0.0f;
+    // MT11 OGF_SWICONTAINER: swi_window_count > 0 selects a window from
+    // TreeMesh::swi_windows (offset relative to this draw's full index range).
+    bool has_lod_windows = false;
+    u32 swi_first_window = 0;
+    u32 swi_window_count = 0;
 };
 
 /* Static bake settings. The budget is RSX memory for baked vertices; 0
@@ -99,10 +105,12 @@ struct TreeMesh
 {
     std::vector<TreeDraw> draws; // unbaked instanced instances
     std::vector<BakedTreeGroup> baked_groups;
+    std::vector<ps3geom::SwiWindow> swi_windows; // fsL_SWIS windows for MT11 draws
     u32 models = 0;
+    u32 lod_models = 0; // unique MT11 models with SWI windows
     u32 total_vertices = 0;
-    u32 total_indices = 0;
-    u64 total_triangles = 0; // sum over unbaked instances at their submitted window
+    u32 total_indices = 0; // full unique-model index ranges
+    u64 total_triangles = 0; // sum over unbaked instances at their coarsest window
     u32 skipped = 0;
     u32 baked_instances = 0;
     u64 baked_vertices = 0;
@@ -144,6 +152,8 @@ public:
     bool detail_program_active() const { return m_detail_program_active; }
     bool wind_program_active() const { return m_wind_program_active; }
     void draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail);
+    void draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail,
+        u32 index_offset, u32 index_count);
 
     // Baked pass: load the world-space baked vertex program once, then draw a
     // coalesced run of contiguous instances with one indexed draw.
