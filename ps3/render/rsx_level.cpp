@@ -37,6 +37,7 @@ struct Group
     bool has_lod_windows = false;
     u32 swi_first_window = 0;
     u32 swi_window_count = 0;
+    std::vector<LevelRange> ranges;
     std::vector<u16> indices;
 };
 
@@ -48,6 +49,9 @@ struct PendingDraw
     u32 v_base = 0;
     u32 v_count = 0;
     std::size_t group = 0;
+    bool make_range = false;
+    float sphere_center[3] = {};
+    float sphere_radius = 0.0f;
 };
 } // namespace
 
@@ -212,6 +216,27 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         draw.v_base = visual.v_base;
         draw.v_count = visual.v_count;
         draw.group = group_index;
+        draw.make_range = !progressive;
+        if (!progressive)
+        {
+            if (visual.bs_radius > 0.0f)
+            {
+                for (int axis = 0; axis < 3; ++axis)
+                    draw.sphere_center[axis] = visual.bs_center[axis];
+                draw.sphere_radius = visual.bs_radius;
+            }
+            else
+            {
+                float radius_sq = 0.0f;
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    draw.sphere_center[axis] = (visual.bb_min[axis] + visual.bb_max[axis]) * 0.5f;
+                    const float half = (visual.bb_max[axis] - visual.bb_min[axis]) * 0.5f;
+                    radius_sq += half * half;
+                }
+                draw.sphere_radius = std::sqrt(radius_sq);
+            }
+        }
         pending.push_back(draw);
         ++result.source_draws;
         result.total_triangles += visual.i_count / 3;
@@ -246,6 +271,16 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
             Group& group = groups[draw.group];
             if (group.cursor + draw.i_count > group.index_count)
                 return fail(error, "merged index buffer overflow");
+            if (draw.make_range)
+            {
+                LevelRange range;
+                range.dst_index = group.cursor;
+                range.index_count = draw.i_count;
+                for (int axis = 0; axis < 3; ++axis)
+                    range.sphere_center[axis] = draw.sphere_center[axis];
+                range.sphere_radius = draw.sphere_radius;
+                group.ranges.push_back(range);
+            }
             const ps3geom::VertexBuffer& vb = geometry.vertex_buffers[group.vb_index];
             for (u32 j = 0; j < draw.i_count; ++j)
             {
@@ -295,6 +330,9 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         draw.has_lod_windows = group.has_lod_windows;
         draw.swi_first_window = group.swi_first_window;
         draw.swi_window_count = group.swi_window_count;
+        draw.first_range = static_cast<u32>(result.ranges.size());
+        draw.range_count = static_cast<u32>(group.ranges.size());
+        result.ranges.insert(result.ranges.end(), group.ranges.begin(), group.ranges.end());
         if (group.has_bounds)
         {
             for (int axis = 0; axis < 3; ++axis)

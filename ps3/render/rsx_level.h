@@ -39,6 +39,17 @@ struct LevelBuffer
     u32 size = 0;
 };
 
+// One MT0 visual's index sub-range inside its merged group's index buffer.
+// The renderer tests its bounding sphere for SSA discard and frustum culling
+// and coalesces consecutive surviving ranges into draws.
+struct LevelRange
+{
+    u32 dst_index = 0; // index offset from the start of the group's merged buffer
+    u32 index_count = 0;
+    float sphere_center[3] = {};
+    float sphere_radius = 0.0f;
+};
+
 struct LevelDraw
 {
     u32 vertex_offset = 0; // RSX byte offset of v_base
@@ -62,6 +73,9 @@ struct LevelDraw
     bool has_lod_windows = false;
     u32 swi_first_window = 0;
     u32 swi_window_count = 0;
+    // MT0 merged draw: slice of LevelMesh::ranges (empty for MT2 draws).
+    u32 first_range = 0;
+    u32 range_count = 0;
 };
 
 struct LevelMesh
@@ -71,6 +85,8 @@ struct LevelMesh
     std::vector<LevelDraw> draws;
     // Copy of Level::swi_windows referenced by the MT2 draws' LOD fields.
     std::vector<ps3geom::SwiWindow> swi_windows;
+    // Per-visual MT0 ranges referenced by LevelDraw::first_range/range_count.
+    std::vector<LevelRange> ranges;
     u64 total_vertices = 0;
     u64 total_indices = 0;
     u64 total_triangles = 0;
