@@ -58,6 +58,7 @@ cgcomp_run -v tree_dt.vcg tree_dt_vpo.vpo
 cgcomp_run -f tree_dt.fcg tree_dt_fpo.fpo
 cgcomp_run -v tree_wind.vcg tree_wind_vpo.vpo
 cgcomp_run -v tree_dt_wind.vcg tree_dt_wind_vpo.vpo
+cgcomp_run -v tree_baked.vcg tree_baked_vpo.vpo
 
 python3 - <<'PY'
 import os
@@ -99,6 +100,7 @@ with open("tree_shaders.c", "w") as out:
     out.write(emit("tree_dt_fpo", "tree_dt_fpo.fpo"))
     out.write(emit("tree_wind_vpo", "tree_wind_vpo.vpo"))
     out.write(emit("tree_dt_wind_vpo", "tree_dt_wind_vpo.vpo"))
+    out.write(emit("tree_baked_vpo", "tree_baked_vpo.vpo"))
 
 print("basic_shaders.c, level_shaders.c, sky_shaders.c and tree_shaders.c written")
 PY
