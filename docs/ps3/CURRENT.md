@@ -383,6 +383,25 @@ by month under [`log/`](log/) and should be searched on demand.
   cyan); **120 frames in 1,985 ms (60.5 fps)**; wait idle ok, final `-Z` pixel
   ok, `PASS`, clean exit to XMB. Not yet integrated into the level pass or
   weather presets (sky colour/rotation/cloud blending).
+- Proper-port weather sky wired into the level pass (`ps3/rsxleveltest/main.cpp`):
+  resolves the ShoC 09:00 weather preset through `CInifile`/FS from
+  `system.ltx` (`[weathers] default` -> `default_weather_09` -> `sky_texture`
+  `sky\sky_19_cube`, `sky_color` halved old-style, optional `sky_rotation`),
+  uploads the 512x512 DXT1 six-face sky cubemap, computes the 60-degree camera
+  rays, and draws the sky first each frame (both timed and detail-preflight)
+  before the level. `SkyPipeline::draw()` accepts `sky_rotation` and transforms
+  the camera basis by the inverse of the engine's `Fmatrix::rotateY` (0 in the
+  test preset). **Hardware-verified** (2027-01-01, snapshot `20270101-165326`,
+  remote mtime `20270101145305`, package **2,360,560 B**): weather log shows
+  `config\system.ltx section default_weather_09, sky_texture sky\sky_19_cube,
+  sky_color (0.500 0.500 0.500), sky_rotation 0.0 deg`; sky cube `512x512 DXT1
+  mips=1 pitch=1024 gcm_format=6 cubemap=1`; readback **144/144 differ from
+  clear / 144 non-black** (sky fills the background; was 75/144 without sky);
+  **60 frames in 1,968 ms (30.5 fps)** — adding the full-screen sky to the
+  near-cliff level pass crosses the 60 Hz vsync interval. Attempts to recover it
+  in-slice (depth-occluded sky between opaque/transparent, nearest-mip diffuse)
+  stayed ~30.5 fps and were reverted; finer culling/LOD windows are the next
+  performance step. `PASS`, clean exit to XMB.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -414,10 +433,10 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), sky/weather integration
-  into the level pass, proper-port trees, dynamic lighting/shadows and finer
-  per-visual culling/LOD windows on top of the shaded/transparent/detail level
-  slice, full gameplay loop, physics, A-Life, scripting, and the rest of the
+  full `CRenderDevice`/gameplay loop, GameModule), sky weather blending/cloud
+  presets, proper-port trees, dynamic lighting/shadows and finer per-visual
+  culling/LOD windows on top of the shaded/transparent/detail level+sky slice,
+  full gameplay loop, physics, A-Life, scripting, and the rest of the
   full-game subsystems.
 
 ## Build and test quick reference
@@ -494,11 +513,11 @@ Candidate next slices (pick one, split if large):
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
-  detail-performance and sky-cube tests all pass on hardware. Next slices are
-  wiring the sky cube into the level pass with weather presets, proper-port
-  trees/instanced visuals, finer per-visual culling/LOD windows, full
-  `CRenderDevice` bring-up, or a real PPC64 big-endian Lua interpreter/
-  replacement.
+  detail-performance, sky-cube and weather-sky-level tests all pass on
+  hardware. Next slices are finer per-visual culling/LOD windows (also needed to
+  recover 60 fps headroom with sky+level), proper-port trees/instanced visuals,
+  sky rotation/cloud presets, full `CRenderDevice` bring-up, or a real PPC64
+  big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

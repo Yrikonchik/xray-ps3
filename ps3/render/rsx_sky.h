@@ -33,8 +33,11 @@ public:
     const char* last_error() const { return m_error; }
 
     void begin_frame(u32 width, u32 height);
+    // `rotation_radians` is the weather preset's sky_rotation: the engine
+    // rotates the sky box about Y by this angle (Fmatrix::rotateY), so the
+    // world rays are transformed into box space before the cube lookup.
     void draw(const Texture2D& cube, const float forward[3], const float right[3],
-        const float up[3], const float colour[3]);
+        const float up[3], const float colour[3], float rotation_radians = 0.0f);
 
     u32 position_attrib() const { return m_position_attrib; }
     u32 sky_texture_unit() const { return m_texture_unit; }

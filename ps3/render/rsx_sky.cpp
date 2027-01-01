@@ -2,6 +2,7 @@
 
 #include <rsx/rsx.h>
 
+#include <cmath>
 #include <cstring>
 
 extern "C"
@@ -120,19 +121,39 @@ void SkyPipeline::begin_frame(u32 width, u32 height)
 }
 
 void SkyPipeline::draw(const Texture2D& cube, const float forward[3], const float right[3],
-    const float up[3], const float colour[3])
+    const float up[3], const float colour[3], float rotation_radians)
 {
     if (!m_ready || cube.width == 0 || cube.height == 0 || cube.pitch == 0)
         return;
+
+    // Fmatrix::rotateY(angle) maps box local -> world with rows
+    // (cos,0,-sin), (0,1,0), (sin,0,cos) for D3D row vectors; transform the
+    // world-space view basis by its transpose so the cube sees box-local rays.
+    float rotated_forward[3] = { forward[0], forward[1], forward[2] };
+    float rotated_right[3] = { right[0], right[1], right[2] };
+    float rotated_up[3] = { up[0], up[1], up[2] };
+    if (rotation_radians != 0.0f)
+    {
+        const float c = std::cos(rotation_radians);
+        const float s = std::sin(rotation_radians);
+        auto rotate_y_inverse = [c, s](const float in[3], float out[3]) {
+            out[0] = in[0] * c - in[2] * s;
+            out[1] = in[1];
+            out[2] = in[0] * s + in[2] * c;
+        };
+        rotate_y_inverse(forward, rotated_forward);
+        rotate_y_inverse(right, rotated_right);
+        rotate_y_inverse(up, rotated_up);
+    }
 
     rsxSetDepthTestEnable(m_context, GCM_FALSE);
     rsxSetDepthWriteEnable(m_context, 0);
     rsxSetBlendEnable(m_context, GCM_FALSE);
     rsxSetCullFaceEnable(m_context, GCM_FALSE);
 
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_forward_const, forward);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_right_const, right);
-    rsxSetVertexProgramParameter(m_context, m_vpo, m_up_const, up);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_forward_const, rotated_forward);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_right_const, rotated_right);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_up_const, rotated_up);
     rsxSetFragmentProgramParameter(m_context, m_fpo, m_colour_const, colour, m_fp_offset,
         GCM_LOCATION_RSX);
     rsxLoadFragmentProgramLocation(m_context, m_fpo, m_fp_offset, GCM_LOCATION_RSX);
