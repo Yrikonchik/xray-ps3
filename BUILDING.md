@@ -166,7 +166,13 @@ surviving ranges into draws. It also resolves the ShoC 09:00 weather preset
 (`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and draws
 its six-face sky cubemap first each frame through `rsx_sky.cpp`; level/tree fog
 uses the same preset's `fog_color` x1.1 with the density/distance relation at a
-0.7 x extent orbit scale (near 143.8 m / far 1675.3 m on l01_escape). MT7/MT11
+0.7 x extent orbit scale (near 143.8 m / far 1675.3 m on l01_escape). The
+optional cloud pass (`CloudPipeline` in `rsx_sky.cpp`, shaders `clouds.*` ->
+`sky_shaders.c`) parses `clouds_texture` / `clouds_color` / `clouds_rotation`
+from the same weather section, uploads `sky\sky_oblaka`, and draws the R1
+hemisphere cloud dome with two scrolling tiled clouds layers and alpha blending
+after the sky cube; the current fixed dome scale is still clipped by the level
+test's 5 m near plane (see `CURRENT.md`). MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
 with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
 transform and flora lighting constants) and drawn through `shaders/tree.*`

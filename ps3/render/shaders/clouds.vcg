@@ -1,0 +1,36 @@
+// Original PS3 cloud pass vertex program: xrHemisphere quality-2 dome around
+// the camera, scaled (10, 0.4, 10), rotated by clouds_rotation and translated
+// by the eye position. UVs follow the R1/OGL cloud shader: two tiled local XZ
+// layers scrolled in time along the fixed wind directions, alpha faded towards
+// the dome horizon with pow(localY, 25).
+
+void main
+(
+	float3 vertexPosition : POSITION,
+
+	uniform float4x4 view_projection,
+	uniform float4 eye_position,
+	uniform float4 clouds_params,   // (cos, sin, xz_scale 10, y_scale 0.4)
+	uniform float4 clouds_scroll,   // layer 0 xy, layer 1 zw
+	uniform float4 clouds_colour,   // rgb * 0.5*multiplier, a = visibility
+
+	out float4 oPosition : POSITION,
+	out float2 oTexCoord0 : TEXCOORD0,
+	out float2 oTexCoord1 : TEXCOORD1,
+	out float4 oColor : COLOR0
+)
+{
+	float3 p = vertexPosition;
+	float3 scaled = float3(p.x * clouds_params.z, p.y * clouds_params.w, p.z * clouds_params.z);
+	float c = clouds_params.x;
+	float s = clouds_params.y;
+	float3 rotated = float3(scaled.x * c - scaled.z * s, scaled.y,
+		scaled.x * s + scaled.z * c);
+	float3 world = rotated + eye_position.xyz;
+	oPosition = mul(view_projection, float4(world, 1.0f));
+
+	oTexCoord0 = p.xz * 0.7f + clouds_scroll.xy;
+	oTexCoord1 = p.xz * 2.8f + clouds_scroll.zw;
+	float y = p.y > 0.0f ? p.y : 0.0f;
+	oColor = float4(clouds_colour.rgb, clouds_colour.a * pow(y, 25.0f));
+}

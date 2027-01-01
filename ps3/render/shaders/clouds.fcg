@@ -1,0 +1,18 @@
+// Original PS3 cloud pass fragment program: one cloud texture sampled at the
+// two scrolling tiled UV layers (the engine sums both layers and multiplies by
+// the per-vertex cloud colour/visibility).
+
+void main
+(
+	float2 texCoord0 : TEXCOORD0,
+	float2 texCoord1 : TEXCOORD1,
+	float4 colour : COLOR0,
+
+	uniform sampler2D cloudsMap,
+
+	out float4 oColor
+)
+{
+	float4 sum = tex2D(cloudsMap, texCoord0) + tex2D(cloudsMap, texCoord1);
+	oColor = colour * sum;
+}

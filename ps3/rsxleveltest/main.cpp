@@ -371,6 +371,9 @@ struct WeatherSky
     std::string texture;
     float colour[3] = { 0.5f, 0.5f, 0.5f };
     float rotation_degrees = 0.0f;
+    std::string clouds_texture;
+    float clouds_colour[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float clouds_rotation_degrees = 0.0f;
     float ambient[3] = { 0.0775f, 0.07f, 0.0725f };
     float hemi[4] = { 0.775f, 0.7f, 0.725f, 1.0f };
     float sun[3] = { 0.50f, 0.47f, 0.415f };
@@ -497,6 +500,26 @@ bool load_weather_sky(WeatherSky& out)
     out.rotation_degrees = 0.0f;
     if (find_ini_item(*env, "sky_rotation", value))
         out.rotation_degrees = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    out.clouds_rotation_degrees = out.rotation_degrees;
+    if (find_ini_item(*env, "clouds_rotation", value))
+        out.clouds_rotation_degrees = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    out.clouds_texture.clear();
+    if (find_ini_item(*env, "clouds_texture", value))
+        out.clouds_texture = value;
+    if (find_ini_item(*env, "clouds_color", value))
+    {
+        float parsed[5] = {};
+        const int got = parse_float_list(value, parsed, 5);
+        if (got >= 4)
+        {
+            // CEnvDescriptor::load: rgb *= 0.5 * multiplier, alpha kept.
+            const float multiplier = got >= 5 ? parsed[4] : 1.0f;
+            out.clouds_colour[0] = parsed[0] * 0.5f * multiplier;
+            out.clouds_colour[1] = parsed[1] * 0.5f * multiplier;
+            out.clouds_colour[2] = parsed[2] * 0.5f * multiplier;
+            out.clouds_colour[3] = parsed[3];
+        }
+    }
     if (find_ini_item(*env, "ambient", value))
     {
         float parsed[3] = {};
@@ -780,6 +803,15 @@ int main()
                     emit("[ps3] sky pipeline ready: position attr %u, sky unit %u\n",
                         sky_pipeline.position_attrib(), sky_pipeline.sky_texture_unit());
 
+                ps3render::CloudPipeline cloud_pipeline;
+                bool cloud_pipeline_ok = context != nullptr && cloud_pipeline.initialize(context);
+                if (!cloud_pipeline_ok)
+                    emit("[ps3] cloud pipeline init failed: %s\n",
+                        cloud_pipeline.last_error() != nullptr ? cloud_pipeline.last_error() : "no context");
+                else
+                    emit("[ps3] cloud pipeline ready: position attr %u, clouds unit %u\n",
+                        cloud_pipeline.position_attrib(), cloud_pipeline.clouds_texture_unit());
+
                 ps3render::TreePipeline tree_pipeline;
                 bool tree_pipeline_ok = context != nullptr && tree_pipeline.initialize(context);
                 if (!tree_pipeline_ok)
@@ -811,6 +843,12 @@ int main()
                          "wave (%.2f %.2f %.2f)\n",
                         weather.tree_amplitude, weather.tree_speed, weather.tree_rotation,
                         weather.tree_wave[0], weather.tree_wave[1], weather.tree_wave[2]);
+                    emit("[ps3] weather clouds: texture %s, colour (%.3f %.3f %.3f %.3f), "
+                         "rotation %.1f deg\n",
+                        weather.clouds_texture.empty() ? "(none)" : weather.clouds_texture.c_str(),
+                        weather.clouds_colour[0], weather.clouds_colour[1],
+                        weather.clouds_colour[2], weather.clouds_colour[3],
+                        weather.clouds_rotation_degrees);
                 }
                 else
                     emit("[ps3] weather: no ShoC 09:00 sky preset found in system.ltx\n");
@@ -1343,6 +1381,42 @@ int main()
                 {
                     emit("[ps3] sky: skipped (no weather sky preset)\n");
                 }
+                ps3render::Texture2D clouds_tex;
+                bool clouds_ready = false;
+                if (weather_ok && cloud_pipeline_ok && !weather.clouds_texture.empty())
+                {
+                    std::string alias;
+                    std::string path;
+                    ps3geom::texture_path_for(weather.clouds_texture, kLevelDirName, alias, path);
+                    std::vector<std::uint8_t> cloud_bytes;
+                    if (!read_fs_file(alias.c_str(), path.c_str(), cloud_bytes))
+                    {
+                        emit("[ps3] clouds: %s is missing (%s / %s)\n",
+                            weather.clouds_texture.c_str(), alias.c_str(), path.c_str());
+                    }
+                    else
+                    {
+                        const char* cloud_error = nullptr;
+                        if (!ps3render::upload_dds_texture(context, cloud_bytes.data(),
+                                cloud_bytes.size(), clouds_tex, &cloud_error))
+                        {
+                            emit("[ps3] clouds: upload failed (%s): %s\n",
+                                cloud_error != nullptr ? cloud_error : "unknown", path.c_str());
+                        }
+                        else if (clouds_tex.cubemap)
+                        {
+                            emit("[ps3] clouds: %s is a cubemap, expected a 2D texture\n",
+                                path.c_str());
+                        }
+                        else
+                        {
+                            clouds_ready = true;
+                            emit("[ps3] clouds: %ux%u mips=%u pitch=%u gcm_format=%u\n",
+                                clouds_tex.width, clouds_tex.height, clouds_tex.mip_count,
+                                clouds_tex.pitch, clouds_tex.gcm_format);
+                        }
+                    }
+                }
 
                 struct SectorPixelRect
                 {
@@ -1463,6 +1537,8 @@ int main()
                     }
                     const float sky_rotation_rad =
                         weather.rotation_degrees * (3.14159265f / 180.0f);
+                    const float clouds_rotation_rad =
+                        weather.clouds_rotation_degrees * (3.14159265f / 180.0f);
                     const float sky_colour[3] = { weather.colour[0], weather.colour[1],
                         weather.colour[2] };
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
@@ -1778,6 +1854,13 @@ int main()
                             sky_pipeline.begin_frame(stats.width, stats.height);
                             sky_pipeline.draw(sky_cube, sky_forward, sky_right, sky_up, sky_colour,
                                 sky_rotation_rad);
+                            if (clouds_ready)
+                            {
+                                const float clouds_time =
+                                    static_cast<float>(SDL_GetTicks() - app_start) * 0.001f;
+                                cloud_pipeline.draw(clouds_tex, eye, view_projection.m,
+                                    weather.clouds_colour, clouds_rotation_rad, clouds_time);
+                            }
                         }
                         unsigned long tree_detail_draws = 0;
                         unsigned long tree_wind_draws = 0;

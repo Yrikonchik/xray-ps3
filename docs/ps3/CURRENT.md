@@ -559,6 +559,29 @@ by month under [`log/`](log/) and should be searched on demand.
   `PASS`, clean exit to XMB. Fetched PNGs visually match the previous fixed
   render (frame-30 diff only a tiny 81x9 bbox); default OFF/screenshot
   defaults unchanged.
+- Proper-port weather cloud pass (`ps3/render/rsx_sky.{h,cpp}`
+  `CloudPipeline`, `shaders/clouds.{vcg,fcg}` -> `sky_shaders.c`,
+  `ps3_rsx_level_test`): parses `clouds_texture`, `clouds_color` (the engine
+  `0.5 * multiplier` RGB scaling) and `clouds_rotation` (default
+  `sky_rotation`) from the same 09:00 weather section; uploads `sky\sky_oblaka`
+  as a 2D DDS; draws the `xrHemisphere` quality-2 cloud dome (91 verts / 160
+  tris) scaled/rotated/translated around the camera, sampling the cloud
+  texture with two scrolling tiled layers, alpha faded by `pow(local_y, 25)`
+  and alpha-blended over the sky cube before the level. **Hardware-verified
+  pipeline** (2027-01-02, snapshot `20270102-012020`, remote mtime
+  `20270101231934`, package **2,418,416 B**, debug screenshots `frame:30,
+  frame:60`): `cloud pipeline ready: position attr 0, clouds unit 0`; weather
+  clouds `sky\sky_oblaka, colour (0.574 0.574 0.527 0.500), rotation 0.0
+  deg`; `clouds: 1024x1024 mips=11 pitch=4096 gcm_format=8`; timed loop
+  **60 frames in 1,998 ms (30.0 fps)** with screenshot hitch, 582/967 draws,
+  335,555 level tris, tree bake/draw stats unchanged; preflight 563/582 draws,
+  tree detail 267, tree wind 381; readback 144/144 differ / 144 non-black,
+  `PASS`, clean exit to XMB. Fetched PNGs show the cloud pass changes only a
+  **thin horizon band** (frame-30 diff bbox `(460,35)-(820,40)`, 360x5 px):
+  the engine dome scale `10 x 0.4 x 10` sits inside the level test's 5 m near
+  plane, so the upper dome is near-clipped and only its rim survives. Next
+  cloud step: scale the dome (e.g. 20x) or use a cloud-pass projection with a
+  small near plane, then verify the full cloud layer on hardware.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -590,8 +613,10 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), sky weather blending/cloud
-  presets, dynamic lighting/shadows and per-visual MT2/MT11 dynamic LOD
+  full `CRenderDevice`/gameplay loop, GameModule), two-cube sky weather
+  blending/cloud-texture blending (single-preset cloud pass exists but needs
+  the near-plane dome-scale fix), dynamic lighting/shadows and per-visual
+  MT2/MT11 dynamic LOD
   refinements on top of the shaded/transparent/detail level+sky+MT2-LOD+trees+
   bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
   scripting, and the rest of the full-game subsystems.
@@ -672,9 +697,11 @@ Candidate next slices (pick one, split if large):
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
-  (full sky+trees+level at 59.9 fps). Next slices are sky rotation/cloud
-  presets, per-visual MT2/MT11 dynamic LOD variations (MT11 still uses its
-  coarsest window), dynamic lighting/shadows, full `CRenderDevice` bring-up, or
+  (full sky+trees+level at 59.9 fps). Next slices are the cloud dome
+  near-plane fix (the cloud pass is uploaded/drawn but only a thin horizon band
+  survives), two-cube sky/weather blending, per-visual MT2/MT11 dynamic LOD
+  variations (MT11 still uses its coarsest window), dynamic lighting/shadows,
+  full `CRenderDevice` bring-up, or
   a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
   bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame
   texture-cache invalidation in `LevelPipeline::begin_frame()`), and the static
