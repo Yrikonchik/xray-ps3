@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <tuple>
 #include <utility>
 
 namespace ps3render
@@ -26,6 +27,7 @@ struct Group
 {
     u32 vb_index = 0;
     u16 shader_id = 0;
+    u32 sector = ps3geom::kNoSectorVisual;
     u8 type = 0;
     u32 index_count = 0;
     u32 cursor = 0;
@@ -47,7 +49,8 @@ struct PendingDraw
 } // namespace
 
 bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geometry,
-    const ps3geom::Level& level, LevelMesh& out, std::string* error)
+    const ps3geom::Level& level, LevelMesh& out, std::string* error,
+    const ps3geom::SectorScene* scene)
 {
     out = {};
     if (error != nullptr)
@@ -108,11 +111,12 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
     // merged index buffers store v_base-rebased indices, so one draw can cover
     // every visual in a group and the vertex attribute base stays at the start
     // of the vertex buffer instead of changing per visual.
-    std::map<std::pair<u32, u16>, std::size_t> group_lookup;
+    std::map<std::tuple<u32, u16, u32>, std::size_t> group_lookup;
     std::vector<Group> groups;
     std::vector<PendingDraw> pending;
-    for (const ps3geom::Visual& visual : level.visuals)
+    for (std::size_t visual_index = 0; visual_index < level.visuals.size(); ++visual_index)
     {
+        const ps3geom::Visual& visual = level.visuals[visual_index];
         if (!visual.has_container || (visual.type != 0 && visual.type != 2))
             continue;
         if (visual.vb_index >= geometry.vertex_buffers.size() ||
@@ -131,7 +135,13 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
             continue;
         }
 
-        const std::pair<u32, u16> key(visual.vb_index, visual.shader_id);
+        u32 sector = ps3geom::kNoSectorVisual;
+        if (scene != nullptr && visual_index < scene->visual_sector.size())
+            sector = scene->visual_sector[visual_index];
+        if (scene != nullptr && sector == ps3geom::kNoSectorVisual)
+            ++result.unmapped_source_visuals;
+
+        const std::tuple<u32, u16, u32> key(visual.vb_index, visual.shader_id, sector);
         auto found = group_lookup.find(key);
         std::size_t group_index = 0;
         if (found == group_lookup.end())
@@ -141,6 +151,7 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
             Group group;
             group.vb_index = visual.vb_index;
             group.shader_id = visual.shader_id;
+            group.sector = sector;
             group.type = visual.type;
             groups.push_back(group);
         }
@@ -255,6 +266,7 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         draw.index_count = group.index_count;
         draw.shader_id = group.shader_id;
         draw.type = group.type;
+        draw.sector = group.sector;
         if (group.has_bounds)
         {
             for (int axis = 0; axis < 3; ++axis)
@@ -269,6 +281,14 @@ bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geo
         }
         result.draws.push_back(draw);
     }
+    std::sort(result.draws.begin(), result.draws.end(),
+        [](const LevelDraw& a, const LevelDraw& b) {
+            if (a.sector != b.sector)
+                return a.sector < b.sector;
+            if (a.shader_id != b.shader_id)
+                return a.shader_id < b.shader_id;
+            return a.vertex_offset < b.vertex_offset;
+        });
 
     out = std::move(result);
     return true;

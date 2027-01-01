@@ -448,41 +448,6 @@ int main()
                 }
                 if (level_ok)
                 {
-                    const u32 upload_start = SDL_GetTicks();
-                    std::string upload_error;
-                    bool uploaded = false;
-                    if (geom_stream != nullptr)
-                    {
-                        StreamReaderSource source(*geom_stream);
-                        uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
-                            &upload_error);
-                    }
-                    else
-                    {
-                        ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
-                        uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
-                            &upload_error);
-                    }
-                    if (!uploaded)
-                        emit("[ps3] level geometry upload failed: %s\n", upload_error.c_str());
-                    else
-                        emit("[ps3] level geometry uploaded: %lu VBs, %lu source IBs -> %lu merged IBs, "
-                             "%llu vertices, %llu indices, %llu triangles, %lu draws (from %lu visuals, "
-                             "skipped %lu) in %lu ms\n",
-                            (unsigned long)level_mesh.vertex_buffers.size(),
-                            (unsigned long)level_mesh.source_index_buffers,
-                            (unsigned long)level_mesh.index_buffers.size(),
-                            (unsigned long long)level_mesh.total_vertices,
-                            (unsigned long long)level_mesh.total_indices,
-                            (unsigned long long)level_mesh.total_triangles,
-                            (unsigned long)level_mesh.draws.size(),
-                            (unsigned long)level_mesh.source_draws,
-                            (unsigned long)level_mesh.skipped_draws,
-                            (unsigned long)(SDL_GetTicks() - upload_start));
-                    level_ok = uploaded;
-                }
-                if (level_ok)
-                {
                     const u32 portal_start = SDL_GetTicks();
                     const bool graph_ok = ps3geom::build_portal_graph(level, portal_graph);
                     const bool scene_ok = ps3geom::build_sector_scene(level, sector_scene);
@@ -510,6 +475,42 @@ int main()
                         sector_scene.sector_visuals.size() == level.sectors.size() &&
                         sector_scene.leaf_entries > 0;
                     ok = ok && portal_scene_ok;
+                }
+                if (level_ok)
+                {
+                    const u32 upload_start = SDL_GetTicks();
+                    std::string upload_error;
+                    bool uploaded = false;
+                    if (geom_stream != nullptr)
+                    {
+                        StreamReaderSource source(*geom_stream);
+                        uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
+                            &upload_error, &sector_scene);
+                    }
+                    else
+                    {
+                        ps3geom::MemoryReader source(geom_reader->begin(), geom_reader->length());
+                        uploaded = ps3render::upload_level_geometry(source, geometry, level, level_mesh,
+                            &upload_error, &sector_scene);
+                    }
+                    if (!uploaded)
+                        emit("[ps3] level geometry upload failed: %s\n", upload_error.c_str());
+                    else
+                        emit("[ps3] level geometry uploaded: %lu VBs, %lu source IBs -> %lu merged IBs, "
+                             "%llu vertices, %llu indices, %llu triangles, %lu draws (from %lu visuals, "
+                             "skipped %lu, unmapped %lu) in %lu ms\n",
+                            (unsigned long)level_mesh.vertex_buffers.size(),
+                            (unsigned long)level_mesh.source_index_buffers,
+                            (unsigned long)level_mesh.index_buffers.size(),
+                            (unsigned long long)level_mesh.total_vertices,
+                            (unsigned long long)level_mesh.total_indices,
+                            (unsigned long long)level_mesh.total_triangles,
+                            (unsigned long)level_mesh.draws.size(),
+                            (unsigned long)level_mesh.source_draws,
+                            (unsigned long)level_mesh.skipped_draws,
+                            (unsigned long)level_mesh.unmapped_source_visuals,
+                            (unsigned long)(SDL_GetTicks() - upload_start));
+                    level_ok = uploaded;
                 }
                 if (geom_reader != nullptr)
                     FS.r_close(geom_reader);
@@ -617,6 +618,19 @@ int main()
                 }
                 ok = ok && textures_ok;
 
+                struct SectorPixelRect
+                {
+                    bool valid = false;
+                    u32 x = 0;
+                    u32 y = 0;
+                    u32 width = 0;
+                    u32 height = 0;
+                };
+                std::vector<bool> sector_visible(level.sectors.size(), false);
+                std::vector<bool> sector_has_scissor(level.sectors.size(), false);
+                std::vector<SectorPixelRect> sector_rects(level.sectors.size());
+                bool portal_cull_ready = false;
+
                 if (stats.ready && level_ok && textures_ok && !level_mesh.draws.empty())
                 {
                     float bbox_min[3];
@@ -668,6 +682,8 @@ int main()
                     const Mat4 projection = mat4_perspective(60.0f * 3.14159265f / 180.0f, aspect,
                         5.0f, extent * 3.0f);
                     const Mat4 view_projection = mat4_multiply(projection, mat4_look_at(eye, center));
+                    const ps3geom::Frustum view_frustum =
+                        ps3geom::frustum_from_view_projection(view_projection.m);
                     emit("[ps3] camera: center (%.1f %.1f %.1f), extent %.1f, eye (%.1f %.1f %.1f)\n",
                         center[0], center[1], center[2], extent, eye[0], eye[1], eye[2]);
 
@@ -696,8 +712,6 @@ int main()
                                 start_sector = sector;
                             }
                         }
-                        const ps3geom::Frustum view_frustum =
-                            ps3geom::frustum_from_view_projection(view_projection.m);
                         ps3geom::PortalTraversalParams traversal_params;
                         traversal_params.view_projection = view_projection.m;
                         ps3geom::PortalTraversalResult traversal;
@@ -730,11 +744,72 @@ int main()
                             invalid_scissors == 0;
                         emit("[ps3] portal traversal check: %s\n", traversal_ok ? "ok" : "FAILED");
                         ok = ok && traversal_ok;
+
+                        if (traverse_ok && invalid_scissors == 0)
+                        {
+                            for (const u32 sector : traversal.sectors)
+                                if (sector < sector_visible.size())
+                                    sector_visible[sector] = true;
+                            std::vector<ps3geom::PortalScissor> merged(level.sectors.size());
+                            for (const ps3geom::SectorScissor& entry : traversal.scissors)
+                            {
+                                if (entry.sector >= merged.size())
+                                    continue;
+                                if (!sector_has_scissor[entry.sector])
+                                {
+                                    merged[entry.sector] = entry.scissor;
+                                    sector_has_scissor[entry.sector] = true;
+                                }
+                                else
+                                {
+                                    ps3geom::PortalScissor& dst = merged[entry.sector];
+                                    dst.min_x = std::min(dst.min_x, entry.scissor.min_x);
+                                    dst.min_y = std::min(dst.min_y, entry.scissor.min_y);
+                                    dst.max_x = std::max(dst.max_x, entry.scissor.max_x);
+                                    dst.max_y = std::max(dst.max_y, entry.scissor.max_y);
+                                    dst.depth = std::min(dst.depth, entry.scissor.depth);
+                                }
+                            }
+                            unsigned long scissor_sectors = 0;
+                            for (u32 sector = 0; sector < sector_has_scissor.size(); ++sector)
+                            {
+                                if (!sector_has_scissor[sector])
+                                    continue;
+                                const ps3geom::PortalScissor& sc = merged[sector];
+                                int x0 = static_cast<int>(std::floor(sc.min_x * stats.width));
+                                int y0 = static_cast<int>(std::floor(sc.min_y * stats.height));
+                                int x1 = static_cast<int>(std::ceil(sc.max_x * stats.width));
+                                int y1 = static_cast<int>(std::ceil(sc.max_y * stats.height));
+                                x0 = std::max(0, std::min(static_cast<int>(stats.width), x0));
+                                x1 = std::max(0, std::min(static_cast<int>(stats.width), x1));
+                                y0 = std::max(0, std::min(static_cast<int>(stats.height), y0));
+                                y1 = std::max(0, std::min(static_cast<int>(stats.height), y1));
+                                if (x1 > x0 && y1 > y0)
+                                {
+                                    sector_rects[sector].valid = true;
+                                    sector_rects[sector].x = static_cast<u32>(x0);
+                                    sector_rects[sector].y = static_cast<u32>(y0);
+                                    sector_rects[sector].width = static_cast<u32>(x1 - x0);
+                                    sector_rects[sector].height = static_cast<u32>(y1 - y0);
+                                    ++scissor_sectors;
+                                }
+                            }
+                            emit("[ps3] portal culling: %lu visible sectors, %lu scissor rects, %lu unmapped visuals\n",
+                                (unsigned long)std::count(sector_visible.begin(), sector_visible.end(), true),
+                                scissor_sectors,
+                                (unsigned long)level_mesh.unmapped_source_visuals);
+                            portal_cull_ready = true;
+                        }
                     }
 
                     const float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
                     const Uint32 start = SDL_GetTicks();
                     u32 frames = 0;
+                    unsigned long last_submitted = 0;
+                    unsigned long last_culled_sector = 0;
+                    unsigned long last_culled_scissor = 0;
+                    unsigned long last_culled_frustum = 0;
+                    unsigned long last_scissor_changes = 0;
                     for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
                     {
                         sysUtilCheckCallback();
@@ -746,8 +821,49 @@ int main()
                         pipeline.set_tint(tint);
                         pipeline.set_alpha_test(0.0f);
                         u32 bound_shader = 0xffffffffu;
+                        u32 current_sector = 0xffffffffu;
+                        unsigned long submitted = 0;
+                        unsigned long culled_sector = 0;
+                        unsigned long culled_scissor = 0;
+                        unsigned long culled_frustum = 0;
+                        unsigned long scissor_changes = 0;
                         for (const ps3render::LevelDraw& draw : level_mesh.draws)
                         {
+                            const bool mapped_sector = draw.sector != ps3geom::kNoSectorVisual;
+                            if (portal_cull_ready && mapped_sector)
+                            {
+                                if (draw.sector >= sector_visible.size() || !sector_visible[draw.sector])
+                                {
+                                    ++culled_sector;
+                                    continue;
+                                }
+                                if (sector_has_scissor[draw.sector] && !sector_rects[draw.sector].valid)
+                                {
+                                    ++culled_scissor;
+                                    continue;
+                                }
+                            }
+                            if (portal_cull_ready && draw.sphere_radius > 0.0f &&
+                                ps3geom::frustum_sphere_outside(view_frustum, draw.sphere_center,
+                                    draw.sphere_radius))
+                            {
+                                ++culled_frustum;
+                                continue;
+                            }
+                            if (portal_cull_ready && draw.sector != current_sector)
+                            {
+                                if (mapped_sector && sector_rects[draw.sector].valid)
+                                {
+                                    const SectorPixelRect& rect = sector_rects[draw.sector];
+                                    pipeline.set_scissor(rect.x, rect.y, rect.width, rect.height);
+                                }
+                                else
+                                {
+                                    pipeline.set_scissor(0, 0, stats.width, stats.height);
+                                }
+                                current_sector = draw.sector;
+                                ++scissor_changes;
+                            }
                             if (draw.shader_id != bound_shader)
                             {
                                 const ps3render::Texture2D& texture =
@@ -764,14 +880,26 @@ int main()
                             mesh.index_offset = draw.index_offset;
                             mesh.index_count = draw.index_count;
                             pipeline.draw(mesh);
+                            ++submitted;
                         }
+                        if (portal_cull_ready && current_sector != 0xffffffffu)
+                            pipeline.set_scissor(0, 0, stats.width, stats.height);
                         GEnv.Render->End();
                         ++frames;
+                        last_submitted = submitted;
+                        last_culled_sector = culled_sector;
+                        last_culled_scissor = culled_scissor;
+                        last_culled_frustum = culled_frustum;
+                        last_scissor_changes = scissor_changes;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
-                    emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu draws/frame\n", frames,
-                        elapsed, elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
-                        (unsigned long)level_mesh.draws.size());
+                    emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu/%lu draws/frame "
+                         "(sector culled %lu, scissor culled %lu, frustum culled %lu, scissor changes %lu)\n",
+                        frames, elapsed,
+                        elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
+                        last_submitted, (unsigned long)level_mesh.draws.size(),
+                        last_culled_sector, last_culled_scissor, last_culled_frustum,
+                        last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
 
                     const bool idle_ok = ps3RsxWaitIdle();

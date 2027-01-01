@@ -73,6 +73,11 @@ public:
     void bind_texture(const Texture2D& texture);
     void draw(const BasicMesh& mesh);
 
+    // Portal/scene scissor rectangle in framebuffer pixels. begin_frame()
+    // resets it to the full target; callers restore the full rectangle when
+    // they leave a sector pass.
+    void set_scissor(u32 x, u32 y, u32 width, u32 height);
+
     // Copies a host vertex/index pair into RSX-local memory. Indices are u16,
     // so vertex_count must be <= 65535; index_count is a multiple of 3.
     bool upload_mesh(const BasicVertex* vertices, u32 vertex_count, const u16* indices,

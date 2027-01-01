@@ -180,6 +180,14 @@ void BasicPipeline::draw(const BasicMesh& mesh)
         GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
 }
 
+void BasicPipeline::set_scissor(u32 x, u32 y, u32 width, u32 height)
+{
+    if (!m_ready)
+        return;
+    rsxSetScissor(m_context, static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(width),
+        static_cast<u16>(height));
+}
+
 bool BasicPipeline::upload_mesh(const BasicVertex* vertices, u32 vertex_count, const u16* indices,
     u32 index_count, BasicMesh& out)
 {
