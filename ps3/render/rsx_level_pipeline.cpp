@@ -169,6 +169,38 @@ void LevelPipeline::set_alpha_test(float threshold)
         GCM_LOCATION_RSX);
 }
 
+void LevelPipeline::set_blend_mode(LevelBlend blend)
+{
+    if (!m_ready)
+        return;
+    switch (blend)
+    {
+    case LevelBlend::opaque:
+        rsxSetBlendEnable(m_context, GCM_FALSE);
+        break;
+    case LevelBlend::alpha:
+        rsxSetBlendEnable(m_context, GCM_TRUE);
+        rsxSetBlendFunc(m_context, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
+            GCM_ONE_MINUS_SRC_ALPHA);
+        break;
+    case LevelBlend::add:
+        rsxSetBlendEnable(m_context, GCM_TRUE);
+        rsxSetBlendFunc(m_context, GCM_SRC_ALPHA, GCM_ONE, GCM_ONE, GCM_ONE);
+        break;
+    case LevelBlend::multiply:
+        rsxSetBlendEnable(m_context, GCM_TRUE);
+        rsxSetBlendFunc(m_context, GCM_ZERO, GCM_SRC_COLOR, GCM_ZERO, GCM_SRC_ALPHA);
+        break;
+    }
+}
+
+void LevelPipeline::set_depth_write(bool enable)
+{
+    if (!m_ready)
+        return;
+    rsxSetDepthWriteEnable(m_context, enable ? 1 : 0);
+}
+
 void LevelPipeline::bind_textures(const Texture2D& diffuse, const Texture2D& sun, const Texture2D& hemi)
 {
     if (!m_ready)

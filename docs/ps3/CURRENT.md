@@ -325,8 +325,18 @@ by month under [`log/`](log/) and should be searched on demand.
   0 missing, 158 neutral lightmap slots, 6,573 ms); fog near 604.4 m / far
   2,900.9 m; **60 frames in 1,010 ms (59.4 fps)**, 502/612 draws/frame,
   readback 75/144 differ from clear / 144 non-black, `PASS`, clean exit to
-  XMB. Still no sky, trees, transparency, detail maps, LOD windows, dynamic
+  XMB. Still no sky, trees, detail maps, LOD windows, dynamic
   lighting/shadows or full `CRenderDevice` loop.
+- Proper-port level transparency/alpha-test pass (`ps3/render/level_material.
+  {h,cpp}`, `LevelPipeline::set_blend_mode/set_depth_write`): classifies R1
+  shader names into opaque/alpha/add/multiply plus alpha-test/fog/strict-sort;
+  opaque draws go first, transparent draws are sorted back-to-front by camera
+  distance with depth writes off, and portal scissor rects remain active across
+  both passes. **Hardware-verified** (2027-01-01, snapshot `20270101-033012`):
+  **465 opaque, 33 alpha, 4 add, 0 multiply draws; 8 alpha-tested; 37
+  transparent sorted back-to-front**; 502/612 draws/frame submitted (29
+  scissor changes), **60 frames in 1,015 ms (59.1 fps)**, readback 75/144
+  differ from clear / 144 non-black, `PASS`, clean exit to XMB.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -359,9 +369,10 @@ by month under [`log/`](log/) and should be searched on demand.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
   full `CRenderDevice`/gameplay loop, GameModule), proper-port sky/trees/
-  transparency/detail maps, dynamic lighting/shadows and finer per-visual
-  culling/LOD windows on top of the level-shading slice, full gameplay loop,
-  physics, A-Life, scripting, and the rest of the full-game subsystems.
+  detail maps/detail shader, dynamic lighting/shadows and finer per-visual
+  culling/LOD windows on top of the shaded/transparent level slice, full
+  gameplay loop, physics, A-Life, scripting, and the rest of the full-game
+  subsystems.
 
 ## Build and test quick reference
 
@@ -436,10 +447,10 @@ Candidate next slices (pick one, split if large):
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
-   portal/sector-scene, portal-culled and R1 lightmap/fog level tests all pass
-   on hardware. Next slices are proper-port trees/transparency/detail maps,
-   sky/weather objects, finer per-visual culling/LOD windows, full
-   `CRenderDevice` bring-up, or a real PPC64 big-endian Lua
+   portal/sector-scene, portal-culled, R1 lightmap/fog and transparency tests
+   all pass on hardware. Next slices are proper-port trees/instanced visuals,
+   detail maps, sky/weather objects, finer per-visual culling/LOD windows,
+   full `CRenderDevice` bring-up, or a real PPC64 big-endian Lua
    interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and

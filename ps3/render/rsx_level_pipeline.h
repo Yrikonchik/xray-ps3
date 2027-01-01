@@ -11,6 +11,7 @@
 #define PS3_RENDER_RSX_LEVEL_PIPELINE_H
 
 #include "rsx_pipeline.h"
+#include "level_material.h"
 #include "rsx_texture2d.h"
 
 #include <rsx/rsx.h>
@@ -36,6 +37,8 @@ public:
     void set_mvp(const float mvp[16]);
     void set_fog(const float plane[4], const float colour[4]);
     void set_alpha_test(float threshold);
+    void set_blend_mode(LevelBlend blend);
+    void set_depth_write(bool enable);
     void bind_textures(const Texture2D& diffuse, const Texture2D& sun, const Texture2D& hemi);
     void draw(const BasicMesh& mesh);
     void set_scissor(u32 x, u32 y, u32 width, u32 height);
