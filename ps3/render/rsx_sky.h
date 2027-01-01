@@ -38,28 +38,46 @@ public:
     // world rays are transformed into box space before the cube lookup.
     void draw(const Texture2D& cube, const float forward[3], const float right[3],
         const float up[3], const float colour[3], float rotation_radians = 0.0f);
+    // R1 sky2 two-cube rule: lerp(cube0, cube1, blend), both with the same
+    // half-box sky direction and sky_color * 2. blend 0 selects cube0, 1 cube1.
+    void draw_blended(const Texture2D& cube0, const Texture2D& cube1,
+        const float forward[3], const float right[3], const float up[3],
+        const float colour[3], float rotation_radians, float blend);
 
     u32 position_attrib() const { return m_position_attrib; }
     u32 sky_texture_unit() const { return m_texture_unit; }
+    u32 blend_texture_unit0() const { return m_blend_texture_unit0; }
+    u32 blend_texture_unit1() const { return m_blend_texture_unit1; }
 
 private:
     gcmContextData* m_context = nullptr;
     rsxVertexProgram* m_vpo = nullptr;
     rsxFragmentProgram* m_fpo = nullptr;
+    rsxFragmentProgram* m_blend_fpo = nullptr;
     void* m_vp_ucode = nullptr;
     u32 m_vp_ucode_size = 0;
     void* m_fp_ucode = nullptr;
     u32 m_fp_ucode_size = 0;
+    void* m_blend_fp_ucode = nullptr;
+    u32 m_blend_fp_ucode_size = 0;
     u32* m_fp_buffer = nullptr;
     u32 m_fp_offset = 0;
+    u32* m_blend_fp_buffer = nullptr;
+    u32 m_blend_fp_offset = 0;
     rsxProgramConst* m_forward_const = nullptr;
     rsxProgramConst* m_right_const = nullptr;
     rsxProgramConst* m_up_const = nullptr;
     rsxProgramConst* m_colour_const = nullptr;
+    rsxProgramConst* m_blend_colour_const = nullptr;
+    rsxProgramConst* m_blend_factor_const = nullptr;
     rsxProgramAttrib* m_position_program_attrib = nullptr;
     rsxProgramAttrib* m_sky_sampler_attrib = nullptr;
+    rsxProgramAttrib* m_blend_sampler0_attrib = nullptr;
+    rsxProgramAttrib* m_blend_sampler1_attrib = nullptr;
     u32 m_position_attrib = 0;
     u32 m_texture_unit = 0;
+    u32 m_blend_texture_unit0 = 0;
+    u32 m_blend_texture_unit1 = 0;
     u32 m_vertex_offset = 0;
     bool m_ready = false;
     const char* m_error = nullptr;

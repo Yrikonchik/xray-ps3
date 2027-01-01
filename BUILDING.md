@@ -148,9 +148,11 @@ synthetic two-level DXT1 DDS (plus a truncated-chain level-0 fallback), draws
 the basic quad for 120 frames and checks five readback pixels (log:
 `/dev_hdd0/tmp/ps3_rsx_dds_test.log`).
 `ps3_rsx_sky_test` exercises cubemap DDS upload and the proper-port R1 sky
-pass (`rsx_texture2d.cpp`, `rsx_sky.cpp`, `shaders/sky.*`): uploads a synthetic
-32x32 DXT1 six-face cubemap, checks the centre pixel for each of the six world
-axes, then renders 120 frames at 1280x720 (log:
+pass (`rsx_texture2d.cpp`, `rsx_sky.cpp`, `shaders/sky.*`,
+`shaders/sky_blend.*`): uploads two synthetic 32x32 DXT1 six-face cubemaps,
+checks the centre pixel for each of the six world axes, checks two-cube
+`lerp` blending at weight 0.5 on all six faces plus weight 0/1 endpoints, then
+renders 120 frames at 1280x720 (log:
 `/dev_hdd0/tmp/ps3_rsx_sky_test.log`).
 `ps3_rsx_level_test` loads `l01_escape` `level`/`level.geom` through xrCore,
 uploads all buffers with `ps3/render/rsx_level.cpp`, uploads diffuse + sun/hemi
@@ -162,10 +164,11 @@ the renderer picks their per-visual OGF_SWIDATA LOD window every frame with the
 engine `visual_lod`/`swi_window_for_lod` curve; MT0 visuals stay batched by
 vertex buffer/shader/sector, but each visual keeps its index sub-range in the
 merged buffer so per-visual SSA discard and frustum culling can coalesce the
-surviving ranges into draws. It also resolves the ShoC 09:00 weather preset
-(`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and draws
-its six-face sky cubemap first each frame through `rsx_sky.cpp`; level/tree fog
-uses the same preset's `fog_color` x1.1 with the density/distance relation at a
+surviving ranges into draws. It also resolves the ShoC `[weathers] default`
+cycle in `system.ltx` (09:00 preset plus the next timed preset, blended at
+weight 0.5 with old-style `sky_color` halving) and draws the two blended
+six-face sky cubemaps first each frame through `rsx_sky.cpp`; level/tree fog
+uses the blended `fog_color` x1.1 with the density/distance relation at a
 0.7 x extent orbit scale (near 143.8 m / far 1675.3 m on l01_escape). The
 optional cloud pass (`CloudPipeline` in `rsx_sky.cpp`, shaders `clouds.*` ->
 `sky_shaders.c`) parses `clouds_texture` / `clouds_color` / `clouds_rotation`
