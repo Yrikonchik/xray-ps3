@@ -406,7 +406,7 @@ bool CloudPipeline::initialize(gcmContextData* context)
 
 void CloudPipeline::draw(const Texture2D& clouds, const float eye[3],
     const float view_projection[16], const float colour[4], float rotation_radians,
-    float time_seconds)
+    float time_seconds, float dome_scale)
 {
     if (!m_ready || clouds.width == 0 || clouds.height == 0 || clouds.pitch == 0)
         return;
@@ -422,8 +422,8 @@ void CloudPipeline::draw(const Texture2D& clouds, const float eye[3],
     rsxSetVertexProgramParameter(m_context, m_vpo, m_view_projection_const, view_projection);
     const float eye_position[4] = { eye[0], eye[1], eye[2], 1.0f };
     rsxSetVertexProgramParameter(m_context, m_vpo, m_eye_const, eye_position);
-    const float params[4] = { std::cos(rotation_radians), std::sin(rotation_radians), 10.0f,
-        0.4f };
+    const float params[4] = { std::cos(rotation_radians), std::sin(rotation_radians),
+        10.0f * dome_scale, 0.4f * dome_scale };
     rsxSetVertexProgramParameter(m_context, m_vpo, m_params_const, params);
     // timers.z = t / 10; CLOUD_SPEED0 = 0.1, CLOUD_SPEED1 = 0.05; wind
     // directions d0/d1 from the engine's wd0/wd1 setHP(pi/4 / 3pi/8, 0).

@@ -1858,8 +1858,13 @@ int main()
                             {
                                 const float clouds_time =
                                     static_cast<float>(SDL_GetTicks() - app_start) * 0.001f;
+                                // The engine dome scale (10, 0.4, 10) puts the
+                                // top 0.4 m above the eye, inside this test's
+                                // 5 m near plane; scale it 20x (top 8 m) so the
+                                // whole visible dome survives near clipping.
                                 cloud_pipeline.draw(clouds_tex, eye, view_projection.m,
-                                    weather.clouds_colour, clouds_rotation_rad, clouds_time);
+                                    weather.clouds_colour, clouds_rotation_rad, clouds_time,
+                                    20.0f);
                             }
                         }
                         unsigned long tree_detail_draws = 0;

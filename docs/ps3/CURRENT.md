@@ -579,9 +579,26 @@ by month under [`log/`](log/) and should be searched on demand.
   `PASS`, clean exit to XMB. Fetched PNGs show the cloud pass changes only a
   **thin horizon band** (frame-30 diff bbox `(460,35)-(820,40)`, 360x5 px):
   the engine dome scale `10 x 0.4 x 10` sits inside the level test's 5 m near
-  plane, so the upper dome is near-clipped and only its rim survives. Next
-  cloud step: scale the dome (e.g. 20x) or use a cloud-pass projection with a
-  small near plane, then verify the full cloud layer on hardware.
+  plane, so the upper dome is near-clipped and only its rim survives. Fixed by
+  the dome-scale parameter below.
+- Proper-port weather cloud dome near-plane fix (`CloudPipeline::draw()` in
+  `ps3/render/rsx_sky.{h,cpp}` gained a `dome_scale` parameter, default 1.0;
+  `ps3_rsx_level_test` passes 20x so the engine `(10, 0.4, 10)` dome becomes
+  `(200, 8, 200)` with its top 8 m above the eye, past the test's 5 m near
+  plane). The angular shape and UV/alpha math are unchanged.
+  **Hardware-verified** (2027-01-02, snapshot `20270102-012955`, remote mtime
+  `20270101232930`, package **2,418,480 B**, debug screenshots `frame:30,
+  frame:60`): cloud pipeline/texture upload unchanged; timed loop **60 frames
+  in 1,926 ms (31.2 fps)** with the screenshot hitch, 582/967 draws/frame,
+  335,555 level tris, tree bake 79 groups/3022 instances, preflight 563/582
+  draws, tree detail 267, tree wind 381, readback 144/144 differ / 144
+  non-black, `PASS`, clean exit to XMB. Fetched PNG diff vs the clipped build
+  changed **31,983 pixels across `(0,0)-(1280,40)`** (full width, 39 rows)
+  instead of the old `360x5` band; the cloud layer now overlays the upper
+  visible sky and fades toward the horizon per the engine `pow(localY, 25)`
+  alpha (alpha exceeds 1/255 only above ~3.3 deg elevation, row ~36 on this
+  downward-looking orbit camera), confirming the entire visible dome survives
+  near clipping.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -614,8 +631,7 @@ by month under [`log/`](log/) and should be searched on demand.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
   full `CRenderDevice`/gameplay loop, GameModule), two-cube sky weather
-  blending/cloud-texture blending (single-preset cloud pass exists but needs
-  the near-plane dome-scale fix), dynamic lighting/shadows and per-visual
+  blending/cloud-texture blending, dynamic lighting/shadows and per-visual
   MT2/MT11 dynamic LOD
   refinements on top of the shaded/transparent/detail level+sky+MT2-LOD+trees+
   bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
@@ -697,9 +713,8 @@ Candidate next slices (pick one, split if large):
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
-  (full sky+trees+level at 59.9 fps). Next slices are the cloud dome
-  near-plane fix (the cloud pass is uploaded/drawn but only a thin horizon band
-  survives), two-cube sky/weather blending, per-visual MT2/MT11 dynamic LOD
+  (full sky+trees+level at 59.9 fps). Next slices are two-cube sky/weather
+  blending, per-visual MT2/MT11 dynamic LOD
   variations (MT11 still uses its coarsest window), dynamic lighting/shadows,
   full `CRenderDevice` bring-up, or
   a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
