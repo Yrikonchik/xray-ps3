@@ -1,6 +1,6 @@
 # PS3 port — current state
 
-Last updated: 2027-01-01 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
+Last updated: 2027-01-02 (milestone 6 / `ps3-demo` finish line complete; next is long-term `master` port work). This is the short session entry point and the only
 `docs/ps3` file auto-loaded by agents. The historical step-by-step log is split
 by month under [`log/`](log/) and should be searched on demand.
 
@@ -503,12 +503,30 @@ by month under [`log/`](log/) and should be searched on demand.
   `fog: weather (0.478 0.506 0.545) x1.1 -> (0.526 0.557 0.600); density 0.90,
   distance 1692.2 m (0.7 x extent, weather 350 m) -> near 143.8 m, far 1675.3 m`;
   screenshots fetched; exact-black pixels fell from 31,085 to 0 and min
-  luminance rose to 31, but the dark rectangular terrain chunks are **still
-  visibly present** (the user confirmed; the fog change only masked pure black,
-  it did not fix them). The blocks are still an open renderer/level-test bug,
-  not resolved; readback 144/144 differ from clear / **144 non-black**; `PASS`,
-  clean exit to XMB. The screenshot build measured 30.5 fps because the
-  frame-30 trigger waits idle and writes a 2.7 MB PNG (debug-only cost).
+  luminance rose to 31, but the dark rectangular terrain chunks were still
+  visibly present at that point (the fog change only masked pure black; fixed
+  by the texture-cache invalidation below). Readback 144/144 differ from clear
+  / **144 non-black**; `PASS`, clean exit to XMB. The screenshot build measured
+  30.5 fps because the frame-30 trigger waits idle and writes a 2.7 MB PNG
+  (debug-only cost).
+- Proper-port level renderer texture-cache fix (dark terrain blocks resolved):
+  `LevelPipeline::begin_frame()` now invalidates its cached RSX texture-unit
+  bindings every frame. The sky and tree passes run before the level pass and
+  share/bind the same texture units, so the cached state from the previous
+  frame could skip rebinding the neutral lightmap on the first MT2 ground
+  batch (`def_shaders\def_vertex/grnd\grnd_zemlya_iov`), leaving a stale
+  lightmap/tree texture on the unit and rendering those nearest draws black
+  (then fogged). Binds still coalesce within a frame. **Hardware-verified**
+  (2027-01-02, snapshot `20270102-004351`, remote mtime `20270101224241`,
+  package **2,391,088 B**, debug screenshots `frame:30,frame:60`): both PNGs
+  fetched; the user confirmed the bug is gone; lower-half dark pixels
+  (< lum 50) dropped from 7,828/89,600 to **0/89,600**; log draw loop
+  **60 frames in 1,923 ms (31.2 fps)**, 582/967 draws/frame, 335,555 level tris
+  + 488 trees / 328,554 tris, MT2 LOD draws 363 / invalid 0, MT0 ranges culled
+  SSA 1043 / frustum 175, detail preflight 563/582 draws + 267 tree detail /
+  488 tree wind, readback 144/144 differ / 144 non-black, `PASS`, clean exit
+  to XMB. (Screenshots ON costs the frame-30/60 wait-idle + 2.7 MB PNG hitch;
+  default OFF builds unchanged and CMake defaults remain OFF.)
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -625,16 +643,11 @@ Candidate next slices (pick one, split if large):
   (full sky+trees+level at 59.9 fps). Next slices are static tree bake/run
   coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic LOD
   variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
-  real PPC64 big-endian Lua interpreter/replacement. **Open bug:** the dark
-  rectangular terrain blocks in `ps3_rsx_level_test` are still visible in the
-  new weather-fog screenshot (although exact-black pixels dropped to 0 and the
-  fog now matches demo values). They were not fixed by the fog change and do
-  not appear in `ps3_demo` screenshots; next session must find the cause
-  (suspects: level-test draw path/material/lightmap/MT0-range/MT2-window
-  difference vs demo). Debug screenshots are enabled in local build dirs
-  (`build/ps3-master-fresh`, `build/ps3-clean`, triggers set); CMake defaults
-  remain OFF. Fetched useful PNGs are in `/tmp/ps3logs3` (fog build) and
-  `/tmp/ps3logs2` (pre-fog + demo).
+  real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
+  bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame
+  texture-cache invalidation in `LevelPipeline::begin_frame()`). Debug
+  screenshots are enabled in local build dirs (`build/ps3-master-fresh`,
+  `build/ps3-clean`, triggers set); CMake defaults remain OFF.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are
