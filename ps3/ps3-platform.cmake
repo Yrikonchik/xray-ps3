@@ -35,6 +35,23 @@ include_directories(SYSTEM
 # clock_gettime() without this. Verified: ppu-g++ compiles and links with both.
 add_compile_definitions(_POSIX_TIMERS _POSIX_MONOTONIC_CLOCK)
 
+# Optional debug PNG screenshots for PS3 render tests (default OFF). See
+# BUILDING.md section 6; public builds keep this OFF.
+option(XRAY_PS3_SCREENSHOTS "Enable optional debug PNG screenshots on PS3 tests" OFF)
+set(XRAY_PS3_SCREENSHOT_TRIGGER "frame:30" CACHE STRING
+    "Comma-separated debug screenshot triggers: frame:N, time:seconds, degree:degrees")
+
+function(ps3_enable_debug_screenshots target)
+    if (NOT XRAY_PS3_SCREENSHOTS)
+        return()
+    endif()
+    target_sources(${target} PRIVATE "${PS3_PLATFORM_DIR}/debug/screenshot.cpp")
+    target_include_directories(${target} PRIVATE "${PS3_PLATFORM_DIR}/debug")
+    target_compile_definitions(${target} PRIVATE
+        XRAY_PS3_SCREENSHOTS=1
+        "XRAY_PS3_SCREENSHOT_TRIGGER=\"${XRAY_PS3_SCREENSHOT_TRIGGER}\"")
+endfunction()
+
 # --- PS3-STUB: libc gaps ---------------------------------------------------
 # memory.h  - ppu newlib has none; xrCore/fastdelegate.h includes it
 # sys/mman.h + mmap/munmap - no file mapping on the PS3; emulated in RAM
@@ -711,6 +728,8 @@ function(ps3_add_rsx_level_test)
         m
         pthread
     )
+
+    ps3_enable_debug_screenshots(ps3_rsx_level_test)
 
     ps3_package_executable(ps3_rsx_level_test "xrEngine RSX level test" "RSXLEVEL1")
 endfunction()

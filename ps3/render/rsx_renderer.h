@@ -36,3 +36,6 @@ struct _gcmCtxData;
 struct _gcmCtxData* ps3RsxGetContext();
 bool ps3RsxWaitIdle();
 bool ps3RsxReadPixel(unsigned int x, unsigned int y, unsigned int& argb);
+// Copies the last presented framebuffer (native word 0xAARRGGBB) into `dst`
+// with `dst_stride_pixels` words per row. Used by the opt-in debug screenshots.
+bool ps3RsxReadPixels(unsigned int* dst, unsigned int dst_stride_pixels);

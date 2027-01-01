@@ -10,7 +10,7 @@ Required host:
   set PS3_FTP_HOST or pass --host (port 21, anonymous login by default;
   override --port/--user/--password as needed).
 Defaults:
-  remote    /dev_hdd0/tmp/ps3_*.log, /dev_hdd0/tmp/ps3_demo_*.png,
+  remote    /dev_hdd0/tmp/ps3_*.log, /dev_hdd0/tmp/ps3_*.png,
             /dev_hdd0/tmp/xrtest/_appdata_/logs/*.log, and the USB log fallbacks
   local     <XDG download dir>/xray-ps3-logs (override --out / PS3_FETCH_OUT)
 
@@ -51,13 +51,13 @@ DEFAULT_KEEP = 3
 
 # Per-directory glob rules used when --remote/--match are not given.
 DEFAULT_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("/dev_hdd0/tmp", ("ps3_*.log", "ps3_demo_*.png")),
+    ("/dev_hdd0/tmp", ("ps3_*.log", "ps3_*.png")),
     ("/dev_hdd0/tmp/xrtest/_appdata_/logs", ("*.log",)),
-    ("/dev_usb000", ("ps3_*.log", "ps3_demo_*.png")),
-    ("/dev_usb001", ("ps3_*.log", "ps3_demo_*.png")),
+    ("/dev_usb000", ("ps3_*.log", "ps3_*.png")),
+    ("/dev_usb001", ("ps3_*.log", "ps3_*.png")),
 )
 DEFAULT_REMOTE_DIRS = tuple(directory for directory, _ in DEFAULT_RULES)
-DEFAULT_PATTERNS = ("ps3_*.log", "ps3_demo_*.png")
+DEFAULT_PATTERNS = ("ps3_*.log", "ps3_*.png")
 
 STATE_FILE = ".ps3-fetch-latest.json"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
@@ -516,7 +516,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--match", action="append", default=[], metavar="GLOB",
-        help="filename glob to fetch (repeatable; default ps3_*.log, ps3_demo_*.png)",
+        help="filename glob to fetch (repeatable; default ps3_*.log, ps3_*.png)",
     )
     parser.add_argument(
         "--out", type=Path, default=None,

@@ -33,6 +33,10 @@
 #include "portal_graph.h"
 #include "vertex_repack.h"
 
+#ifdef XRAY_PS3_SCREENSHOTS
+#include "screenshot.h"
+#endif
+
 #include <SDL.h>
 #include <sysutil/sysutil.h>
 
@@ -88,6 +92,9 @@ constexpr float kDetailEngineRange = 50.0f;
 constexpr float kGeometryLod = 0.75f;
 
 std::FILE* g_log = nullptr;
+#ifdef XRAY_PS3_SCREENSHOTS
+std::string g_log_path;
+#endif
 bool g_running = true;
 
 void sysutil_callback(u64 status, u64 /*param*/, void* /*userdata*/)
@@ -119,6 +126,9 @@ void open_log()
         g_log = std::fopen(path, "w");
         if (g_log != nullptr)
         {
+#ifdef XRAY_PS3_SCREENSHOTS
+            g_log_path = path;
+#endif
             emit("[ps3] log file: %s\n", path);
             return;
         }
@@ -574,11 +584,108 @@ void camera_basis(const float eye[3], const float target[3], float forward[3], f
     up[1] = forward[2] * right[0] - forward[0] * right[2];
     up[2] = forward[0] * right[1] - forward[1] * right[0];
 }
+
+#ifdef XRAY_PS3_SCREENSHOTS
+#ifndef XRAY_PS3_SCREENSHOT_TRIGGER
+#define XRAY_PS3_SCREENSHOT_TRIGGER "frame:30"
+#endif
+
+constexpr u32 kMaxScreenshotTriggers = ps3shot::kMaxTriggers;
+ps3shot::Trigger g_screenshot_triggers[kMaxScreenshotTriggers];
+u32 g_screenshot_trigger_count = 0;
+
+void init_screenshot_triggers()
+{
+    const char* error = nullptr;
+    g_screenshot_trigger_count = (u32)ps3shot::parse_triggers(XRAY_PS3_SCREENSHOT_TRIGGER,
+        g_screenshot_triggers, kMaxScreenshotTriggers, &error);
+    if (g_screenshot_trigger_count == 0)
+    {
+        emit("[ps3] screenshot: disabled, invalid trigger config \"%s\" (%s)\n",
+            XRAY_PS3_SCREENSHOT_TRIGGER, error != nullptr ? error : "empty");
+        return;
+    }
+    emit("[ps3] screenshot: enabled, %u trigger(s): %s\n",
+        (unsigned)g_screenshot_trigger_count, XRAY_PS3_SCREENSHOT_TRIGGER);
+}
+
+std::string screenshot_path(const char* tag)
+{
+    std::string path = g_log_path.empty() ? std::string("ps3_rsx_level_test.log") : g_log_path;
+    const std::size_t slash = path.find_last_of("/\\");
+    const std::size_t dot = path.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+        path.resize(dot);
+    path += "_";
+    path += tag;
+    path += ".png";
+    return path;
+}
+
+void maybe_take_screenshots(u64 frame, double seconds)
+{
+    if (g_screenshot_trigger_count == 0)
+        return;
+    bool fire[kMaxScreenshotTriggers] = {};
+    bool any = false;
+    for (u32 i = 0; i < g_screenshot_trigger_count; ++i)
+    {
+        if (ps3shot::check_trigger(g_screenshot_triggers[i], frame, seconds, 0.0))
+        {
+            fire[i] = true;
+            any = true;
+        }
+    }
+    if (!any)
+        return;
+    if (!ps3RsxWaitIdle())
+    {
+        emit("[ps3] screenshot: failed (wait idle)\n");
+        return;
+    }
+    Ps3RsxStats stats = {};
+    ps3RsxGetStats(stats);
+    if (stats.width == 0 || stats.height == 0)
+    {
+        emit("[ps3] screenshot: failed (no display size)\n");
+        return;
+    }
+    std::vector<std::uint32_t> pixels(std::size_t(stats.width) * stats.height);
+    if (!ps3RsxReadPixels(pixels.data(), stats.width))
+    {
+        emit("[ps3] screenshot: failed (framebuffer read)\n");
+        return;
+    }
+    for (u32 i = 0; i < g_screenshot_trigger_count; ++i)
+    {
+        if (!fire[i])
+            continue;
+        const std::string path = screenshot_path(g_screenshot_triggers[i].tag);
+        const char* error = nullptr;
+        std::size_t bytes = 0;
+        if (ps3shot::write_png(path.c_str(), pixels.data(), stats.width, stats.height,
+                stats.width, &bytes, &error))
+        {
+            emit("[ps3] screenshot: %s %ux%u %lu bytes (frame %lu, %.2f s)\n",
+                path.c_str(), stats.width, stats.height, (unsigned long)bytes,
+                (unsigned long)frame, seconds);
+        }
+        else
+        {
+            emit("[ps3] screenshot: failed to write %s (%s)\n", path.c_str(),
+                error != nullptr ? error : "unknown");
+        }
+    }
+}
+#endif
 } // namespace
 
 int main()
 {
     open_log();
+#ifdef XRAY_PS3_SCREENSHOTS
+    init_screenshot_triggers();
+#endif
     emit("[ps3] RSX level-geometry test\n");
 
     const bool tree_ok = ensure_dir(kRoot) &&
@@ -1961,6 +2068,10 @@ int main()
                             last_detail_draws, last_triangles, last_lod_draws,
                             last_lod_invalid, last_range_ssa, last_range_frustum,
                             last_tree_detail, last_tree_wind);
+#ifdef XRAY_PS3_SCREENSHOTS
+                        maybe_take_screenshots(frames,
+                            (SDL_GetTicks() - app_start) * 0.001);
+#endif
                         ++frames;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
@@ -1991,6 +2102,9 @@ int main()
                         preflight_triangles, preflight_lod_draws, preflight_lod_invalid,
                         preflight_range_ssa, preflight_range_frustum, preflight_tree_detail,
                         preflight_tree_wind);
+#ifdef XRAY_PS3_SCREENSHOTS
+                    maybe_take_screenshots(frames, (SDL_GetTicks() - app_start) * 0.001);
+#endif
                     emit("[ps3] detail preflight: %lu/%lu draws through the 4-sampler detail program "
                          "(%llu tris, MT2 LOD draws %lu, MT0 ranges culled SSA %lu frustum %lu), "
                          "tree detail draws %lu, tree wind draws %lu\n",
