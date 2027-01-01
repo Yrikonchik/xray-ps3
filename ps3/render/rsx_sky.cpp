@@ -9,6 +9,7 @@ extern "C"
 {
     extern const std::uint8_t sky_vpo[];
     extern const std::uint8_t sky_fpo[];
+    extern const std::uint8_t sky_blend_fpo[];
     extern const std::uint8_t clouds_vpo[];
     extern const std::uint8_t clouds_fpo[];
 }
@@ -168,6 +169,58 @@ const u16 kCloudIndices[480] =
 };
 } // namespace
 
+namespace
+{
+void bind_sky_cube(gcmContextData* context, u32 unit, const Texture2D& cube)
+{
+    gcmTexture description;
+    std::memset(&description, 0, sizeof(description));
+    description.format = static_cast<u8>(cube.gcm_format | GCM_TEXTURE_FORMAT_LIN);
+    description.mipmap = static_cast<u8>(cube.mip_count);
+    description.dimension = GCM_TEXTURE_DIMS_2D;
+    description.cubemap = cube.cubemap ? GCM_TRUE : GCM_FALSE;
+    description.remap = kTextureRemap;
+    description.width = cube.width;
+    description.height = cube.height;
+    description.depth = 1;
+    description.location = GCM_LOCATION_RSX;
+    description.pitch = cube.pitch;
+    description.offset = cube.offset;
+
+    rsxLoadTexture(context, static_cast<u8>(unit), &description);
+    rsxTextureControl(context, static_cast<u8>(unit), GCM_TRUE, 0,
+        static_cast<u16>(cube.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
+    rsxTextureFilter(context, static_cast<u8>(unit), 0,
+        cube.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_LINEAR,
+        GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+    rsxTextureWrapMode(context, static_cast<u8>(unit), GCM_TEXTURE_CLAMP_TO_EDGE,
+        GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+}
+
+void rotate_sky_basis(const float forward[3], const float right[3], const float up[3],
+    float rotation_radians, float out_forward[3], float out_right[3], float out_up[3])
+{
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        out_forward[axis] = forward[axis];
+        out_right[axis] = right[axis];
+        out_up[axis] = up[axis];
+    }
+    if (rotation_radians == 0.0f)
+        return;
+    const float c = std::cos(rotation_radians);
+    const float s = std::sin(rotation_radians);
+    auto rotate_y_inverse = [c, s](const float in[3], float out[3]) {
+        out[0] = in[0] * c - in[2] * s;
+        out[1] = in[1];
+        out[2] = in[0] * s + in[2] * c;
+    };
+    rotate_y_inverse(forward, out_forward);
+    rotate_y_inverse(right, out_right);
+    rotate_y_inverse(up, out_up);
+}
+} // namespace
+
 bool SkyPipeline::initialize(gcmContextData* context)
 {
     m_error = nullptr;
@@ -191,15 +244,27 @@ bool SkyPipeline::initialize(gcmContextData* context)
     m_colour_const = rsxFragmentProgramGetConst(m_fpo, "sky_color");
     m_sky_sampler_attrib = rsxFragmentProgramGetAttrib(m_fpo, "skyMap");
 
+    m_blend_fpo = reinterpret_cast<rsxFragmentProgram*>(
+        const_cast<std::uint8_t*>(sky_blend_fpo));
+    rsxFragmentProgramGetUCode(m_blend_fpo, &m_blend_fp_ucode, &m_blend_fp_ucode_size);
+    m_blend_colour_const = rsxFragmentProgramGetConst(m_blend_fpo, "sky_color");
+    m_blend_factor_const = rsxFragmentProgramGetConst(m_blend_fpo, "sky_blend");
+    m_blend_sampler0_attrib = rsxFragmentProgramGetAttrib(m_blend_fpo, "skyMap0");
+    m_blend_sampler1_attrib = rsxFragmentProgramGetAttrib(m_blend_fpo, "skyMap1");
+
     if (m_forward_const == nullptr || m_right_const == nullptr || m_up_const == nullptr ||
         m_position_program_attrib == nullptr || m_colour_const == nullptr ||
-        m_sky_sampler_attrib == nullptr)
+        m_sky_sampler_attrib == nullptr || m_blend_colour_const == nullptr ||
+        m_blend_factor_const == nullptr || m_blend_sampler0_attrib == nullptr ||
+        m_blend_sampler1_attrib == nullptr)
     {
         m_error = "sky shader is missing a uniform, attribute or sampler";
         return false;
     }
     m_position_attrib = m_position_program_attrib->index;
     m_texture_unit = m_sky_sampler_attrib->index;
+    m_blend_texture_unit0 = m_blend_sampler0_attrib->index;
+    m_blend_texture_unit1 = m_blend_sampler1_attrib->index;
 
     m_fp_buffer = static_cast<u32*>(rsxMemalign(64, m_fp_ucode_size));
     if (m_fp_buffer == nullptr)
@@ -211,6 +276,18 @@ bool SkyPipeline::initialize(gcmContextData* context)
     if (rsxAddressToOffset(m_fp_buffer, &m_fp_offset) != 0)
     {
         m_error = "rsxAddressToOffset failed for sky fragment constants";
+        return false;
+    }
+    m_blend_fp_buffer = static_cast<u32*>(rsxMemalign(64, m_blend_fp_ucode_size));
+    if (m_blend_fp_buffer == nullptr)
+    {
+        m_error = "out of RSX memory for blended sky fragment constants";
+        return false;
+    }
+    std::memcpy(m_blend_fp_buffer, m_blend_fp_ucode, m_blend_fp_ucode_size);
+    if (rsxAddressToOffset(m_blend_fp_buffer, &m_blend_fp_offset) != 0)
+    {
+        m_error = "rsxAddressToOffset failed for blended sky fragment constants";
         return false;
     }
 
@@ -263,22 +340,11 @@ void SkyPipeline::draw(const Texture2D& cube, const float forward[3], const floa
     // Fmatrix::rotateY(angle) maps box local -> world with rows
     // (cos,0,-sin), (0,1,0), (sin,0,cos) for D3D row vectors; transform the
     // world-space view basis by its transpose so the cube sees box-local rays.
-    float rotated_forward[3] = { forward[0], forward[1], forward[2] };
-    float rotated_right[3] = { right[0], right[1], right[2] };
-    float rotated_up[3] = { up[0], up[1], up[2] };
-    if (rotation_radians != 0.0f)
-    {
-        const float c = std::cos(rotation_radians);
-        const float s = std::sin(rotation_radians);
-        auto rotate_y_inverse = [c, s](const float in[3], float out[3]) {
-            out[0] = in[0] * c - in[2] * s;
-            out[1] = in[1];
-            out[2] = in[0] * s + in[2] * c;
-        };
-        rotate_y_inverse(forward, rotated_forward);
-        rotate_y_inverse(right, rotated_right);
-        rotate_y_inverse(up, rotated_up);
-    }
+    float rotated_forward[3];
+    float rotated_right[3];
+    float rotated_up[3];
+    rotate_sky_basis(forward, right, up, rotation_radians, rotated_forward, rotated_right,
+        rotated_up);
 
     rsxSetDepthTestEnable(m_context, GCM_FALSE);
     rsxSetDepthWriteEnable(m_context, 0);
@@ -292,28 +358,54 @@ void SkyPipeline::draw(const Texture2D& cube, const float forward[3], const floa
         GCM_LOCATION_RSX);
     rsxLoadFragmentProgramLocation(m_context, m_fpo, m_fp_offset, GCM_LOCATION_RSX);
 
-    gcmTexture description;
-    std::memset(&description, 0, sizeof(description));
-    description.format = static_cast<u8>(cube.gcm_format | GCM_TEXTURE_FORMAT_LIN);
-    description.mipmap = static_cast<u8>(cube.mip_count);
-    description.dimension = GCM_TEXTURE_DIMS_2D;
-    description.cubemap = cube.cubemap ? GCM_TRUE : GCM_FALSE;
-    description.remap = kTextureRemap;
-    description.width = cube.width;
-    description.height = cube.height;
-    description.depth = 1;
-    description.location = GCM_LOCATION_RSX;
-    description.pitch = cube.pitch;
-    description.offset = cube.offset;
+    bind_sky_cube(m_context, m_texture_unit, cube);
 
-    rsxLoadTexture(m_context, static_cast<u8>(m_texture_unit), &description);
-    rsxTextureControl(m_context, static_cast<u8>(m_texture_unit), GCM_TRUE, 0,
-        static_cast<u16>(cube.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
-    rsxTextureFilter(m_context, static_cast<u8>(m_texture_unit), 0,
-        cube.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_LINEAR,
-        GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-    rsxTextureWrapMode(m_context, static_cast<u8>(m_texture_unit), GCM_TEXTURE_CLAMP_TO_EDGE,
-        GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_position_attrib), 0, m_vertex_offset, 16, 4,
+        GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+    rsxDrawVertexArray(m_context, GCM_TYPE_TRIANGLES, 0, 3);
+
+    rsxSetDepthTestEnable(m_context, GCM_TRUE);
+    rsxSetDepthWriteEnable(m_context, 1);
+    rsxSetCullFaceEnable(m_context, GCM_FALSE);
+    rsxSetCullFace(m_context, GCM_CULL_BACK);
+}
+
+void SkyPipeline::draw_blended(const Texture2D& cube0, const Texture2D& cube1,
+    const float forward[3], const float right[3], const float up[3], const float colour[3],
+    float rotation_radians, float blend)
+{
+    if (!m_ready || cube0.width == 0 || cube0.height == 0 || cube0.pitch == 0 ||
+        cube1.width == 0 || cube1.height == 0 || cube1.pitch == 0)
+        return;
+
+    float rotated_forward[3];
+    float rotated_right[3];
+    float rotated_up[3];
+    rotate_sky_basis(forward, right, up, rotation_radians, rotated_forward, rotated_right,
+        rotated_up);
+
+    rsxSetDepthTestEnable(m_context, GCM_FALSE);
+    rsxSetDepthWriteEnable(m_context, 0);
+    rsxSetBlendEnable(m_context, GCM_FALSE);
+    rsxSetCullFaceEnable(m_context, GCM_FALSE);
+
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_forward_const, rotated_forward);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_right_const, rotated_right);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_up_const, rotated_up);
+
+    if (!(blend > 0.0f)) // also catches NaN
+        blend = 0.0f;
+    if (blend > 1.0f)
+        blend = 1.0f;
+    const float blend_factor[4] = { blend, 0.0f, 0.0f, 0.0f };
+    rsxSetFragmentProgramParameter(m_context, m_blend_fpo, m_blend_colour_const, colour,
+        m_blend_fp_offset, GCM_LOCATION_RSX);
+    rsxSetFragmentProgramParameter(m_context, m_blend_fpo, m_blend_factor_const, blend_factor,
+        m_blend_fp_offset, GCM_LOCATION_RSX);
+    rsxLoadFragmentProgramLocation(m_context, m_blend_fpo, m_blend_fp_offset, GCM_LOCATION_RSX);
+
+    bind_sky_cube(m_context, m_blend_texture_unit0, cube0);
+    bind_sky_cube(m_context, m_blend_texture_unit1, cube1);
 
     rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_position_attrib), 0, m_vertex_offset, 16, 4,
         GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);

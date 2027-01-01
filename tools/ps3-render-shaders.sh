@@ -52,6 +52,7 @@ cgcomp_run -v level_base.vcg level_base_vpo.vpo
 cgcomp_run -f level_base.fcg level_base_fpo.fpo
 cgcomp_run -v sky.vcg sky_vpo.vpo
 cgcomp_run -f sky.fcg sky_fpo.fpo
+cgcomp_run -f sky_blend.fcg sky_blend_fpo.fpo
 cgcomp_run -v clouds.vcg clouds_vpo.vpo
 cgcomp_run -f clouds.fcg clouds_fpo.fpo
 cgcomp_run -v tree.vcg tree_vpo.vpo
@@ -94,6 +95,7 @@ with open("level_shaders.c", "w") as out:
 with open("sky_shaders.c", "w") as out:
     out.write(emit("sky_vpo", "sky_vpo.vpo"))
     out.write(emit("sky_fpo", "sky_fpo.fpo"))
+    out.write(emit("sky_blend_fpo", "sky_blend_fpo.fpo"))
     out.write(emit("clouds_vpo", "clouds_vpo.vpo"))
     out.write(emit("clouds_fpo", "clouds_fpo.fpo"))
 

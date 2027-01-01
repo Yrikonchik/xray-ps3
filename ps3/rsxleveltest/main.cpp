@@ -408,75 +408,11 @@ int parse_float_list(const std::string& text, float* out, int max_count)
     return count;
 }
 
-// Resolves the ShoC `[weathers] default` -> 09:00 -> environment section from
-// system.ltx through the real CInifile/FS path and applies the engine's
-// CEnvDescriptor::load old-style sky_color halving.
-bool load_weather_sky(WeatherSky& out)
+// Parses one environment preset section from system.ltx through the real
+// CInifile/FS path, applying the engine CEnvDescriptor::load old-style
+// sky_color halving and the field conversions used by the level test.
+bool parse_weather_env(CInifile& ini, const std::string& env_section, WeatherSky& out)
 {
-    out = {};
-    string_path config_path;
-    const char* const candidates[4][2] = {
-        { "$game_config$", "system.ltx" },
-        { "$game_data$", "config\\system.ltx" },
-        { "$game_data$", "configs\\system.ltx" },
-        { "$game_config$", "configs\\system.ltx" },
-    };
-    bool found = false;
-    for (const auto& candidate : candidates)
-    {
-        config_path[0] = 0;
-        const char* resolved = FS.update_path(config_path, candidate[0], candidate[1], false);
-        if (resolved != nullptr && config_path[0] != 0 && FS.exist(config_path))
-        {
-            found = true;
-            break;
-        }
-    }
-    if (!found)
-        return false;
-    out.config_path = config_path;
-    CInifile ini(config_path, true);
-
-    std::string weather_section;
-    if (const CInifile::Sect* weathers = find_ini_section(ini, "weathers"))
-    {
-        std::string value;
-        if (find_ini_item(*weathers, "default", value))
-            weather_section = ascii_lower(value.c_str());
-    }
-    std::string env_section;
-    if (!weather_section.empty())
-    {
-        if (const CInifile::Sect* weather = find_ini_section(ini, weather_section))
-        {
-            for (const CInifile::Item& item : weather->Data)
-            {
-                const std::string key = ascii_lower(item.first.c_str());
-                if (key.size() >= 5 && key.compare(0, 5, "09:00") == 0)
-                {
-                    env_section = ascii_lower(item.second.c_str() != nullptr ?
-                        item.second.c_str() : "");
-                    break;
-                }
-            }
-        }
-    }
-    if (env_section.empty())
-    {
-        for (CInifile::Sect* section : ini.sections())
-        {
-            if (section == nullptr || section->Name.size() == 0)
-                continue;
-            const std::string name = ascii_lower(section->Name.c_str());
-            if (name.find("09") != std::string::npos && name.find("weather") != std::string::npos)
-            {
-                env_section = name;
-                break;
-            }
-        }
-    }
-    if (env_section.empty())
-        return false;
     const CInifile::Sect* env = find_ini_section(ini, env_section);
     if (env == nullptr)
         return false;
@@ -579,6 +515,196 @@ bool load_weather_sky(WeatherSky& out)
     out.env_section = env_section;
     out.ok = true;
     return true;
+}
+
+struct WeatherCycleEntry
+{
+    int seconds = 0;
+    std::string key;
+    std::string env;
+};
+
+int parse_weather_time(const std::string& text)
+{
+    int h = -1;
+    int m = -1;
+    int s = 0;
+    const int got = std::sscanf(text.c_str(), "%d:%d:%d", &h, &m, &s);
+    if (got < 2 || h < 0 || h > 24 || m < 0 || m > 59 || s < 0 || s > 59)
+        return -1;
+    return h * 3600 + m * 60 + s;
+}
+
+// Resolves the ShoC `[weathers] default` cycle and returns its 09:00 preset
+// plus the following chronological preset (wrapping at midnight). The engine
+// lerps Current[0] -> Current[1] by CEnvironment::TimeWeight; the playable
+// level test has no clock, so a fixed 0.5 mid-interval weight stands in for
+// the 09:30 game time and exercises the two-preset weather blend.
+bool load_weather_pair(WeatherSky& a, WeatherSky& b, bool& have_b, float& weight,
+    std::string& time_a, std::string& time_b, std::string& cycle_section)
+{
+    a = {};
+    b = {};
+    have_b = false;
+    weight = 1.0f;
+    time_a.clear();
+    time_b.clear();
+    cycle_section.clear();
+
+    string_path config_path;
+    const char* const candidates[4][2] = {
+        { "$game_config$", "system.ltx" },
+        { "$game_data$", "config\\system.ltx" },
+        { "$game_data$", "configs\\system.ltx" },
+        { "$game_config$", "configs\\system.ltx" },
+    };
+    bool found = false;
+    for (const auto& candidate : candidates)
+    {
+        config_path[0] = 0;
+        const char* resolved = FS.update_path(config_path, candidate[0], candidate[1], false);
+        if (resolved != nullptr && config_path[0] != 0 && FS.exist(config_path))
+        {
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    a.config_path = config_path;
+    CInifile ini(config_path, true);
+
+    std::string weather_section;
+    if (const CInifile::Sect* weathers = find_ini_section(ini, "weathers"))
+    {
+        std::string value;
+        if (find_ini_item(*weathers, "default", value))
+            weather_section = ascii_lower(value.c_str());
+    }
+    cycle_section = weather_section;
+
+    std::vector<WeatherCycleEntry> entries;
+    if (!weather_section.empty())
+    {
+        if (const CInifile::Sect* weather = find_ini_section(ini, weather_section))
+        {
+            for (const CInifile::Item& item : weather->Data)
+            {
+                const std::string key = ascii_lower(item.first.c_str());
+                const int seconds = parse_weather_time(key);
+                if (seconds < 0)
+                    continue;
+                const char* const raw_env = item.second.c_str();
+                if (raw_env == nullptr || raw_env[0] == 0)
+                    continue;
+                WeatherCycleEntry entry;
+                entry.seconds = seconds;
+                entry.key = key;
+                entry.env = ascii_lower(raw_env);
+                entries.push_back(entry);
+            }
+        }
+    }
+    std::stable_sort(entries.begin(), entries.end(),
+        [](const WeatherCycleEntry& lhs, const WeatherCycleEntry& rhs) {
+            return lhs.seconds < rhs.seconds;
+        });
+
+    std::size_t a_index = entries.size();
+    for (std::size_t i = 0; i < entries.size(); ++i)
+    {
+        if (entries[i].seconds == 9 * 3600)
+        {
+            a_index = i;
+            break;
+        }
+    }
+    std::string env_section;
+    if (a_index < entries.size())
+    {
+        env_section = entries[a_index].env;
+        time_a = entries[a_index].key;
+    }
+    if (env_section.empty())
+    {
+        for (CInifile::Sect* section : ini.sections())
+        {
+            if (section == nullptr || section->Name.size() == 0)
+                continue;
+            const std::string name = ascii_lower(section->Name.c_str());
+            if (name.find("09") != std::string::npos && name.find("weather") != std::string::npos)
+            {
+                env_section = name;
+                break;
+            }
+        }
+    }
+    if (env_section.empty())
+        return false;
+    if (!parse_weather_env(ini, env_section, a))
+        return false;
+
+    if (a_index < entries.size() && entries.size() > 1)
+    {
+        const std::size_t b_index = (a_index + 1) % entries.size();
+        WeatherSky candidate;
+        if (parse_weather_env(ini, entries[b_index].env, candidate))
+        {
+            candidate.config_path = a.config_path;
+            b = candidate;
+            have_b = true;
+            weight = 0.5f;
+            time_b = entries[b_index].key;
+        }
+    }
+    return true;
+}
+
+WeatherSky blend_weather(const WeatherSky& a, const WeatherSky& b, float f)
+{
+    const float fi = 1.0f - f;
+    WeatherSky out = a;
+    for (int i = 0; i < 3; ++i)
+    {
+        out.colour[i] = fi * a.colour[i] + f * b.colour[i];
+        out.ambient[i] = fi * a.ambient[i] + f * b.ambient[i];
+        out.sun[i] = fi * a.sun[i] + f * b.sun[i];
+        out.tree_wave[i] = fi * a.tree_wave[i] + f * b.tree_wave[i];
+        out.fog_color[i] = fi * a.fog_color[i] + f * b.fog_color[i];
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        out.hemi[i] = fi * a.hemi[i] + f * b.hemi[i];
+        out.clouds_colour[i] = fi * a.clouds_colour[i] + f * b.clouds_colour[i];
+    }
+    out.rotation_degrees = fi * a.rotation_degrees + f * b.rotation_degrees;
+    out.clouds_rotation_degrees = fi * a.clouds_rotation_degrees +
+        f * b.clouds_rotation_degrees;
+    out.fog_density = fi * a.fog_density + f * b.fog_density;
+    out.fog_distance = fi * a.fog_distance + f * b.fog_distance;
+    out.tree_amplitude = fi * a.tree_amplitude + f * b.tree_amplitude;
+    out.tree_speed = fi * a.tree_speed + f * b.tree_speed;
+    out.tree_rotation = fi * a.tree_rotation + f * b.tree_rotation;
+    // The sun altitude/heading are only for the log; the renderer blends the
+    // engine sun_dir vectors instead (see weather_sun_direction()).
+    out.sun_altitude = fi * a.sun_altitude + f * b.sun_altitude;
+    out.sun_heading = fi * a.sun_heading + f * b.sun_heading;
+    if (out.texture.empty())
+        out.texture = b.texture;
+    if (out.clouds_texture.empty())
+        out.clouds_texture = b.clouds_texture;
+    out.ok = true;
+    return out;
+}
+
+void weather_sun_direction(const WeatherSky& weather, float out[3])
+{
+    const float deg_to_rad = 3.14159265f / 180.0f;
+    const float sun_pitch = weather.sun_altitude * deg_to_rad;
+    const float sun_heading = weather.sun_heading * deg_to_rad;
+    out[0] = -std::cos(sun_pitch) * std::sin(sun_heading);
+    out[1] = std::sin(sun_pitch);
+    out[2] = std::cos(sun_pitch) * std::cos(sun_heading);
 }
 
 void camera_basis(const float eye[3], const float target[3], float forward[3], float right[3],
@@ -800,8 +926,9 @@ int main()
                     emit("[ps3] sky pipeline init failed: %s\n",
                         sky_pipeline.last_error() != nullptr ? sky_pipeline.last_error() : "no context");
                 else
-                    emit("[ps3] sky pipeline ready: position attr %u, sky unit %u\n",
-                        sky_pipeline.position_attrib(), sky_pipeline.sky_texture_unit());
+                    emit("[ps3] sky pipeline ready: position attr %u, sky unit %u, blend units %u,%u\n",
+                        sky_pipeline.position_attrib(), sky_pipeline.sky_texture_unit(),
+                        sky_pipeline.blend_texture_unit0(), sky_pipeline.blend_texture_unit1());
 
                 ps3render::CloudPipeline cloud_pipeline;
                 bool cloud_pipeline_ok = context != nullptr && cloud_pipeline.initialize(context);
@@ -824,10 +951,39 @@ int main()
                         tree_pipeline.normal_attrib(), tree_pipeline.hemi_attrib(),
                         tree_pipeline.texture_unit(), tree_pipeline.detail_unit());
 
-                WeatherSky weather;
-                const bool weather_ok = load_weather_sky(weather);
+                WeatherSky weather_a;
+                WeatherSky weather_b;
+                bool weather_has_b = false;
+                float weather_blend = 1.0f;
+                std::string weather_time_a;
+                std::string weather_time_b;
+                std::string weather_cycle_section;
+                const bool weather_ok = load_weather_pair(weather_a, weather_b,
+                    weather_has_b, weather_blend, weather_time_a, weather_time_b,
+                    weather_cycle_section);
+                WeatherSky weather = weather_a;
+                float weather_sun_dir[3] = { 0.0f, -1.0f, 0.0f };
                 if (weather_ok)
                 {
+                    weather_sun_direction(weather_a, weather_sun_dir);
+                    if (weather_has_b)
+                    {
+                        weather = blend_weather(weather_a, weather_b, weather_blend);
+                        float sun_dir_b[3] = {};
+                        weather_sun_direction(weather_b, sun_dir_b);
+                        const float fi = 1.0f - weather_blend;
+                        for (int axis = 0; axis < 3; ++axis)
+                            weather_sun_dir[axis] = fi * weather_sun_dir[axis] +
+                                weather_blend * sun_dir_b[axis];
+                        const float sun_len = std::sqrt(weather_sun_dir[0] * weather_sun_dir[0] +
+                            weather_sun_dir[1] * weather_sun_dir[1] +
+                            weather_sun_dir[2] * weather_sun_dir[2]);
+                        if (sun_len > 1.0e-6f)
+                        {
+                            for (float& value : weather_sun_dir)
+                                value /= sun_len;
+                        }
+                    }
                     emit("[ps3] weather: %s section %s, sky_texture %s, sky_color (%.3f %.3f %.3f) "
                          "(config x0.5 old-style), sky_rotation %.1f deg\n",
                         weather.config_path.c_str(), weather.env_section.c_str(),
@@ -849,17 +1005,26 @@ int main()
                         weather.clouds_colour[0], weather.clouds_colour[1],
                         weather.clouds_colour[2], weather.clouds_colour[3],
                         weather.clouds_rotation_degrees);
+                    if (weather_has_b)
+                    {
+                        emit("[ps3] weather blend: cycle %s, %s=%s + %s=%s, weight %.2f; "
+                             "sky cubes %s / %s (%s); clouds textures %s / %s (%s)\n",
+                            weather_cycle_section.c_str(),
+                            weather_time_a.c_str(), weather_a.env_section.c_str(),
+                            weather_time_b.c_str(), weather_b.env_section.c_str(),
+                            weather_blend, weather_a.texture.c_str(),
+                            weather_b.texture.c_str(),
+                            weather_a.texture == weather_b.texture ? "same" : "distinct",
+                            weather_a.clouds_texture.empty() ? "(none)" :
+                                weather_a.clouds_texture.c_str(),
+                            weather_b.clouds_texture.empty() ? "(none)" :
+                                weather_b.clouds_texture.c_str(),
+                            weather_a.clouds_texture == weather_b.clouds_texture ?
+                                "same" : "distinct");
+                    }
                 }
                 else
                     emit("[ps3] weather: no ShoC 09:00 sky preset found in system.ltx\n");
-                const float deg_to_rad = 3.14159265f / 180.0f;
-                const float sun_pitch = weather.sun_altitude * deg_to_rad;
-                const float sun_heading = weather.sun_heading * deg_to_rad;
-                const float weather_sun_dir[3] = {
-                    -std::cos(sun_pitch) * std::sin(sun_heading),
-                    std::sin(sun_pitch),
-                    std::cos(sun_pitch) * std::cos(sun_heading),
-                };
                 ps3render::TreeBakeSettings tree_bake;
                 tree_bake.budget_bytes = 16u * 1024u * 1024u;
                 for (int axis = 0; axis < 3; ++axis)
@@ -1344,36 +1509,58 @@ int main()
                 ok = ok && textures_ok;
 
                 ps3render::Texture2D sky_cube;
-                if (weather_ok && sky_pipeline_ok && context != nullptr)
-                {
+                ps3render::Texture2D sky_cube_b;
+                bool sky_blend_ready = false;
+                auto upload_sky_cube = [&](const std::string& texture_name,
+                    ps3render::Texture2D& out_cube) -> bool {
                     std::string alias;
                     std::string path;
-                    ps3geom::texture_path_for(weather.texture, kLevelDirName, alias, path);
+                    ps3geom::texture_path_for(texture_name, kLevelDirName, alias, path);
                     std::vector<std::uint8_t> sky_bytes;
                     if (!read_fs_file(alias.c_str(), path.c_str(), sky_bytes))
                     {
-                        emit("[ps3] sky: %s is missing (%s / %s)\n", weather.texture.c_str(),
+                        emit("[ps3] sky: %s is missing (%s / %s)\n", texture_name.c_str(),
                             alias.c_str(), path.c_str());
+                        return false;
                     }
-                    else
+                    const char* sky_error = nullptr;
+                    if (!ps3render::upload_dds_texture(context, sky_bytes.data(), sky_bytes.size(),
+                            out_cube, &sky_error))
                     {
-                        const char* sky_error = nullptr;
-                        if (!ps3render::upload_dds_texture(context, sky_bytes.data(), sky_bytes.size(),
-                                sky_cube, &sky_error))
+                        emit("[ps3] sky: upload failed (%s): %s\n",
+                            sky_error != nullptr ? sky_error : "unknown", path.c_str());
+                        return false;
+                    }
+                    if (!out_cube.cubemap)
+                    {
+                        emit("[ps3] sky: %s is not a cubemap\n", path.c_str());
+                        return false;
+                    }
+                    emit("[ps3] sky: %ux%u DXT1 mips=%u pitch=%u gcm_format=%u cubemap=1\n",
+                        out_cube.width, out_cube.height, out_cube.mip_count, out_cube.pitch,
+                        out_cube.gcm_format);
+                    return true;
+                };
+                if (weather_ok && sky_pipeline_ok && context != nullptr)
+                {
+                    sky_ready = upload_sky_cube(weather.texture, sky_cube);
+                    if (sky_ready && weather_has_b)
+                    {
+                        if (weather_b.texture == weather_a.texture)
                         {
-                            emit("[ps3] sky: upload failed (%s): %s\n",
-                                sky_error != nullptr ? sky_error : "unknown", path.c_str());
-                        }
-                        else if (!sky_cube.cubemap)
-                        {
-                            emit("[ps3] sky: %s is not a cubemap\n", path.c_str());
+                            sky_cube_b = sky_cube;
+                            sky_blend_ready = true;
+                            emit("[ps3] sky blend: %s + %s (same texture), weight %.2f\n",
+                                weather_a.texture.c_str(), weather_b.texture.c_str(),
+                                weather_blend);
                         }
                         else
                         {
-                            sky_ready = true;
-                            emit("[ps3] sky: %ux%u DXT1 mips=%u pitch=%u gcm_format=%u cubemap=1\n",
-                                sky_cube.width, sky_cube.height, sky_cube.mip_count, sky_cube.pitch,
-                                sky_cube.gcm_format);
+                            const bool b_ready = upload_sky_cube(weather_b.texture, sky_cube_b);
+                            sky_blend_ready = b_ready;
+                            emit("[ps3] sky blend: %s + %s, weight %.2f -> %s\n",
+                                weather_a.texture.c_str(), weather_b.texture.c_str(),
+                                weather_blend, b_ready ? "two cubes" : "failed, single cube");
                         }
                     }
                 }
@@ -1852,8 +2039,13 @@ int main()
                         if (sky_ready)
                         {
                             sky_pipeline.begin_frame(stats.width, stats.height);
-                            sky_pipeline.draw(sky_cube, sky_forward, sky_right, sky_up, sky_colour,
-                                sky_rotation_rad);
+                            if (sky_blend_ready)
+                                sky_pipeline.draw_blended(sky_cube, sky_cube_b, sky_forward,
+                                    sky_right, sky_up, sky_colour, sky_rotation_rad,
+                                    weather_blend);
+                            else
+                                sky_pipeline.draw(sky_cube, sky_forward, sky_right, sky_up,
+                                    sky_colour, sky_rotation_rad);
                             if (clouds_ready)
                             {
                                 const float clouds_time =

@@ -599,6 +599,28 @@ by month under [`log/`](log/) and should be searched on demand.
   alpha (alpha exceeds 1/255 only above ~3.3 deg elevation, row ~36 on this
   downward-looking orbit camera), confirming the entire visible dome survives
   near clipping.
+- Proper-port two-cube sky / weather blending (`ps3/render/shaders/sky_blend.fcg`
+  -> `sky_blend_fpo`, `SkyPipeline::draw_blended()`, `ps3_rsx_sky_test` and
+  `ps3_rsx_level_test`): the R1 `sky2` rule now lerps two cube samples by the
+  environment blend weight before `sky_color * 2`; the level test parses the
+  `[weathers] default` cycle's timed descriptors, blends the 09:00 and next
+  (`10:00`) presets at weight 0.5 (mid-interval 09:30 stand-in) across
+  sky/fog/ambient/hemi/sun/clouds colours, rotations, wind and normalized sun
+  direction vectors, uploads both sky cubes and draws them blended.
+  **Hardware-verified** (2027-01-02): `ps3_rsx_sky_test` package **2,258,416 B**
+  (remote mtime `20270101234503`) checked all six blended faces at weight 0.5
+  (`0xff808000`, `0xff808080`, `0xff8080ff`) plus weight 0 and 1 endpoints,
+  **120 frames in 1,986 ms (60.4 fps)**, `PASS`; `ps3_rsx_level_test` package
+  **2,431,088 B** (snapshot `20270102-014531`, remote mtime `20270101234414`,
+  debug screenshots ON) logs `09:00:00=default_weather_09 +
+  10:00:00=default_weather_10, weight 0.50; sky cubes sky\sky_19_cube /
+  sky\sky_21_cube (distinct)`, uploads both cubes, draws blended sky in timed
+  and preflight frames, blended fog `(0.392 0.404 0.410)` x1.1 -> `(0.431 0.444 0.451)`, timed loop
+  **60 frames in 1,949 ms (30.8 fps)** with screenshot hitch, 582/967
+  draws/frame, 335,555 level tris, preflight 563/582, tree detail 267, tree
+  wind 381, readback 144/144 differ / 144 non-black, `PASS`, clean exit to XMB.
+  Cloud textures were identical (`sky\sky_oblaka`) for both presets, so
+  two-texture cloud blending remains pending.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -630,8 +652,8 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), two-cube sky weather
-  blending/cloud-texture blending, dynamic lighting/shadows and per-visual
+  full `CRenderDevice`/gameplay loop, GameModule), two-texture cloud blending,
+  dynamic lighting/shadows and per-visual
   MT2/MT11 dynamic LOD
   refinements on top of the shaded/transparent/detail level+sky+MT2-LOD+trees+
   bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
@@ -713,9 +735,9 @@ Candidate next slices (pick one, split if large):
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
-  (full sky+trees+level at 59.9 fps). Next slices are two-cube sky/weather
-  blending, per-visual MT2/MT11 dynamic LOD
-  variations (MT11 still uses its coarsest window), dynamic lighting/shadows,
+  (full sky+trees+level at 59.9 fps). Next slices are two-texture cloud
+  blending, per-visual MT11 dynamic LOD
+  windows (MT11 still uses its coarsest window), dynamic lighting/shadows,
   full `CRenderDevice` bring-up, or
   a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
   bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame

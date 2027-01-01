@@ -134,7 +134,7 @@ void put_le32(std::uint8_t* at, std::uint32_t value)
 
 // 32x32 DXT1 cubemap, six solid-colour faces in DDS face order
 // +X, -X, +Y, -Y, +Z, -Z. color1 = 0 and all indices 0 decode color0.
-std::vector<std::uint8_t> make_cube_dds()
+std::vector<std::uint8_t> make_cube_dds(const std::uint16_t face_colours[6])
 {
     constexpr u32 blocks = kWidth / 4;
     constexpr u32 face_bytes = blocks * blocks * 8;
@@ -156,14 +156,12 @@ std::vector<std::uint8_t> make_cube_dds()
     put_le32(&dds[108], 0x1008u); // COMPLEX|TEXTURE
     put_le32(&dds[112], 0x0000fe00u); // DDSCAPS2_CUBEMAP | all six faces
 
-    // +X red, -X green, +Y blue, -Y yellow, +Z magenta, -Z cyan.
-    const std::uint16_t kFaceColours[6] = { 0xf800u, 0x07e0u, 0x001fu, 0xffe0u, 0xf81fu, 0x07ffu };
     for (u32 face = 0; face < 6; ++face)
     {
         std::uint8_t* const base = &dds[128 + face * face_bytes];
         for (u32 block = 0; block < blocks * blocks; ++block)
         {
-            put_le16(base + block * 8 + 0, kFaceColours[face]);
+            put_le16(base + block * 8 + 0, face_colours[face]);
             put_le16(base + block * 8 + 2, 0);
         }
     }
@@ -253,16 +251,32 @@ int main()
                     emit("[ps3] sky pipeline init failed: %s\n",
                         pipeline.last_error() != nullptr ? pipeline.last_error() : "no context");
                 else
-                    emit("[ps3] sky pipeline ready: position attr %u, sky unit %u\n",
-                        pipeline.position_attrib(), pipeline.sky_texture_unit());
+                    emit("[ps3] sky pipeline ready: position attr %u, sky unit %u, blend units %u,%u\n",
+                        pipeline.position_attrib(), pipeline.sky_texture_unit(),
+                        pipeline.blend_texture_unit0(), pipeline.blend_texture_unit1());
 
+                // +X red, -X green, +Y blue, -Y yellow, +Z magenta, -Z cyan.
+                const std::uint16_t kFaceColours[6] =
+                    { 0xf800u, 0x07e0u, 0x001fu, 0xffe0u, 0xf81fu, 0x07ffu };
+                // Second cube swaps each primary pair, so every blended face
+                // differs from both source faces (+X green, -X red, +Y yellow,
+                // -Y blue, +Z cyan, -Z magenta).
+                const std::uint16_t kSecondFaceColours[6] =
+                    { 0x07e0u, 0xf800u, 0xffe0u, 0x001fu, 0x07ffu, 0xf81fu };
                 ps3render::Texture2D cube;
+                ps3render::Texture2D cube_b;
                 const char* cube_error = nullptr;
                 if (pipeline_ok)
                 {
-                    std::vector<std::uint8_t> dds = make_cube_dds();
+                    std::vector<std::uint8_t> dds = make_cube_dds(kFaceColours);
                     pipeline_ok = ps3render::upload_dds_texture(context, dds.data(), dds.size(),
                         cube, &cube_error);
+                    if (pipeline_ok)
+                    {
+                        std::vector<std::uint8_t> dds_b = make_cube_dds(kSecondFaceColours);
+                        pipeline_ok = ps3render::upload_dds_texture(context, dds_b.data(),
+                            dds_b.size(), cube_b, &cube_error);
+                    }
                 }
                 if (!pipeline_ok)
                     emit("[ps3] cubemap upload failed: %s\n",
@@ -273,7 +287,9 @@ int main()
                         cube.width, cube.height, cube.mip_count, cube.pitch, cube.gcm_format,
                         cube.cubemap ? 1 : 0, cube.offset);
                 ok = ok && pipeline_ok && cube.cubemap && cube.width == kWidth &&
-                    cube.height == kHeight && cube.pitch == 64 && cube.mip_count == 1;
+                    cube.height == kHeight && cube.pitch == 64 && cube.mip_count == 1 &&
+                    cube_b.cubemap && cube_b.width == kWidth && cube_b.height == kHeight &&
+                    cube_b.pitch == 64 && cube_b.mip_count == 1;
 
                 if (stats.ready && pipeline_ok && cube.width != 0 && cube.height != 0)
                 {
@@ -314,6 +330,60 @@ int main()
                         const bool match = read && colour_close(pixel, kExpected[face]);
                         emit("[ps3] sky face %s: 0x%08x, expected 0x%08x -> %s\n",
                             kFaceNames[face], pixel, kExpected[face],
+                            idle && match ? "ok" : "FAILED");
+                        ok = ok && idle && match;
+                    }
+
+                    // Two-cube blend: R1 sky2 lerp(cube0, cube1, weight).
+                    for (int face = 0; face < 6 && g_running; ++face)
+                    {
+                        for (int frame = 0; frame < 2; ++frame)
+                        {
+                            sysUtilCheckCallback();
+                            ps3RsxSetClearColor(kClearColour);
+                            GEnv.Render->Begin();
+                            GEnv.Render->Clear();
+                            pipeline.begin_frame(stats.width, stats.height);
+                            pipeline.draw_blended(cube, cube_b, kDirections[face], right, up, colour,
+                                0.0f, 0.5f);
+                            GEnv.Render->End();
+                        }
+                        const bool idle = ps3RsxWaitIdle();
+                        u32 pixel = 0;
+                        const bool read = ps3RsxReadPixel(stats.width / 2, stats.height / 2, pixel);
+                        const u32 a = kExpected[face];
+                        const u32 b = kExpected[(face ^ 1)];
+                        const u32 expected = 0xff000000u |
+                            (((((a >> 16) & 0xff) + ((b >> 16) & 0xff)) / 2) << 16) |
+                            (((((a >> 8) & 0xff) + ((b >> 8) & 0xff)) / 2) << 8) |
+                            ((((a & 0xff) + (b & 0xff)) / 2));
+                        const bool match = read && colour_close(pixel, expected);
+                        emit("[ps3] sky blend face %s: 0x%08x, expected 0x%08x -> %s\n",
+                            kFaceNames[face], pixel, expected,
+                            idle && match ? "ok" : "FAILED");
+                        ok = ok && idle && match;
+                    }
+                    // Endpoint weights: 0 = cube0 -Z cyan, 1 = cube1 -Z magenta.
+                    for (int endpoint = 0; endpoint < 2 && g_running; ++endpoint)
+                    {
+                        for (int frame = 0; frame < 2; ++frame)
+                        {
+                            sysUtilCheckCallback();
+                            ps3RsxSetClearColor(kClearColour);
+                            GEnv.Render->Begin();
+                            GEnv.Render->Clear();
+                            pipeline.begin_frame(stats.width, stats.height);
+                            pipeline.draw_blended(cube, cube_b, kDirections[5], right, up, colour,
+                                0.0f, endpoint == 0 ? 0.0f : 1.0f);
+                            GEnv.Render->End();
+                        }
+                        const bool idle = ps3RsxWaitIdle();
+                        u32 pixel = 0;
+                        const bool read = ps3RsxReadPixel(stats.width / 2, stats.height / 2, pixel);
+                        const u32 expected = endpoint == 0 ? kExpected[5] : kExpected[4];
+                        const bool match = read && colour_close(pixel, expected);
+                        emit("[ps3] sky blend weight %.0f -Z: 0x%08x, expected 0x%08x -> %s\n",
+                            (double)endpoint, pixel, expected,
                             idle && match ? "ok" : "FAILED");
                         ok = ok && idle && match;
                     }
