@@ -418,6 +418,25 @@ by month under [`log/`](log/) and should be searched on demand.
   144/144 differ from clear / 138 non-black, `PASS`, clean exit to XMB. This
   restores 60 fps headroom with the weather sky pass; still no per-visual MT0
   SSA/LOD or trees.
+- Proper-port instanced MT7/MT11 trees (`ps3/render/rsx_trees.{h,cpp}`,
+  `shaders/tree.{vcg,fcg}` -> `tree_shaders.c`): uploads unique tree models
+  (176 models / 279,266 vertices / 546,540 indices from 4,510 instances; MT11
+  coarsest OGF_SWICONTAINER window) into shared 40-byte `TreeVertex` RSX
+  buffers, emits one draw per instance with its OGF_TREEDEF2 matrix and flora
+  lighting blocks; `TreePipeline` runs the R1 flora lighting, weather fog and
+  alpha cut-out program. The test parses the weather env (ambient/hemi/sun/
+  sun_dir), resolves tree diffuse textures (51 ok / 0 missing), and culls tree
+  instances by visible sector, frustum and engine SSA (`r__ssa_discard 3.5`).
+  **Hardware-verified** (2027-01-01, snapshot `20270101-171946`, remote mtime
+  `20270101151924`, package **2,374,000 B**): tree pipeline attrs pos 0/uv 8/
+  normal 2/hemi 9/unit 0; `trees: 4510 instances, 176 models, 279266 vertices,
+  546540 indices, 1714269 tris, skipped 0`; tree culling **488/4510 instances
+  drawn (328,554 tris; sector culled 0, SSA culled 4022, frustum culled 0)**;
+  readback 144/144 differ from clear / 138 non-black; **60 frames in 1,973 ms
+  (30.4 fps)** — the added 488 tree draws/328k tris push the frame past the
+  vsync interval again (next performance slice: tree bake/run coalescing or
+  MT0 spatial culling); `PASS`, clean exit to XMB. Wind and bark detail maps
+  remain deferred.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -449,11 +468,11 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), sky weather blending/cloud
-  presets, proper-port trees, dynamic lighting/shadows and per-visual MT0
-  SSA/spatial culling on top of the shaded/transparent/detail level+sky+MT2-LOD
-  slice, full gameplay loop, physics, A-Life, scripting, and the rest of the
-  full-game subsystems.
+  full `CRenderDevice`/gameplay loop, GameModule), tree wind/bark detail and
+  tree performance tuning, sky weather blending/cloud presets, dynamic
+  lighting/shadows and per-visual MT0 SSA/spatial culling on top of the
+  shaded/transparent/detail level+sky+MT2-LOD+trees slice, full gameplay loop,
+  physics, A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -529,11 +548,12 @@ Candidate next slices (pick one, split if large):
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
-  detail-performance, sky-cube, weather-sky-level and MT2-LOD tests all pass
-  on hardware (sky+level back at 61.0 fps). Next slices are proper-port
-  trees/instanced visuals, per-visual MT0 SSA/discard or spatial culling, sky
-  rotation/cloud presets, full `CRenderDevice` bring-up, or a real PPC64
-  big-endian Lua interpreter/replacement.
+  detail-performance, sky-cube, weather-sky-level, MT2-LOD and instanced-tree
+  tests all pass on hardware (sky+level 61.0 fps without trees; full tree pass
+  30.4 fps). Next slices are tree performance tuning (bake/run coalescing or
+  MT0 spatial/SSA culling) to recover 60 fps headroom, wind/bark-detail tree
+  features, sky rotation/cloud presets, full `CRenderDevice` bring-up, or a
+  real PPC64 big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are

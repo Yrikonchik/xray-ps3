@@ -666,10 +666,12 @@ function(ps3_add_rsx_level_test)
         "${PS3_PLATFORM_DIR}/render/rsx_level.cpp"
         "${PS3_PLATFORM_DIR}/render/rsx_level_pipeline.cpp"
         "${PS3_PLATFORM_DIR}/render/rsx_sky.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_trees.cpp"
         "${PS3_PLATFORM_DIR}/render/level_material.cpp"
         "${PS3_PLATFORM_DIR}/render/shaders/basic_shaders.c"
         "${PS3_PLATFORM_DIR}/render/shaders/level_shaders.c"
         "${PS3_PLATFORM_DIR}/render/shaders/sky_shaders.c"
+        "${PS3_PLATFORM_DIR}/render/shaders/tree_shaders.c"
     )
 
     target_include_directories(ps3_rsx_level_test PRIVATE

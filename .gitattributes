@@ -7,3 +7,4 @@ ps3/demo/shaders/demo_shaders.c linguist-generated=true
 ps3/render/shaders/basic_shaders.c linguist-generated=true
 ps3/render/shaders/level_shaders.c linguist-generated=true
 ps3/render/shaders/sky_shaders.c linguist-generated=true
+ps3/render/shaders/tree_shaders.c linguist-generated=true

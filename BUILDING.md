@@ -162,7 +162,12 @@ the renderer picks their per-visual OGF_SWIDATA LOD window every frame with the
 engine `visual_lod`/`swi_window_for_lod` curve; MT0 visuals stay batched by
 vertex buffer/shader/sector. It also resolves the ShoC 09:00 weather sky preset
 (`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and draws
-its six-face sky cubemap first each frame through `rsx_sky.cpp`. The level
+its six-face sky cubemap first each frame through `rsx_sky.cpp`. MT7/MT11
+instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
+with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
+transform and flora lighting constants) and drawn through `shaders/tree.*`
+with R1 flora lighting, weather fog and alpha cut-out; per-instance sector,
+frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. The level
 pipeline has a 4-sampler detail program and a 3-sampler base program; draw
 groups whose bounds lie beyond the engine `r__dtex_range` (50 m) use the base
 program, and an untimed detail-preflight frame exercises the detail program on
