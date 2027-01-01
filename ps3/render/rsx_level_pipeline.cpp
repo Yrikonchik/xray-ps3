@@ -207,6 +207,17 @@ void LevelPipeline::begin_frame(u32 width, u32 height)
     rsxSetDepthWriteEnable(m_context, 1);
     rsxSetBlendEnable(m_context, GCM_FALSE);
     rsxSetBlendEquation(m_context, GCM_FUNC_ADD, GCM_FUNC_ADD);
+    // The sky and tree passes run before the level pass each frame and bind
+    // their own textures on the shared RSX texture units (sky cube and tree
+    // diffuse on unit 0, tree detail on unit 1 during the detail preflight).
+    // Cached unit state from the previous frame therefore cannot be trusted:
+    // a level draw asking for the neutral lightmap would skip its bind and
+    // sample whatever the other pass left on the unit (for the first MT2
+    // ground draws that is a stale lightmap / tree texture, which renders the
+    // whole batch black). Invalidate per frame; binds still coalesce within a
+    // frame.
+    for (int i = 0; i < kTextureUnitCount; ++i)
+        m_bound_valid[i] = false;
     load_active_program();
 }
 
