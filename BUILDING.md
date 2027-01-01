@@ -160,7 +160,9 @@ material blend/alpha-test rules, diffuse detail maps from `textures.ltx` and a
 back-to-front transparent pass. MT2 progressive visuals are one draw each and
 the renderer picks their per-visual OGF_SWIDATA LOD window every frame with the
 engine `visual_lod`/`swi_window_for_lod` curve; MT0 visuals stay batched by
-vertex buffer/shader/sector. It also resolves the ShoC 09:00 weather sky preset
+vertex buffer/shader/sector, but each visual keeps its index sub-range in the
+merged buffer so per-visual SSA discard and frustum culling can coalesce the
+surviving ranges into draws. It also resolves the ShoC 09:00 weather sky preset
 (`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and draws
 its six-face sky cubemap first each frame through `rsx_sky.cpp`. MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack

@@ -1516,6 +1516,8 @@ int main()
                             tree_sector_culled, tree_ssa_culled, tree_frustum_culled);
                     }
 
+                    const float level_ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
+                        (float)stats.height, 60.0f, kGeometryLod);
                     auto draw_bbox_distance = [&eye](const ps3render::LevelDraw& draw) -> float {
                         if (draw.bb_max[0] < draw.bb_min[0])
                         {
@@ -1540,7 +1542,8 @@ int main()
                     auto render_frame = [&](bool force_detail, unsigned long& submitted_out,
                         unsigned long& scissor_out, unsigned long& detail_out,
                         unsigned long long& triangles_out, unsigned long& lod_draws_out,
-                        unsigned long& lod_invalid_out) {
+                        unsigned long& lod_invalid_out, unsigned long& range_ssa_out,
+                        unsigned long& range_frustum_out) {
                         sysUtilCheckCallback();
                         ps3RsxSetClearColor(kClearColour);
                         GEnv.Render->Begin();
@@ -1605,6 +1608,8 @@ int main()
                         unsigned long detail_draws = 0;
                         unsigned long lod_draws = 0;
                         unsigned long lod_invalid = 0;
+                        unsigned long range_ssa_culled = 0;
+                        unsigned long range_frustum_culled = 0;
                         unsigned long long triangles = 0;
                         auto draw_pass = [&](const std::vector<const ps3render::LevelDraw*>& list) {
                             for (const ps3render::LevelDraw* ptr : list)
@@ -1695,6 +1700,63 @@ int main()
                                     bound_shader_detail = use_detail;
                                     have_bound_shader = true;
                                 }
+                                if (draw.range_count != 0 &&
+                                    draw.first_range + draw.range_count <= level_mesh.ranges.size())
+                                {
+                                    u32 run_start = 0;
+                                    u32 run_end = 0;
+                                    bool have_run = false;
+                                    auto flush_run = [&]() {
+                                        if (!have_run)
+                                            return;
+                                        ps3render::BasicMesh run_mesh;
+                                        run_mesh.vertex_offset = draw.vertex_offset;
+                                        run_mesh.vertex_count = draw.vertex_count;
+                                        run_mesh.vertex_stride = draw.vertex_stride;
+                                        run_mesh.index_offset = draw.index_offset + run_start * 2;
+                                        run_mesh.index_count = run_end - run_start;
+                                        pipeline.draw(run_mesh);
+                                        ++submitted;
+                                        triangles += (run_end - run_start) / 3;
+                                        have_run = false;
+                                    };
+                                    for (u32 r = 0; r < draw.range_count; ++r)
+                                    {
+                                        const ps3render::LevelRange& range =
+                                            level_mesh.ranges[draw.first_range + r];
+                                        if (range.dst_index + range.index_count > draw.index_count)
+                                            continue;
+                                        const float dx = range.sphere_center[0] - eye[0];
+                                        const float dy = range.sphere_center[1] - eye[1];
+                                        const float dz = range.sphere_center[2] - eye[2];
+                                        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                        if (ps3geom::visual_too_small(range.sphere_radius, distance,
+                                                level_ssa_screen, 3.5f))
+                                        {
+                                            ++range_ssa_culled;
+                                            flush_run();
+                                            continue;
+                                        }
+                                        if (range.sphere_radius > 0.0f &&
+                                            ps3geom::frustum_sphere_outside(view_frustum,
+                                                range.sphere_center, range.sphere_radius))
+                                        {
+                                            ++range_frustum_culled;
+                                            flush_run();
+                                            continue;
+                                        }
+                                        if (have_run && range.dst_index != run_end)
+                                            flush_run();
+                                        if (!have_run)
+                                        {
+                                            run_start = range.dst_index;
+                                            have_run = true;
+                                        }
+                                        run_end = range.dst_index + range.index_count;
+                                    }
+                                    flush_run();
+                                    continue;
+                                }
                                 u32 index_offset = draw.index_offset;
                                 u32 index_count = draw.index_count;
                                 if (draw.has_lod_windows && draw.swi_window_count > 0)
@@ -1750,6 +1812,8 @@ int main()
                         triangles_out = triangles;
                         lod_draws_out = lod_draws;
                         lod_invalid_out = lod_invalid;
+                        range_ssa_out = range_ssa_culled;
+                        range_frustum_out = range_frustum_culled;
                     };
 
                     const Uint32 start = SDL_GetTicks();
@@ -1759,22 +1823,25 @@ int main()
                     unsigned long last_detail_draws = 0;
                     unsigned long last_lod_draws = 0;
                     unsigned long last_lod_invalid = 0;
+                    unsigned long last_range_ssa = 0;
+                    unsigned long last_range_frustum = 0;
                     unsigned long long last_triangles = 0;
                     for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
                     {
                         render_frame(false, last_submitted, last_scissor_changes,
                             last_detail_draws, last_triangles, last_lod_draws,
-                            last_lod_invalid);
+                            last_lod_invalid, last_range_ssa, last_range_frustum);
                         ++frames;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
                     emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu/%lu draws/frame "
-                         "(%llu tris, MT2 LOD draws %lu, invalid %lu, detail draws %lu, "
-                         "scissor changes %lu)\n",
+                         "(%llu tris, MT2 LOD draws %lu, invalid %lu, MT0 ranges culled SSA %lu "
+                         "frustum %lu, detail draws %lu, scissor changes %lu)\n",
                         frames, elapsed,
                         elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
                         last_submitted, (unsigned long)level_mesh.draws.size(),
                         last_triangles, last_lod_draws, last_lod_invalid,
+                        last_range_ssa, last_range_frustum,
                         last_detail_draws, last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
 
@@ -1783,13 +1850,16 @@ int main()
                     unsigned long preflight_detail = 0;
                     unsigned long preflight_lod_draws = 0;
                     unsigned long preflight_lod_invalid = 0;
+                    unsigned long preflight_range_ssa = 0;
+                    unsigned long preflight_range_frustum = 0;
                     unsigned long long preflight_triangles = 0;
                     render_frame(true, preflight_submitted, preflight_scissor, preflight_detail,
-                        preflight_triangles, preflight_lod_draws, preflight_lod_invalid);
+                        preflight_triangles, preflight_lod_draws, preflight_lod_invalid,
+                        preflight_range_ssa, preflight_range_frustum);
                     emit("[ps3] detail preflight: %lu/%lu draws through the 4-sampler detail program "
-                         "(%llu tris, MT2 LOD draws %lu)\n",
+                         "(%llu tris, MT2 LOD draws %lu, MT0 ranges culled SSA %lu frustum %lu)\n",
                         preflight_detail, preflight_submitted, preflight_triangles,
-                        preflight_lod_draws);
+                        preflight_lod_draws, preflight_range_ssa, preflight_range_frustum);
 
                     const bool idle_ok = ps3RsxWaitIdle();
                     emit("[ps3] wait idle: %s\n", idle_ok ? "ok" : "failed");

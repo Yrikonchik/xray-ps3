@@ -437,6 +437,20 @@ by month under [`log/`](log/) and should be searched on demand.
   vsync interval again (next performance slice: tree bake/run coalescing or
   MT0 spatial culling); `PASS`, clean exit to XMB. Wind and bark detail maps
   remain deferred.
+- Proper-port per-visual MT0 range culling + run coalescing (`rsx_level.{h,cpp}`
+  `LevelRange`, `rsxleveltest/main.cpp`): every MT0 visual keeps its
+  index sub-range and bounding sphere inside its merged group; each frame tests
+  ranges with engine SSA discard (`r__ssa_discard 3.5`, 16:9/60-degree screen
+  LOD factor 0.75) and frustum-sphere clipping, coalesces consecutive surviving
+  ranges into one indexed draw, and logs SSA/frustum culled range counts.
+  **Hardware-verified** (2027-01-01, snapshot `20270101-173157`, remote mtime
+  `20270101153127`, package **2,377,072 B**): **60 frames in 1,015 ms
+  (59.1 fps)**, 582/967 draws/frame, **335,555 level tris/frame** (MT0 ranges
+  culled SSA 1043, frustum 175; MT2 LOD draws 363, invalid 0, scissor changes
+  30), plus the 488 tree instances / 328,554 tree tris; detail preflight
+  563/582 detail draws with the same 335,555 level tris; readback 144/144
+  differ from clear / 138 non-black, `PASS`, clean exit to XMB. This restores
+  60 fps headroom with sky+trees+level.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -468,11 +482,11 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), tree wind/bark detail and
-  tree performance tuning, sky weather blending/cloud presets, dynamic
-  lighting/shadows and per-visual MT0 SSA/spatial culling on top of the
-  shaded/transparent/detail level+sky+MT2-LOD+trees slice, full gameplay loop,
-  physics, A-Life, scripting, and the rest of the full-game subsystems.
+  full `CRenderDevice`/gameplay loop, GameModule), tree wind/bark detail,
+  sky weather blending/cloud presets, dynamic lighting/shadows and per-visual
+  MT2/MT11 dynamic LOD refinements on top of the shaded/transparent/detail
+  level+sky+MT2-LOD+trees+MT0-culling slice, full gameplay loop, physics,
+  A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -548,11 +562,11 @@ Candidate next slices (pick one, split if large):
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
-  detail-performance, sky-cube, weather-sky-level, MT2-LOD and instanced-tree
-  tests all pass on hardware (sky+level 61.0 fps without trees; full tree pass
-  30.4 fps). Next slices are tree performance tuning (bake/run coalescing or
-  MT0 spatial/SSA culling) to recover 60 fps headroom, wind/bark-detail tree
-  features, sky rotation/cloud presets, full `CRenderDevice` bring-up, or a
+  detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree and
+  MT0-range-culling tests all pass on hardware (full sky+trees+level back at
+  59.1 fps). Next slices are tree wind/bark-detail features or static bake/run
+  coalescing, sky rotation/cloud presets, per-visual MT2/MT11 dynamic LOD
+  variations, dynamic lighting/shadows, full `CRenderDevice` bring-up, or a
   real PPC64 big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
