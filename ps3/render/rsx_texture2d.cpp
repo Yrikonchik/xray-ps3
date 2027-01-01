@@ -52,8 +52,6 @@ bool upload_dds_texture(gcmContextData* context, const std::uint8_t* data, std::
     const char* reason = nullptr;
     if (!ps3tex::parse_header(data, size, header, &reason))
         return fail(error, reason != nullptr ? reason : "DDS header parse failed");
-    if (header.cubemap)
-        return fail(error, "cubemap DDS upload is not implemented yet");
 
     const ps3tex::RsxFormat format = ps3tex::rsx_format(header.format);
     const u8 gcm_format = gcm_texture_format(format);
@@ -77,6 +75,14 @@ bool upload_dds_texture(gcmContextData* context, const std::uint8_t* data, std::
         header = level0;
     }
 
+    // RSX cubemap faces are 128-byte aligned (GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET,
+    // gcm_sys.h). ps3tex::chain_layout packs faces tightly, which satisfies
+    // this for the game's power-of-two sky cubes; reject an unaligned cube
+    // instead of letting the hardware address the wrong face offset.
+    if (header.cubemap && layout.face_count == 6 &&
+        (layout.face_size % GCM_TEXTURE_CUBEMAP_ALIGN_OFFSET) != 0)
+        return fail(error, "cubemap face size is not 128-byte aligned");
+
     std::vector<std::uint8_t> staging(layout.dds_total);
     std::memcpy(staging.data(), data + header.data_offset, layout.dds_total);
 
@@ -99,7 +105,7 @@ bool upload_dds_texture(gcmContextData* context, const std::uint8_t* data, std::
     texture.mip_count = static_cast<u16>(layout.level_count);
     texture.max_lod = texture.mip_count > 0 ? static_cast<u16>(texture.mip_count - 1) : 0;
     texture.gcm_format = gcm_format;
-    texture.cubemap = false;
+    texture.cubemap = header.cubemap;
     if (rsxAddressToOffset(memory, &texture.offset) != 0)
         return fail(error, "rsxAddressToOffset failed for DDS texture");
 

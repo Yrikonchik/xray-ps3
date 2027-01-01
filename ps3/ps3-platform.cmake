@@ -593,6 +593,62 @@ function(ps3_add_rsx_dds_test)
     ps3_package_executable(ps3_rsx_dds_test "xrEngine RSX DDS test" "RSXDDS001")
 endfunction()
 
+# --- RSX sky cubemap test ---------------------------------------------------
+# Uploads a synthetic 32x32 DXT1 six-face cubemap through rsx_texture2d.cpp,
+# draws it through the R1 sky program (rsx_sky.cpp) and checks the centre pixel
+# for each of the six world-axis directions, then times 120 frames.
+function(ps3_add_rsx_sky_test)
+    if (NOT TARGET xrEngine OR NOT TARGET xrScriptEngine)
+        return()
+    endif()
+
+    add_executable(ps3_rsx_sky_test
+        "${PS3_PLATFORM_DIR}/rsxskytest/main.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_renderer.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_texture2d.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_sky.cpp"
+        "${PS3_PLATFORM_DIR}/render/shaders/sky_shaders.c"
+    )
+
+    target_include_directories(ps3_rsx_sky_test PRIVATE
+        "${PS3_PLATFORM_DIR}/render"
+        "${PS3_PLATFORM_DIR}/tex"
+        "${XRAY_SOURCE_DIR}/src/xrEngine"
+        "${XRAY_SOURCE_DIR}/src"
+        "${XRAY_SOURCE_DIR}/src/xrCore"
+        "${XRAY_SOURCE_DIR}/Externals/imgui"
+        "${XRAY_SOURCE_DIR}/Externals/OpenAutomate/inc"
+        "${XRAY_SOURCE_DIR}/Externals/tracy/public"
+    )
+
+    target_link_libraries(ps3_rsx_sky_test PRIVATE
+        xrEngine
+        xrScriptEngine
+        xrMiscMath
+        xrCore
+        ps3audio
+        ps3tex
+        Ogg::Ogg
+        Vorbis::Vorbis
+        Vorbis::VorbisFile
+        Theora::Theora
+        ps3sdl
+        ps3compat
+        ps3lzo
+        audio
+        rsx
+        gcm_sys
+        sysutil
+        io
+        lv2
+        rt
+        m
+        pthread
+    )
+
+    ps3_package_executable(ps3_rsx_sky_test "xrEngine RSX sky cube test" "RSXSKY001")
+endfunction()
+
 # --- RSX level-geometry slice test -----------------------------------------
 # Loads l01_escape level/geometry through xrCore, uploads every buffer with
 # ps3/render/rsx_level.cpp, uploads diffuse DDS textures and renders the world
@@ -890,6 +946,7 @@ cmake_language(DEFER CALL ps3_add_renderer_test)
 cmake_language(DEFER CALL ps3_add_rsx_renderer_test)
 cmake_language(DEFER CALL ps3_add_rsx_geom_test)
 cmake_language(DEFER CALL ps3_add_rsx_dds_test)
+cmake_language(DEFER CALL ps3_add_rsx_sky_test)
 cmake_language(DEFER CALL ps3_add_rsx_level_test)
 cmake_language(DEFER CALL ps3_add_sdl_test)
 cmake_language(DEFER CALL ps3_add_rsx_clear_test)

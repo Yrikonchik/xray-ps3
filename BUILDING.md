@@ -122,7 +122,7 @@ pkg -l openxray/bin/ppc64/Release/ps3_demo.pkg | grep EBOOT
 Other targets built by the same configuration:
 `ps3_xrcore_link_test`, `ps3_engine_link_test`, `ps3_input_test`,
 `ps3_renderer_test`, `ps3_rsx_renderer_test`, `ps3_rsx_geom_test`,
-`ps3_rsx_dds_test`, `ps3_rsx_level_test`, `ps3_sdl_test`,
+`ps3_rsx_dds_test`, `ps3_rsx_sky_test`, `ps3_rsx_level_test`, `ps3_sdl_test`,
 `ps3_rsx_clear_test`, `ps3_fs_test`, `ps3_geom_test`,
 `ps3_tex_test`, `ps3_audio_test`, `ps3_audio_mix_test`, `ps3_sound_test`.
 `ps3_input_test` links the real xrEngine `CInput` object path with the PS3 SDL
@@ -147,6 +147,11 @@ pixels (log: `/dev_hdd0/tmp/ps3_rsx_geom_test.log`).
 synthetic two-level DXT1 DDS (plus a truncated-chain level-0 fallback), draws
 the basic quad for 120 frames and checks five readback pixels (log:
 `/dev_hdd0/tmp/ps3_rsx_dds_test.log`).
+`ps3_rsx_sky_test` exercises cubemap DDS upload and the proper-port R1 sky
+pass (`rsx_texture2d.cpp`, `rsx_sky.cpp`, `shaders/sky.*`): uploads a synthetic
+32x32 DXT1 six-face cubemap, checks the centre pixel for each of the six world
+axes, then renders 120 frames at 1280x720 (log:
+`/dev_hdd0/tmp/ps3_rsx_sky_test.log`).
 `ps3_rsx_level_test` loads `l01_escape` `level`/`level.geom` through xrCore,
 uploads all buffers with `ps3/render/rsx_level.cpp`, uploads diffuse + sun/hemi
 lightmap DDS textures, portal-culls/scissors the MT0/MT2 visuals and draws them

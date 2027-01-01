@@ -1,0 +1,26 @@
+// Original PS3 sky fragment program: R1 sky2 rule for one cubemap, with the
+// X-Ray skybox half-box projection. The view ray is intersected with the unit
+// half box; the upper wall (y >= -0.01) carries the full cube-face vertical
+// range, the lower strip maps to the bottom band. The result is
+// sky_color * texCUBE(skyMap, skyDirection) * 2.
+
+void main
+(
+	float3 direction : TEXCOORD0,
+
+	uniform samplerCUBE skyMap,
+	uniform float3 sky_color,
+
+	out float4 oColor
+)
+{
+	float ma = max(abs(direction.x), max(abs(direction.y), abs(direction.z)));
+	float3 p = direction / ma;
+	float gy = p.y;
+	float mapY = (gy < -0.01f)
+		? -1.01f + (gy + 1.0f) * (0.01f / 0.99f)
+		: -1.0f + (gy + 0.01f) * (2.0f / 1.01f);
+	float3 skyDirection = float3(p.x, mapY, p.z);
+	float3 sky = texCUBE(skyMap, skyDirection) * sky_color * 2.0f;
+	oColor = float4(sky, 1.0f);
+}
