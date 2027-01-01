@@ -148,9 +148,10 @@ synthetic two-level DXT1 DDS (plus a truncated-chain level-0 fallback), draws
 the basic quad for 120 frames and checks five readback pixels (log:
 `/dev_hdd0/tmp/ps3_rsx_dds_test.log`).
 `ps3_rsx_level_test` loads `l01_escape` `level`/`level.geom` through xrCore,
-uploads all buffers with `ps3/render/rsx_level.cpp`, uploads the diffuse DDS
-textures and draws the MT0/MT2 visuals for 60 frames, checking a 16x9 readback
-grid (log: `/dev_hdd0/tmp/ps3_rsx_level_test.log`).
+uploads all buffers with `ps3/render/rsx_level.cpp`, uploads diffuse + sun/hemi
+lightmap DDS textures, portal-culls/scissors the MT0/MT2 visuals and draws them
+with the R1-style level+fog program (`rsx_level_pipeline.cpp`) for 60 frames,
+checking a 16x9 readback grid (log: `/dev_hdd0/tmp/ps3_rsx_level_test.log`).
 `ps3_sdl_test` exercises the PS3 SDL event queue/gamecontroller, keyboard and
 mouse backend over `ioPad`/`ioKb`/`ioMouse`, display-mode queries and window
 state events for 10 s (logs to `/dev_hdd0/tmp/ps3_sdl_test.log`); the SDL stub

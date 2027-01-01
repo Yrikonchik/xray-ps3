@@ -1,8 +1,8 @@
 #!/bin/sh
 # Regenerate the shared RSX shader blobs on master (ps3/render/shaders).
 #
-# The build does not need the Cg toolkit: ps3/render/shaders/basic_shaders.c
-# holds the compiled microcode and CMake compiles it like any other C file.
+# The build does not need the Cg toolkit: ps3/render/shaders/*_shaders.c hold
+# the compiled microcode and CMake compiles them like any other C file.
 # This script is only run when a .vcg / .fcg source changes, on a machine that
 # has cgcomp (ps3dev) and NVIDIA's libCg.
 #
@@ -17,7 +17,8 @@
 #       tools/ps3-render-shaders.sh
 #
 # Output (committed):
-#   ps3/render/shaders/basic_shaders.c   the microcode as aligned C arrays
+#   ps3/render/shaders/basic_shaders.c   the basic program arrays
+#   ps3/render/shaders/level_shaders.c   the level program arrays
 # and the intermediate .vpo/.fpo files are left beside the sources for
 # inspection (they are gitignored).
 
@@ -45,6 +46,8 @@ cgcomp_run() {
 cd "$shaders"
 cgcomp_run -v basic.vcg basic_vpo.vpo
 cgcomp_run -f basic.fcg basic_fpo.fpo
+cgcomp_run -v level.vcg level_vpo.vpo
+cgcomp_run -f level.fcg level_fpo.fpo
 
 python3 - <<'PY'
 import os
@@ -69,7 +72,11 @@ with open("basic_shaders.c", "w") as out:
     out.write(emit("basic_vpo", "basic_vpo.vpo"))
     out.write(emit("basic_fpo", "basic_fpo.fpo"))
 
-print("basic_shaders.c written")
+with open("level_shaders.c", "w") as out:
+    out.write(emit("level_vpo", "level_vpo.vpo"))
+    out.write(emit("level_fpo", "level_fpo.fpo"))
+
+print("basic_shaders.c and level_shaders.c written")
 PY
 
-ls -l basic_shaders.c basic_vpo.vpo basic_fpo.fpo
+ls -l basic_shaders.c basic_vpo.vpo basic_fpo.fpo level_shaders.c level_vpo.vpo level_fpo.fpo

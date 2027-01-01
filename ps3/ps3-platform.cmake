@@ -608,7 +608,9 @@ function(ps3_add_rsx_level_test)
         "${PS3_PLATFORM_DIR}/render/rsx_pipeline.cpp"
         "${PS3_PLATFORM_DIR}/render/rsx_texture2d.cpp"
         "${PS3_PLATFORM_DIR}/render/rsx_level.cpp"
+        "${PS3_PLATFORM_DIR}/render/rsx_level_pipeline.cpp"
         "${PS3_PLATFORM_DIR}/render/shaders/basic_shaders.c"
+        "${PS3_PLATFORM_DIR}/render/shaders/level_shaders.c"
     )
 
     target_include_directories(ps3_rsx_level_test PRIVATE
