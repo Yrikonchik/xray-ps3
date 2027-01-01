@@ -23,6 +23,7 @@
 #include <rsx/rsx.h>
 
 #include "level_format.h"
+#include "portal_graph.h"
 
 #include <cstdint>
 #include <string>
@@ -45,6 +46,9 @@ struct LevelDraw
     u32 index_count = 0;
     u16 shader_id = 0;
     u8 type = 0;
+    // First owning sector from SectorScene, or kNoSectorVisual for a group
+    // that is not reachable from any sector root (always kept visible).
+    u32 sector = ps3geom::kNoSectorVisual;
     float sphere_center[3] = {};
     float sphere_radius = 0.0f;
 };
@@ -59,15 +63,20 @@ struct LevelMesh
     u64 total_triangles = 0;
     u32 source_index_buffers = 0;
     u32 source_draws = 0;
+    u32 unmapped_source_visuals = 0;
     u32 skipped_draws = 0;
 };
 
 // Reads/repacks/uploads every geometry buffer and builds the merged MT0/MT2
 // draw list. `source` must be the level.geom Reader that produced `geometry`.
-// Returns false with a reason in *error when a buffer cannot be read,
+// When `scene` is supplied, visuals are grouped by (vertex buffer, shader,
+// sector) so the renderer can skip draws belonging to invisible sectors; a
+// visual not mapped to any sector is grouped under kNoSectorVisual and kept
+// visible. Returns false with a reason in *error when a buffer cannot be read,
 // converted or uploaded, or when no drawable visual remains.
 bool upload_level_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geometry,
-    const ps3geom::Level& level, LevelMesh& out, std::string* error = nullptr);
+    const ps3geom::Level& level, LevelMesh& out, std::string* error = nullptr,
+    const ps3geom::SectorScene* scene = nullptr);
 } // namespace ps3render
 
 #endif // PS3_RENDER_RSX_LEVEL_H

@@ -302,8 +302,18 @@ by month under [`log/`](log/) and should be searched on demand.
   69/69 portals, 24 sectors, 1 component, 0 warnings; sector scene 7,782 leaf
   entries / 7,782 unique visuals, 0 cycles, 0 bad children, 6 ms; camera eye
   nearest sector 23 at 511.6 m, traversal **41 portals, 19/24 visible
-  sectors, 42 scissors, 0 invalid**, render unchanged (60 frames in 1,015 ms /
-  59.1 fps, 370 draws/frame, readback PASS). Not yet used to cull draws.
+  sectors, 42 scissors, 0 invalid**.
+- Portal-sector draw culling + scissors (`rsx_level` groups by vertex
+  buffer/shader/sector; `rsx_pipeline::set_scissor`): `ps3_rsx_level_test`
+  (package **2,332,272 B**) filters draws by visible sectors, merges per-sector
+  scissors into pixel rects and applies the RSX scissor, plus bounding-sphere
+  frustum culling on merged groups. **Hardware-verified** (2027-01-01, snapshot
+  `20270101-031303`): 10 source IBs -> 612 merged IBs/draws (0 skipped, 0
+  unmapped), 19 scissor rects, **502/612 draws/frame** submitted (sector culled
+  110, scissor culled 0, frustum culled 0, 19 scissor changes), **60 frames in
+  1,004 ms (59.8 fps)**, readback unchanged 75/144 differ from clear / 144
+  non-black, `PASS`, clean exit to XMB. Merged-group bboxes are too coarse for
+  frustum culling to remove draws yet; finer culling is a later slice.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -336,9 +346,9 @@ by month under [`log/`](log/) and should be searched on demand.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
   full `CRenderDevice`/gameplay loop, GameModule), proper-port lighting/fog/
-  sky/trees/transparency/portal visibility and merged draw batching on top of
-  the level-geometry slice, full gameplay loop, physics, A-Life, scripting,
-  and the rest of the full-game subsystems.
+  sky/trees/transparency and finer per-visual culling/LOD windows on top of
+  the level-geometry/portal-culling slice, full gameplay loop, physics,
+  A-Life, scripting, and the rest of the full-game subsystems.
 
 ## Build and test quick reference
 
@@ -413,10 +423,10 @@ Candidate next slices (pick one, split if large):
    hardware (CInput callbacks work end to end with the PS3 pad, ioKb keyboard,
    ioMouse mouse and text-input paths), and the headless, real RSX
    renderer-module, RSX geometry/shader, DDS texture-upload, level-geometry
-   and portal/sector-scene tests all pass on hardware. Next slices are using
-   the visible-sector set/scissors to cull draws and batch per sector,
-   proper-port level shading/fog/trees/transparency, full `CRenderDevice`
-   bring-up, or a real PPC64 big-endian Lua interpreter/replacement.
+   portal/sector-scene and portal-culled level tests all pass on hardware.
+   Next slices are proper-port level shading/fog/trees/transparency, finer
+   per-visual culling/LOD windows, full `CRenderDevice` bring-up, or a real
+   PPC64 big-endian Lua interpreter/replacement.
 2. Continue shared demo-independent engine work: the sector/portal graph and
    traversal core (including portal scissors) is implemented, host-tested and
    hardware-verified on `l01_escape` by `ps3_geom_test`; next steps are
