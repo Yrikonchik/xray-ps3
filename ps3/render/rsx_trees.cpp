@@ -58,7 +58,12 @@ struct TreeModel
     u32 v_count = 0;
     u32 ib_index = 0;
     u32 i_base = 0;
-    u32 index_count = 0;
+    u32 index_count = 0; // full model range uploaded for dynamic LOD
+    u32 bake_offset = 0; // coarsest window offset for the static bake
+    u32 bake_count = 0;  // coarsest window index count for the static bake
+    bool has_lod_windows = false;
+    u32 swi_first_window = 0;
+    u32 swi_window_count = 0;
     u32 dst_vertex = 0;
     u32 dst_index = 0;
 };
@@ -168,6 +173,7 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
     out = {};
     if (error != nullptr)
         error->clear();
+    out.swi_windows = geometry.swi_windows;
 
     struct PendingDraw
     {
@@ -213,8 +219,12 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
             continue;
         }
 
-        u32 range_offset = 0;
-        u32 range_count = visual.i_count;
+        const u32 range_count = visual.i_count;
+        bool has_lod_windows = false;
+        u32 swi_first_window = 0;
+        u32 swi_window_count = 0;
+        u32 bake_offset = 0;
+        u32 bake_count = range_count;
         if (visual.type == 11)
         {
             if (!visual.has_swi_id || visual.swi_id >= geometry.swis.size())
@@ -229,17 +239,19 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
                 ++out.skipped;
                 continue;
             }
-            // Coarsest window; per-instance MT11 LOD selection is a later slice.
-            const ps3geom::SwiWindow& window =
+            const ps3geom::SwiWindow& coarse =
                 geometry.swi_windows[item.first_window + item.window_count - 1];
-            range_offset = window.offset;
-            range_count = static_cast<u32>(window.num_tris) * 3;
-            if (range_count == 0 ||
-                std::uint64_t(range_offset) + range_count > visual.i_count)
+            bake_offset = coarse.offset;
+            bake_count = static_cast<u32>(coarse.num_tris) * 3;
+            if (bake_count == 0 ||
+                std::uint64_t(bake_offset) + bake_count > visual.i_count)
             {
                 ++out.skipped;
                 continue;
             }
+            has_lod_windows = true;
+            swi_first_window = item.first_window;
+            swi_window_count = item.window_count;
         }
         if ((range_count % 3) != 0)
         {
@@ -247,7 +259,7 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
             continue;
         }
 
-        const u32 absolute_i_base = visual.i_base + range_offset;
+        const u32 absolute_i_base = visual.i_base;
         const std::tuple<u32, u32, u32, u32, u32> key(visual.vb_index, visual.v_base,
             visual.ib_index, absolute_i_base, range_count);
         std::size_t model_index = 0;
@@ -262,6 +274,11 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
             model.ib_index = visual.ib_index;
             model.i_base = absolute_i_base;
             model.index_count = range_count;
+            model.bake_offset = bake_offset;
+            model.bake_count = bake_count;
+            model.has_lod_windows = has_lod_windows;
+            model.swi_first_window = swi_first_window;
+            model.swi_window_count = swi_window_count;
             model.dst_vertex = total_vertices;
             model.dst_index = total_indices;
             if (std::uint64_t(total_vertices) + visual.v_count > 0xffffffffu ||
@@ -269,6 +286,8 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
                 return fail(error, "tree model buffers exceed 32-bit offsets");
             total_vertices += visual.v_count;
             total_indices += range_count;
+            if (has_lod_windows)
+                ++out.lod_models;
             model_lookup.emplace(key, model_index);
             models.push_back(model);
         }
@@ -405,9 +424,9 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
         for (std::size_t m = 0; m < models.size(); ++m)
         {
             const TreeModel& model = models[m];
-            const u16* const indices = index_cpu.data() + model.dst_index;
+            const u16* const indices = index_cpu.data() + model.dst_index + model.bake_offset;
             u32 largest = 0;
-            for (u32 i = 0; i < model.index_count; ++i)
+            for (u32 i = 0; i < model.bake_count; ++i)
                 if (indices[i] > largest)
                     largest = indices[i];
             compact_v[m] = largest + 1;
@@ -457,7 +476,7 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
             const TreeModel& model = models[group.model];
             group.vertex_bytes = std::uint64_t(group.instances.size()) * compact_v[group.model] *
                 kBakedTreeVertexStride;
-            group.index_bytes = std::uint64_t(group.instances.size()) * model.index_count *
+            group.index_bytes = std::uint64_t(group.instances.size()) * model.bake_count *
                 sizeof(u16);
             if (group.vertex_bytes > bake->budget_bytes)
                 continue;
@@ -505,7 +524,8 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
             const ps3geom::TreeVertex* const model_vertices =
                 reinterpret_cast<const ps3geom::TreeVertex*>(vertex_cpu.data() +
                     std::size_t(model.dst_vertex) * ps3geom::kTreeVertexStride);
-            const u16* const model_indices = index_cpu.data() + model.dst_index;
+            const u16* const model_indices =
+                index_cpu.data() + model.dst_index + model.bake_offset;
             BakedTreeGroup group;
             group.shader_id = candidate.shader_id;
             group.sector = candidate.sector;
@@ -529,7 +549,7 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
                             draw.raw_bias, *bake, baked_vertices[vertex_start + v]);
 
                     const std::size_t index_start = baked_indices.size();
-                    for (u32 k = 0; k < model.index_count; ++k)
+                    for (u32 k = 0; k < model.bake_count; ++k)
                         baked_indices.push_back(static_cast<u16>(model_indices[k] +
                             local_vertex_base));
 
@@ -539,11 +559,11 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
                     instance.sphere_radius = draw.sphere_radius;
                     instance.vertex_offset = chunk_vertex_base * kBakedTreeVertexStride;
                     instance.index_offset = static_cast<u32>(index_start * sizeof(u16));
-                    instance.index_count = model.index_count;
+                    instance.index_count = model.bake_count;
                     group.instances.push_back(instance);
                     baked_pending[instances[chunk_start + i]] = true;
                     ++out.baked_instances;
-                    out.baked_triangles += model.index_count / 3;
+                    out.baked_triangles += model.bake_count / 3;
                 }
                 chunk_start += chunk_count;
             }
@@ -623,8 +643,11 @@ bool upload_tree_geometry(ps3geom::Reader& source, const ps3geom::Geometry& geom
         std::memcpy(draw.raw_bias, pending_draw.raw_bias, sizeof(draw.raw_bias));
         std::memcpy(draw.sphere_center, pending_draw.sphere_center, sizeof(draw.sphere_center));
         draw.sphere_radius = pending_draw.sphere_radius;
+        draw.has_lod_windows = model.has_lod_windows;
+        draw.swi_first_window = model.swi_first_window;
+        draw.swi_window_count = model.swi_window_count;
         out.draws.push_back(draw);
-        out.total_triangles += draw.index_count / 3;
+        out.total_triangles += model.bake_count / 3;
     }
     return true;
 }
@@ -1060,7 +1083,13 @@ void TreePipeline::draw_baked_run(u32 vertex_offset, u32 index_offset, u32 index
 
 void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail)
 {
-    if (!m_ready || tree.index_count == 0 || tree.vertex_count == 0)
+    draw(tree, diffuse, detail, tree.index_offset, tree.index_count);
+}
+
+void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Texture2D& detail,
+    u32 index_offset, u32 index_count)
+{
+    if (!m_ready || index_count == 0 || tree.vertex_count == 0)
         return;
     if (diffuse.width == 0 || diffuse.height == 0 || diffuse.pitch == 0)
         return;
@@ -1122,7 +1151,7 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Te
         rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_active->frac_attrib), 0,
             tree.vertex_offset + 36, ps3geom::kTreeVertexStride, 1, GCM_VERTEX_DATA_TYPE_F32,
             GCM_LOCATION_RSX);
-    rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, tree.index_offset, tree.index_count,
+    rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, index_offset, index_count,
         GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
 }
 } // namespace ps3render

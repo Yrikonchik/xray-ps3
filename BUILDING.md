@@ -178,10 +178,11 @@ after the sky cube; the level test scales the engine `(10, 0.4, 10)` dome 20x
 (`dome_scale`) so its 8 m top clears the test's 5 m near plane (see
 `CURRENT.md`). MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
-with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
-transform and flora lighting constants) and drawn through `shaders/tree.*`
-with R1 flora lighting, weather fog and alpha cut-out; per-instance sector,
-frustum and engine SSA (`r__ssa_discard 3.5`) culling is applied. A static bake
+with `repack_tree_vertices`, full shared model indices with per-instance MT11
+`fsL_SWIS` LOD-window selection, per-instance OGF_TREEDEF2 transform and flora
+lighting constants) and drawn through `shaders/tree.*` with R1 flora lighting,
+weather fog and alpha cut-out; per-instance sector, frustum and engine SSA
+(`r__ssa_discard 3.5`) culling is applied. A static bake
 (`TreeBakeSettings`, 16 MiB vertex budget) pre-transforms repeated small tree
 models into world-space 32-byte `BakedTreeVertex` chunks with precomputed R1
 flora lighting and Morton-ordered instances, drawn through `tree_baked.vcg` by
