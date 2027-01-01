@@ -73,6 +73,10 @@ const char* const kMinimalFsGameLtx =
 constexpr u32 kFrameCount = 60;
 constexpr u32 kClearColour = 0x00ff00ff;
 constexpr float kAlphaTestRef = 0.5f;
+constexpr const char* kTerrainDetailBase = "terrain\\terrain_escape";
+constexpr const char* kTerrainDetailTexture = "detail\\detail_grnd_grass";
+constexpr float kTerrainDetailScale = 144.0f;
+constexpr float kDetailRangeFactor = 0.8f;
 
 std::FILE* g_log = nullptr;
 bool g_running = true;
@@ -303,6 +307,7 @@ struct ShaderTextures
     ps3render::Texture2D diffuse;
     ps3render::Texture2D sun;
     ps3render::Texture2D hemi;
+    ps3render::Texture2D detail;
 };
 } // namespace
 
@@ -376,10 +381,10 @@ int main()
                         pipeline.last_error() != nullptr ? pipeline.last_error() : "no context");
                 else
                     emit("[ps3] pipeline ready: position attr %u, texcoord attr %u, lightmap attr %u; "
-                         "units diffuse %u, sun %u, hemi %u\n",
+                         "units diffuse %u, sun %u, hemi %u, detail %u\n",
                         pipeline.position_attrib(), pipeline.texcoord_attrib(),
                         pipeline.lightmap_attrib(), pipeline.diffuse_unit(), pipeline.sun_unit(),
-                        pipeline.hemi_unit());
+                        pipeline.hemi_unit(), pipeline.detail_unit());
 
                 std::string geom_name;
                 std::string level_name;
@@ -458,6 +463,37 @@ int main()
                             (unsigned long)level.sectors.size());
                         level_ok = parsed;
                     }
+                }
+                std::map<std::string, ps3geom::DetailAssociation> detail_associations;
+                if (level_ok)
+                {
+                    std::vector<std::uint8_t> ltx;
+                    std::string ltx_error;
+                    const bool ltx_found = read_fs_file("$game_textures$", "textures.ltx", ltx);
+                    bool ltx_parsed = false;
+                    if (ltx_found)
+                    {
+                        ltx_parsed = ps3geom::parse_detail_associations(
+                            reinterpret_cast<const char*>(ltx.data()), ltx.size(),
+                            detail_associations, &ltx_error);
+                        if (!ltx_parsed)
+                            emit("[ps3] detail: textures.ltx parse failed (%s)\n", ltx_error.c_str());
+                    }
+                    else
+                    {
+                        emit("[ps3] detail: $game_textures$/textures.ltx is missing\n");
+                    }
+                    const std::string terrain_key =
+                        ps3geom::normalize_texture_name(kTerrainDetailBase);
+                    if (detail_associations.find(terrain_key) == detail_associations.end())
+                    {
+                        ps3geom::DetailAssociation fallback;
+                        fallback.detail = ps3geom::normalize_texture_name(kTerrainDetailTexture);
+                        fallback.scale = kTerrainDetailScale;
+                        detail_associations[terrain_key] = fallback;
+                    }
+                    emit("[ps3] detail: textures.ltx %s, %lu diffuse associations\n",
+                        ltx_parsed ? "parsed" : "fallback", (unsigned long)detail_associations.size());
                 }
                 if (level_ok)
                 {
@@ -546,6 +582,11 @@ int main()
                 unsigned long hemi_ok = 0;
                 unsigned long hemi_missing = 0;
                 unsigned long neutral_lightmap_entries = 0;
+                unsigned long detail_entries = 0;
+                unsigned long detail_ok = 0;
+                unsigned long detail_missing = 0;
+                std::vector<float> shader_detail_scale(level.shaders.size(), 1.0f);
+                std::vector<bool> shader_has_detail(level.shaders.size(), false);
                 bool textures_ok = level_ok;
                 if (level_ok)
                 {
@@ -675,6 +716,25 @@ int main()
                                 ++neutral_lightmap_entries;
                             textures.hemi = neutral_texture;
                         }
+                        textures.detail = neutral_texture;
+                        const std::string base_key =
+                            ps3geom::normalize_texture_name(diffuse_name);
+                        const auto association = detail_associations.find(base_key);
+                        if (association != detail_associations.end())
+                        {
+                            ++detail_entries;
+                            if (resolve(association->second.detail, textures.detail))
+                            {
+                                shader_detail_scale[draw.shader_id] = association->second.scale;
+                                shader_has_detail[draw.shader_id] = true;
+                                ++detail_ok;
+                            }
+                            else
+                            {
+                                textures.detail = neutral_texture;
+                                ++detail_missing;
+                            }
+                        }
                         shader_textures[draw.shader_id] = textures;
                     }
                     unsigned long unique_loaded = 0;
@@ -683,9 +743,9 @@ int main()
                             ++unique_loaded;
                     emit("[ps3] level textures: %lu unique DDS uploaded; diffuse %lu ok / %lu missing, "
                          "sun %lu ok / %lu missing, hemi %lu ok / %lu missing, %lu neutral lightmap slots, "
-                         "%lu ms\n",
+                         "detail %lu ok / %lu missing of %lu associated entries, %lu ms\n",
                         unique_loaded, diffuse_ok, diffuse_missing, sun_ok, sun_missing, hemi_ok,
-                        hemi_missing, neutral_lightmap_entries,
+                        hemi_missing, neutral_lightmap_entries, detail_ok, detail_missing, detail_entries,
                         (unsigned long)(SDL_GetTicks() - tex_start));
                     textures_ok = diffuse_ok > 0;
                 }
@@ -779,6 +839,11 @@ int main()
                     const float fog_colour[4] = { 0.45f, 0.50f, 0.55f, 1.0f };
                     emit("[ps3] fog: near %.1f m, far %.1f m, colour (%.2f %.2f %.2f)\n",
                         fog_near, fog_far, fog_colour[0], fog_colour[1], fog_colour[2]);
+                    const float eye_position[4] = { eye[0], eye[1], eye[2], 1.0f };
+                    const float detail_range = extent * kDetailRangeFactor;
+                    const float detail_inv_range = 1.0f / detail_range;
+                    emit("[ps3] detail: %lu entries enabled, range %.1f m (%.1f x extent)\n",
+                        detail_ok, detail_range, kDetailRangeFactor);
 
                     if (portal_scene_ok && !sector_scene.sector_bounds.empty())
                     {
@@ -1040,7 +1105,19 @@ int main()
                                         textures.sun = neutral_texture;
                                     if (textures.hemi.width == 0)
                                         textures.hemi = neutral_texture;
-                                    pipeline.bind_textures(textures.diffuse, textures.sun, textures.hemi);
+                                    if (textures.detail.width == 0)
+                                        textures.detail = neutral_texture;
+                                    pipeline.bind_textures(textures.diffuse, textures.sun, textures.hemi,
+                                        textures.detail);
+                                    const bool has_detail = draw.shader_id < shader_has_detail.size() &&
+                                        shader_has_detail[draw.shader_id];
+                                    const float detail_scale = has_detail ?
+                                        shader_detail_scale[draw.shader_id] : 1.0f;
+                                    const float detail_params[4] = {
+                                        detail_scale, detail_scale, has_detail ? 1.0f : 0.0f,
+                                        detail_inv_range,
+                                    };
+                                    pipeline.set_detail(eye_position, detail_params);
                                     bound_shader = draw.shader_id;
                                 }
                                 ps3render::BasicMesh mesh;

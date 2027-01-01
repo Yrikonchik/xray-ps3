@@ -1,6 +1,7 @@
 // Original PS3 level vertex program: clip-space transform, diffuse UV,
-// lightmap UV and per-vertex weather-fog factor. Matches ps3geom::FloatVertex
-// (28 bytes: position at 0, diffuse UV at 12, lightmap UV at 20).
+// lightmap UV, per-vertex weather-fog factor and terrain-detail fade factors.
+// Matches ps3geom::FloatVertex (28 bytes: position 0, diffuse UV 12, lightmap
+// UV 20).
 
 void main
 (
@@ -10,15 +11,25 @@ void main
 
 	uniform float4x4 mvp,
 	uniform float4 fog_plane,
+	uniform float4 eye_position,
+	uniform float4 detail_params,
 
 	out float4 oPosition : POSITION,
 	out float2 oTexCoord : TEXCOORD0,
 	out float2 oLightmap : TEXCOORD1,
-	out float oFog : TEXCOORD2
+	out float oFog : TEXCOORD2,
+	out float2 oDetailCoord : TEXCOORD3,
+	out float2 oDetail : TEXCOORD4
 )
 {
 	oPosition = mul(mvp, float4(vertexPosition, 1.0f));
 	oTexCoord = vertexTexCoord;
 	oLightmap = vertexLightmap;
 	oFog = dot(float4(vertexPosition, 1.0f), fog_plane);
+
+	float dt_distance = length(vertexPosition - eye_position.xyz) * detail_params.w;
+	float dtl = min(dt_distance * dt_distance, 1.0f);
+	oDetailCoord = vertexTexCoord * detail_params.xy;
+	oDetail.x = (1.0f - dtl) * detail_params.z;
+	oDetail.y = 0.5f * (1.0f + detail_params.z * (dtl - 1.0f));
 }
