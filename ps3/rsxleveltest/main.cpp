@@ -380,6 +380,9 @@ struct WeatherSky
     float tree_speed = 1.0f;
     float tree_rotation = 10.0f;
     float tree_wave[3] = { 0.1f, 0.01f, 0.11f };
+    float fog_color[3] = { 0.478f, 0.506f, 0.545f };
+    float fog_density = 0.9f;
+    float fog_distance = 350.0f;
 };
 
 int parse_float_list(const std::string& text, float* out, int max_count)
@@ -540,6 +543,16 @@ bool load_weather_sky(WeatherSky& out)
         if (parse_float_list(value, parsed, 3) == 3)
             std::memcpy(out.tree_wave, parsed, sizeof(out.tree_wave));
     }
+    if (find_ini_item(*env, "fog_color", value))
+    {
+        float parsed[3] = { out.fog_color[0], out.fog_color[1], out.fog_color[2] };
+        if (parse_float_list(value, parsed, 3) == 3)
+            std::memcpy(out.fog_color, parsed, sizeof(out.fog_color));
+    }
+    if (find_ini_item(*env, "fog_density", value))
+        out.fog_density = static_cast<float>(std::strtod(value.c_str(), nullptr));
+    if (find_ini_item(*env, "fog_distance", value))
+        out.fog_distance = static_cast<float>(std::strtod(value.c_str(), nullptr));
     out.env_section = env_section;
     out.ok = true;
     return true;
@@ -1358,8 +1371,16 @@ int main()
                     if (fog_length > 1.0e-6f)
                         for (float& value : fog_forward)
                             value /= fog_length;
-                    const float fog_near = extent * 0.25f;
-                    const float fog_far = extent * 1.20f;
+                    // R1 weather fog: colour x ps_r1_fog_luminance (1.1) and
+                    // near/far from density/distance (Environment_misc.cpp). The
+                    // orbit camera scales the weather distance to 0.7 x extent,
+                    // the same documented demo scale, because the player-height
+                    // weather distance (350 m) fully fogs the level from orbit.
+                    const float fog_luminance = 1.1f;
+                    const float fog_distance_scale = 0.7f;
+                    const float fog_distance = extent * fog_distance_scale;
+                    const float fog_near = (1.0f - weather.fog_density) * 0.85f * fog_distance;
+                    const float fog_far = 0.99f * fog_distance;
                     const float fog_inv_range = 1.0f / (fog_far - fog_near);
                     const float eye_depth = fog_forward[0] * eye[0] + fog_forward[1] * eye[1] +
                         fog_forward[2] * eye[2];
@@ -1369,9 +1390,15 @@ int main()
                         -fog_forward[2] * fog_inv_range,
                         (fog_far + eye_depth) * fog_inv_range,
                     };
-                    const float fog_colour[4] = { 0.45f, 0.50f, 0.55f, 1.0f };
-                    emit("[ps3] fog: near %.1f m, far %.1f m, colour (%.2f %.2f %.2f)\n",
-                        fog_near, fog_far, fog_colour[0], fog_colour[1], fog_colour[2]);
+                    const float fog_colour[4] = {
+                        weather.fog_color[0] * fog_luminance,
+                        weather.fog_color[1] * fog_luminance,
+                        weather.fog_color[2] * fog_luminance, 1.0f };
+                    emit("[ps3] fog: weather (%.3f %.3f %.3f) x1.1 -> (%.3f %.3f %.3f); density %.2f, "
+                         "distance %.1f m (%.1f x extent, weather %.0f m) -> near %.1f m, far %.1f m\n",
+                        weather.fog_color[0], weather.fog_color[1], weather.fog_color[2],
+                        fog_colour[0], fog_colour[1], fog_colour[2], weather.fog_density,
+                        fog_distance, fog_distance_scale, weather.fog_distance, fog_near, fog_far);
                     const float eye_position[4] = { eye[0], eye[1], eye[2], 1.0f };
                     const float detail_range = kDetailEngineRange;
                     const float detail_inv_range = 1.0f / detail_range;

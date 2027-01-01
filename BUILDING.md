@@ -162,9 +162,11 @@ the renderer picks their per-visual OGF_SWIDATA LOD window every frame with the
 engine `visual_lod`/`swi_window_for_lod` curve; MT0 visuals stay batched by
 vertex buffer/shader/sector, but each visual keeps its index sub-range in the
 merged buffer so per-visual SSA discard and frustum culling can coalesce the
-surviving ranges into draws. It also resolves the ShoC 09:00 weather sky preset
+surviving ranges into draws. It also resolves the ShoC 09:00 weather preset
 (`[weathers] default` in `system.ltx`, old-style `sky_color` halving) and draws
-its six-face sky cubemap first each frame through `rsx_sky.cpp`. MT7/MT11
+its six-face sky cubemap first each frame through `rsx_sky.cpp`; level/tree fog
+uses the same preset's `fog_color` x1.1 with the density/distance relation at a
+0.7 x extent orbit scale (near 143.8 m / far 1675.3 m on l01_escape). MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
 with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
 transform and flora lighting constants) and drawn through `shaders/tree.*`
