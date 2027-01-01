@@ -171,8 +171,9 @@ optional cloud pass (`CloudPipeline` in `rsx_sky.cpp`, shaders `clouds.*` ->
 `sky_shaders.c`) parses `clouds_texture` / `clouds_color` / `clouds_rotation`
 from the same weather section, uploads `sky\sky_oblaka`, and draws the R1
 hemisphere cloud dome with two scrolling tiled clouds layers and alpha blending
-after the sky cube; the current fixed dome scale is still clipped by the level
-test's 5 m near plane (see `CURRENT.md`). MT7/MT11
+after the sky cube; the level test scales the engine `(10, 0.4, 10)` dome 20x
+(`dome_scale`) so its 8 m top clears the test's 5 m near plane (see
+`CURRENT.md`). MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
 with `repack_tree_vertices`, shared model indices, per-instance OGF_TREEDEF2
 transform and flora lighting constants) and drawn through `shaders/tree.*`

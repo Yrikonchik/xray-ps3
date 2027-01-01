@@ -77,8 +77,12 @@ public:
     bool ready() const { return m_ready; }
     const char* last_error() const { return m_error; }
 
+    // `dome_scale` multiplies the engine dome half-extents (10, 0.4, 10).
+    // The angular shape is unchanged; callers with a near plane larger than
+    // the default dome's 0.4 m height scale the dome out past it.
     void draw(const Texture2D& clouds, const float eye[3], const float view_projection[16],
-        const float colour[4], float rotation_radians, float time_seconds);
+        const float colour[4], float rotation_radians, float time_seconds,
+        float dome_scale = 1.0f);
 
     u32 position_attrib() const { return m_position_attrib; }
     u32 clouds_texture_unit() const { return m_texture_unit; }
