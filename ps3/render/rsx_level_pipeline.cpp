@@ -70,6 +70,8 @@ bool LevelPipeline::initialize(gcmContextData* context)
     rsxVertexProgramGetUCode(m_vpo, &m_vp_ucode, &m_vp_ucode_size);
     m_mvp_const = rsxVertexProgramGetConst(m_vpo, "mvp");
     m_fog_plane_const = rsxVertexProgramGetConst(m_vpo, "fog_plane");
+    m_eye_position_const = rsxVertexProgramGetConst(m_vpo, "eye_position");
+    m_detail_params_const = rsxVertexProgramGetConst(m_vpo, "detail_params");
     m_position_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexPosition");
     m_texcoord_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexTexCoord");
     m_lightmap_program_attrib = rsxVertexProgramGetAttrib(m_vpo, "vertexLightmap");
@@ -80,11 +82,14 @@ bool LevelPipeline::initialize(gcmContextData* context)
     m_diffuse_attrib = rsxFragmentProgramGetAttrib(m_fpo, "diffuseMap");
     m_sun_attrib = rsxFragmentProgramGetAttrib(m_fpo, "sunMap");
     m_hemi_attrib = rsxFragmentProgramGetAttrib(m_fpo, "hemiMap");
+    m_detail_attrib = rsxFragmentProgramGetAttrib(m_fpo, "detailMap");
 
-    if (m_mvp_const == nullptr || m_fog_plane_const == nullptr || m_alpha_test_const == nullptr ||
+    if (m_mvp_const == nullptr || m_fog_plane_const == nullptr || m_eye_position_const == nullptr ||
+        m_detail_params_const == nullptr || m_alpha_test_const == nullptr ||
         m_fog_colour_const == nullptr || m_position_program_attrib == nullptr ||
         m_texcoord_program_attrib == nullptr || m_lightmap_program_attrib == nullptr ||
-        m_diffuse_attrib == nullptr || m_sun_attrib == nullptr || m_hemi_attrib == nullptr)
+        m_diffuse_attrib == nullptr || m_sun_attrib == nullptr || m_hemi_attrib == nullptr ||
+        m_detail_attrib == nullptr)
     {
         m_error = "level shader is missing a uniform, attribute or sampler";
         return false;
@@ -96,6 +101,7 @@ bool LevelPipeline::initialize(gcmContextData* context)
     m_diffuse_unit = m_diffuse_attrib->index;
     m_sun_unit = m_sun_attrib->index;
     m_hemi_unit = m_hemi_attrib->index;
+    m_detail_unit = m_detail_attrib->index;
 
     m_fp_buffer = static_cast<u32*>(rsxMemalign(64, m_fp_ucode_size));
     if (m_fp_buffer == nullptr)
@@ -201,13 +207,23 @@ void LevelPipeline::set_depth_write(bool enable)
     rsxSetDepthWriteEnable(m_context, enable ? 1 : 0);
 }
 
-void LevelPipeline::bind_textures(const Texture2D& diffuse, const Texture2D& sun, const Texture2D& hemi)
+void LevelPipeline::set_detail(const float eye_position[4], const float detail_params[4])
+{
+    if (!m_ready)
+        return;
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_eye_position_const, eye_position);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_detail_params_const, detail_params);
+}
+
+void LevelPipeline::bind_textures(const Texture2D& diffuse, const Texture2D& sun, const Texture2D& hemi,
+    const Texture2D& detail)
 {
     if (!m_ready)
         return;
     bind_unit(m_context, static_cast<u8>(m_diffuse_unit), diffuse, GCM_TEXTURE_REPEAT);
     bind_unit(m_context, static_cast<u8>(m_sun_unit), sun, GCM_TEXTURE_CLAMP_TO_EDGE);
     bind_unit(m_context, static_cast<u8>(m_hemi_unit), hemi, GCM_TEXTURE_CLAMP_TO_EDGE);
+    bind_unit(m_context, static_cast<u8>(m_detail_unit), detail, GCM_TEXTURE_REPEAT);
 }
 
 void LevelPipeline::set_scissor(u32 x, u32 y, u32 width, u32 height)

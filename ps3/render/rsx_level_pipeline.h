@@ -39,7 +39,9 @@ public:
     void set_alpha_test(float threshold);
     void set_blend_mode(LevelBlend blend);
     void set_depth_write(bool enable);
-    void bind_textures(const Texture2D& diffuse, const Texture2D& sun, const Texture2D& hemi);
+    void set_detail(const float eye_position[4], const float detail_params[4]);
+    void bind_textures(const Texture2D& diffuse, const Texture2D& sun, const Texture2D& hemi,
+        const Texture2D& detail);
     void draw(const BasicMesh& mesh);
     void set_scissor(u32 x, u32 y, u32 width, u32 height);
 
@@ -49,6 +51,7 @@ public:
     u32 diffuse_unit() const { return m_diffuse_unit; }
     u32 sun_unit() const { return m_sun_unit; }
     u32 hemi_unit() const { return m_hemi_unit; }
+    u32 detail_unit() const { return m_detail_unit; }
 
 private:
     gcmContextData* m_context = nullptr;
@@ -62,6 +65,8 @@ private:
     u32 m_fp_offset = 0;
     rsxProgramConst* m_mvp_const = nullptr;
     rsxProgramConst* m_fog_plane_const = nullptr;
+    rsxProgramConst* m_eye_position_const = nullptr;
+    rsxProgramConst* m_detail_params_const = nullptr;
     rsxProgramConst* m_alpha_test_const = nullptr;
     rsxProgramConst* m_fog_colour_const = nullptr;
     rsxProgramAttrib* m_position_program_attrib = nullptr;
@@ -70,12 +75,14 @@ private:
     rsxProgramAttrib* m_diffuse_attrib = nullptr;
     rsxProgramAttrib* m_sun_attrib = nullptr;
     rsxProgramAttrib* m_hemi_attrib = nullptr;
+    rsxProgramAttrib* m_detail_attrib = nullptr;
     u32 m_position_attrib = 0;
     u32 m_texcoord_attrib = 0;
     u32 m_lightmap_attrib = 0;
     u32 m_diffuse_unit = 0;
     u32 m_sun_unit = 0;
     u32 m_hemi_unit = 0;
+    u32 m_detail_unit = 0;
     bool m_ready = false;
     const char* m_error = nullptr;
 };
