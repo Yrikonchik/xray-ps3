@@ -16,6 +16,7 @@
 #include "Render.h"
 
 #include "rsx_level.h"
+#include "level_material.h"
 #include "rsx_level_pipeline.h"
 #include "rsx_pipeline.h"
 #include "rsx_renderer.h"
@@ -71,6 +72,7 @@ const char* const kMinimalFsGameLtx =
 
 constexpr u32 kFrameCount = 60;
 constexpr u32 kClearColour = 0x00ff00ff;
+constexpr float kAlphaTestRef = 0.5f;
 
 std::FILE* g_log = nullptr;
 bool g_running = true;
@@ -533,6 +535,10 @@ int main()
 
                 ps3render::Texture2D neutral_texture;
                 std::vector<ShaderTextures> shader_textures;
+                std::vector<ps3render::LevelMaterial> shader_materials(level.shaders.size());
+                for (std::size_t shader = 0; shader < level.shaders.size(); ++shader)
+                    shader_materials[shader] =
+                        ps3render::classify_level_material(level.shaders[shader]);
                 unsigned long diffuse_ok = 0;
                 unsigned long diffuse_missing = 0;
                 unsigned long sun_ok = 0;
@@ -889,12 +895,70 @@ int main()
                         }
                     }
 
+                    std::vector<const ps3render::LevelDraw*> opaque_draws;
+                    std::vector<const ps3render::LevelDraw*> transparent_draws;
+                    unsigned long culled_sector = 0;
+                    unsigned long culled_scissor = 0;
+                    unsigned long culled_frustum = 0;
+                    unsigned long blend_counts[4] = {};
+                    unsigned long alpha_test_draws = 0;
+                    for (const ps3render::LevelDraw& draw : level_mesh.draws)
+                    {
+                        const bool mapped_sector = draw.sector != ps3geom::kNoSectorVisual;
+                        if (portal_cull_ready && mapped_sector)
+                        {
+                            if (draw.sector >= sector_visible.size() || !sector_visible[draw.sector])
+                            {
+                                ++culled_sector;
+                                continue;
+                            }
+                            if (sector_has_scissor[draw.sector] && !sector_rects[draw.sector].valid)
+                            {
+                                ++culled_scissor;
+                                continue;
+                            }
+                        }
+                        if (portal_cull_ready && draw.sphere_radius > 0.0f &&
+                            ps3geom::frustum_sphere_outside(view_frustum, draw.sphere_center,
+                                draw.sphere_radius))
+                        {
+                            ++culled_frustum;
+                            continue;
+                        }
+                        ps3render::LevelMaterial material;
+                        if (draw.shader_id < shader_materials.size())
+                            material = shader_materials[draw.shader_id];
+                        ++blend_counts[static_cast<int>(material.blend)];
+                        if (material.alpha_test)
+                            ++alpha_test_draws;
+                        if (material.blend == ps3render::LevelBlend::opaque)
+                            opaque_draws.push_back(&draw);
+                        else
+                            transparent_draws.push_back(&draw);
+                    }
+                    auto distance_sq = [&eye](const ps3render::LevelDraw* draw) {
+                        const float dx = draw->sphere_center[0] - eye[0];
+                        const float dy = draw->sphere_center[1] - eye[1];
+                        const float dz = draw->sphere_center[2] - eye[2];
+                        return dx * dx + dy * dy + dz * dz;
+                    };
+                    std::stable_sort(transparent_draws.begin(), transparent_draws.end(),
+                        [&distance_sq](const ps3render::LevelDraw* a, const ps3render::LevelDraw* b) {
+                            return distance_sq(a) > distance_sq(b);
+                        });
+                    emit("[ps3] materials: %lu opaque, %lu alpha, %lu add, %lu multiply draws; "
+                         "%lu alpha-tested; %lu transparent sorted back-to-front\n",
+                        blend_counts[0], blend_counts[1], blend_counts[2], blend_counts[3],
+                        alpha_test_draws, (unsigned long)transparent_draws.size());
+                    emit("[ps3] culling: sector culled %lu, scissor culled %lu, frustum culled %lu; "
+                         "submitting %lu opaque + %lu transparent draws/frame\n",
+                        culled_sector, culled_scissor, culled_frustum,
+                        (unsigned long)opaque_draws.size(),
+                        (unsigned long)transparent_draws.size());
+
                     const Uint32 start = SDL_GetTicks();
                     u32 frames = 0;
                     unsigned long last_submitted = 0;
-                    unsigned long last_culled_sector = 0;
-                    unsigned long last_culled_scissor = 0;
-                    unsigned long last_culled_frustum = 0;
                     unsigned long last_scissor_changes = 0;
                     for (u32 frame = 0; frame < kFrameCount && g_running; ++frame)
                     {
@@ -908,88 +972,102 @@ int main()
                         pipeline.set_alpha_test(0.0f);
                         u32 bound_shader = 0xffffffffu;
                         u32 current_sector = 0xffffffffu;
+                        ps3render::LevelBlend current_blend = ps3render::LevelBlend::opaque;
+                        bool current_depth_write = true;
+                        bool current_alpha_test = false;
+                        bool current_fog = true;
                         unsigned long submitted = 0;
-                        unsigned long culled_sector = 0;
-                        unsigned long culled_scissor = 0;
-                        unsigned long culled_frustum = 0;
                         unsigned long scissor_changes = 0;
-                        for (const ps3render::LevelDraw& draw : level_mesh.draws)
-                        {
-                            const bool mapped_sector = draw.sector != ps3geom::kNoSectorVisual;
-                            if (portal_cull_ready && mapped_sector)
+                        auto draw_pass = [&](const std::vector<const ps3render::LevelDraw*>& list) {
+                            for (const ps3render::LevelDraw* ptr : list)
                             {
-                                if (draw.sector >= sector_visible.size() || !sector_visible[draw.sector])
+                                const ps3render::LevelDraw& draw = *ptr;
+                                const bool mapped_sector = draw.sector != ps3geom::kNoSectorVisual;
+                                if (portal_cull_ready && draw.sector != current_sector)
                                 {
-                                    ++culled_sector;
-                                    continue;
+                                    if (mapped_sector && sector_rects[draw.sector].valid)
+                                    {
+                                        const SectorPixelRect& rect = sector_rects[draw.sector];
+                                        pipeline.set_scissor(rect.x, rect.y, rect.width, rect.height);
+                                    }
+                                    else
+                                    {
+                                        pipeline.set_scissor(0, 0, stats.width, stats.height);
+                                    }
+                                    current_sector = draw.sector;
+                                    ++scissor_changes;
                                 }
-                                if (sector_has_scissor[draw.sector] && !sector_rects[draw.sector].valid)
+                                ps3render::LevelMaterial material;
+                                if (draw.shader_id < shader_materials.size())
+                                    material = shader_materials[draw.shader_id];
+                                if (material.blend != current_blend)
                                 {
-                                    ++culled_scissor;
-                                    continue;
+                                    pipeline.set_blend_mode(material.blend);
+                                    current_blend = material.blend;
                                 }
-                            }
-                            if (portal_cull_ready && draw.sphere_radius > 0.0f &&
-                                ps3geom::frustum_sphere_outside(view_frustum, draw.sphere_center,
-                                    draw.sphere_radius))
-                            {
-                                ++culled_frustum;
-                                continue;
-                            }
-                            if (portal_cull_ready && draw.sector != current_sector)
-                            {
-                                if (mapped_sector && sector_rects[draw.sector].valid)
+                                const bool depth_write = material.blend == ps3render::LevelBlend::opaque;
+                                if (depth_write != current_depth_write)
                                 {
-                                    const SectorPixelRect& rect = sector_rects[draw.sector];
-                                    pipeline.set_scissor(rect.x, rect.y, rect.width, rect.height);
+                                    pipeline.set_depth_write(depth_write);
+                                    current_depth_write = depth_write;
                                 }
-                                else
+                                if (material.alpha_test != current_alpha_test)
                                 {
-                                    pipeline.set_scissor(0, 0, stats.width, stats.height);
+                                    pipeline.set_alpha_test(material.alpha_test ? kAlphaTestRef : 0.0f);
+                                    current_alpha_test = material.alpha_test;
                                 }
-                                current_sector = draw.sector;
-                                ++scissor_changes;
+                                if (material.fog != current_fog)
+                                {
+                                    if (material.fog)
+                                    {
+                                        pipeline.set_fog(fog_plane, fog_colour);
+                                    }
+                                    else
+                                    {
+                                        const float no_fog[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+                                        pipeline.set_fog(no_fog, fog_colour);
+                                    }
+                                    current_fog = material.fog;
+                                }
+                                if (draw.shader_id != bound_shader)
+                                {
+                                    ShaderTextures textures;
+                                    if (draw.shader_id < shader_textures.size())
+                                        textures = shader_textures[draw.shader_id];
+                                    if (textures.diffuse.width == 0)
+                                        textures.diffuse = neutral_texture;
+                                    if (textures.sun.width == 0)
+                                        textures.sun = neutral_texture;
+                                    if (textures.hemi.width == 0)
+                                        textures.hemi = neutral_texture;
+                                    pipeline.bind_textures(textures.diffuse, textures.sun, textures.hemi);
+                                    bound_shader = draw.shader_id;
+                                }
+                                ps3render::BasicMesh mesh;
+                                mesh.vertex_offset = draw.vertex_offset;
+                                mesh.vertex_count = draw.vertex_count;
+                                mesh.vertex_stride = draw.vertex_stride;
+                                mesh.index_offset = draw.index_offset;
+                                mesh.index_count = draw.index_count;
+                                pipeline.draw(mesh);
+                                ++submitted;
                             }
-                            if (draw.shader_id != bound_shader)
-                            {
-                                ShaderTextures textures;
-                                if (draw.shader_id < shader_textures.size())
-                                    textures = shader_textures[draw.shader_id];
-                                if (textures.diffuse.width == 0)
-                                    textures.diffuse = neutral_texture;
-                                if (textures.sun.width == 0)
-                                    textures.sun = neutral_texture;
-                                if (textures.hemi.width == 0)
-                                    textures.hemi = neutral_texture;
-                                pipeline.bind_textures(textures.diffuse, textures.sun, textures.hemi);
-                                bound_shader = draw.shader_id;
-                            }
-                            ps3render::BasicMesh mesh;
-                            mesh.vertex_offset = draw.vertex_offset;
-                            mesh.vertex_count = draw.vertex_count;
-                            mesh.vertex_stride = draw.vertex_stride;
-                            mesh.index_offset = draw.index_offset;
-                            mesh.index_count = draw.index_count;
-                            pipeline.draw(mesh);
-                            ++submitted;
-                        }
+                        };
+                        draw_pass(opaque_draws);
+                        draw_pass(transparent_draws);
                         if (portal_cull_ready && current_sector != 0xffffffffu)
                             pipeline.set_scissor(0, 0, stats.width, stats.height);
                         GEnv.Render->End();
                         ++frames;
                         last_submitted = submitted;
-                        last_culled_sector = culled_sector;
-                        last_culled_scissor = culled_scissor;
-                        last_culled_frustum = culled_frustum;
                         last_scissor_changes = scissor_changes;
                     }
                     const Uint32 elapsed = SDL_GetTicks() - start;
                     emit("[ps3] draw loop: %u frames in %u ms (%.1f fps), %lu/%lu draws/frame "
-                         "(sector culled %lu, scissor culled %lu, frustum culled %lu, scissor changes %lu)\n",
+                         "(scissor changes %lu)\n",
                         frames, elapsed,
                         elapsed > 0 ? 1000.0 * (double)frames / (double)elapsed : 0.0,
                         last_submitted, (unsigned long)level_mesh.draws.size(),
-                        last_culled_sector, last_culled_scissor, last_culled_frustum,
                         last_scissor_changes);
                     ok = ok && (frames == kFrameCount || !g_running);
 
