@@ -936,8 +936,11 @@ int main()
                     emit("[ps3] cloud pipeline init failed: %s\n",
                         cloud_pipeline.last_error() != nullptr ? cloud_pipeline.last_error() : "no context");
                 else
-                    emit("[ps3] cloud pipeline ready: position attr %u, clouds unit %u\n",
-                        cloud_pipeline.position_attrib(), cloud_pipeline.clouds_texture_unit());
+                    emit("[ps3] cloud pipeline ready: position attr %u, clouds unit %u, "
+                         "blend units %u,%u\n",
+                        cloud_pipeline.position_attrib(), cloud_pipeline.clouds_texture_unit(),
+                        cloud_pipeline.blend_texture_unit0(),
+                        cloud_pipeline.blend_texture_unit1());
 
                 ps3render::TreePipeline tree_pipeline;
                 bool tree_pipeline_ok = context != nullptr && tree_pipeline.initialize(context);
@@ -1572,38 +1575,62 @@ int main()
                     emit("[ps3] sky: skipped (no weather sky preset)\n");
                 }
                 ps3render::Texture2D clouds_tex;
+                ps3render::Texture2D clouds_tex_b;
                 bool clouds_ready = false;
-                if (weather_ok && cloud_pipeline_ok && !weather.clouds_texture.empty())
-                {
+                bool clouds_blend_ready = false;
+                auto upload_cloud_texture = [&](const std::string& texture_name,
+                    ps3render::Texture2D& out_tex) -> bool {
                     std::string alias;
                     std::string path;
-                    ps3geom::texture_path_for(weather.clouds_texture, kLevelDirName, alias, path);
+                    ps3geom::texture_path_for(texture_name, kLevelDirName, alias, path);
                     std::vector<std::uint8_t> cloud_bytes;
                     if (!read_fs_file(alias.c_str(), path.c_str(), cloud_bytes))
                     {
-                        emit("[ps3] clouds: %s is missing (%s / %s)\n",
-                            weather.clouds_texture.c_str(), alias.c_str(), path.c_str());
+                        emit("[ps3] clouds: %s is missing (%s / %s)\n", texture_name.c_str(),
+                            alias.c_str(), path.c_str());
+                        return false;
                     }
-                    else
+                    const char* cloud_error = nullptr;
+                    if (!ps3render::upload_dds_texture(context, cloud_bytes.data(),
+                            cloud_bytes.size(), out_tex, &cloud_error))
                     {
-                        const char* cloud_error = nullptr;
-                        if (!ps3render::upload_dds_texture(context, cloud_bytes.data(),
-                                cloud_bytes.size(), clouds_tex, &cloud_error))
+                        emit("[ps3] clouds: upload failed (%s): %s\n",
+                            cloud_error != nullptr ? cloud_error : "unknown", path.c_str());
+                        return false;
+                    }
+                    if (out_tex.cubemap)
+                    {
+                        emit("[ps3] clouds: %s is a cubemap, expected a 2D texture\n",
+                            path.c_str());
+                        return false;
+                    }
+                    emit("[ps3] clouds: %ux%u mips=%u pitch=%u gcm_format=%u\n",
+                        out_tex.width, out_tex.height, out_tex.mip_count, out_tex.pitch,
+                        out_tex.gcm_format);
+                    return true;
+                };
+                if (weather_ok && cloud_pipeline_ok && !weather.clouds_texture.empty())
+                {
+                    clouds_ready = upload_cloud_texture(weather.clouds_texture, clouds_tex);
+                    if (clouds_ready && weather_has_b && !weather_b.clouds_texture.empty())
+                    {
+                        if (weather_b.clouds_texture == weather_a.clouds_texture)
                         {
-                            emit("[ps3] clouds: upload failed (%s): %s\n",
-                                cloud_error != nullptr ? cloud_error : "unknown", path.c_str());
-                        }
-                        else if (clouds_tex.cubemap)
-                        {
-                            emit("[ps3] clouds: %s is a cubemap, expected a 2D texture\n",
-                                path.c_str());
+                            clouds_tex_b = clouds_tex;
+                            clouds_blend_ready = true;
+                            emit("[ps3] clouds blend: %s + %s (same texture), weight %.2f\n",
+                                weather_a.clouds_texture.c_str(),
+                                weather_b.clouds_texture.c_str(), weather_blend);
                         }
                         else
                         {
-                            clouds_ready = true;
-                            emit("[ps3] clouds: %ux%u mips=%u pitch=%u gcm_format=%u\n",
-                                clouds_tex.width, clouds_tex.height, clouds_tex.mip_count,
-                                clouds_tex.pitch, clouds_tex.gcm_format);
+                            const bool b_ready = upload_cloud_texture(weather_b.clouds_texture,
+                                clouds_tex_b);
+                            clouds_blend_ready = b_ready;
+                            emit("[ps3] clouds blend: %s + %s, weight %.2f -> %s\n",
+                                weather_a.clouds_texture.c_str(),
+                                weather_b.clouds_texture.c_str(), weather_blend,
+                                b_ready ? "two textures" : "failed, single texture");
                         }
                     }
                 }
@@ -2119,9 +2146,15 @@ int main()
                                 // top 0.4 m above the eye, inside this test's
                                 // 5 m near plane; scale it 20x (top 8 m) so the
                                 // whole visible dome survives near clipping.
-                                cloud_pipeline.draw(clouds_tex, eye, view_projection.m,
-                                    weather.clouds_colour, clouds_rotation_rad, clouds_time,
-                                    20.0f);
+                                if (clouds_blend_ready)
+                                    cloud_pipeline.draw_blended(clouds_tex, clouds_tex_b, eye,
+                                        view_projection.m, weather.clouds_colour,
+                                        clouds_rotation_rad, clouds_time, 20.0f,
+                                        weather_blend);
+                                else
+                                    cloud_pipeline.draw(clouds_tex, eye, view_projection.m,
+                                        weather.clouds_colour, clouds_rotation_rad, clouds_time,
+                                        20.0f);
                             }
                         }
                         unsigned long tree_detail_draws = 0;

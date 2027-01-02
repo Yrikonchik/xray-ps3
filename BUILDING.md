@@ -151,9 +151,10 @@ the basic quad for 120 frames and checks five readback pixels (log:
 pass (`rsx_texture2d.cpp`, `rsx_sky.cpp`, `shaders/sky.*`,
 `shaders/sky_blend.*`): uploads two synthetic 32x32 DXT1 six-face cubemaps,
 checks the centre pixel for each of the six world axes, checks two-cube
-`lerp` blending at weight 0.5 on all six faces plus weight 0/1 endpoints, then
-renders 120 frames at 1280x720 (log:
-`/dev_hdd0/tmp/ps3_rsx_sky_test.log`).
+`lerp` blending at weight 0.5 on all six faces plus weight 0/1 endpoints,
+also initializes `CloudPipeline` with two synthetic 2D cloud textures and
+checks the `clouds.blend` two-texture midpoint, then renders 120 frames at
+1280x720 (log: `/dev_hdd0/tmp/ps3_rsx_sky_test.log`).
 `ps3_rsx_level_test` loads `l01_escape` `level`/`level.geom` through xrCore,
 uploads all buffers with `ps3/render/rsx_level.cpp`, uploads diffuse + sun/hemi
 lightmap DDS textures, portal-culls/scissors the MT0/MT2 visuals and draws them
@@ -170,11 +171,12 @@ weight 0.5 with old-style `sky_color` halving) and draws the two blended
 six-face sky cubemaps first each frame through `rsx_sky.cpp`; level/tree fog
 uses the blended `fog_color` x1.1 with the density/distance relation at a
 0.7 x extent orbit scale (near 143.8 m / far 1675.3 m on l01_escape). The
-optional cloud pass (`CloudPipeline` in `rsx_sky.cpp`, shaders `clouds.*` ->
-`sky_shaders.c`) parses `clouds_texture` / `clouds_color` / `clouds_rotation`
-from the same weather section, uploads `sky\sky_oblaka`, and draws the R1
-hemisphere cloud dome with two scrolling tiled clouds layers and alpha blending
-after the sky cube; the level test scales the engine `(10, 0.4, 10)` dome 20x
+optional cloud pass (`CloudPipeline` in `rsx_sky.cpp`, shaders
+`clouds.*`/`clouds_blend.*` -> `sky_shaders.c`) parses `clouds_texture` /
+`clouds_color` / `clouds_rotation` from the same weather section, uploads the
+preset cloud texture(s), and draws the R1 hemisphere cloud dome with two
+scrolling tiled layers, two-texture weather blending and alpha blending after
+the sky cube; the level test scales the engine `(10, 0.4, 10)` dome 20x
 (`dome_scale`) so its 8 m top clears the test's 5 m near plane (see
 `CURRENT.md`). MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
