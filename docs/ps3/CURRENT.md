@@ -619,8 +619,7 @@ by month under [`log/`](log/) and should be searched on demand.
   **60 frames in 1,949 ms (30.8 fps)** with screenshot hitch, 582/967
   draws/frame, 335,555 level tris, preflight 563/582, tree detail 267, tree
   wind 381, readback 144/144 differ / 144 non-black, `PASS`, clean exit to XMB.
-  Cloud textures were identical (`sky\sky_oblaka`) for both presets, so
-  two-texture cloud blending remains pending.
+  Cloud textures were identical (`sky\sky_oblaka`) for both presets.
 - Proper-port per-visual MT11 LOD windows (`ps3/render/rsx_trees.{h,cpp}`,
   `ps3_rsx_level_test`): MT11 models upload their full index ranges
   (5,645,397 indices vs coarsest-only 546,540) and copy the 45,910 `fsL_SWIS`
@@ -638,6 +637,22 @@ by month under [`log/`](log/) and should be searched on demand.
   **60 frames in 1,937 ms (31.0 fps)** with screenshot hitch, 582/967
   draws/frame, 335,555 level tris, tree bake unchanged, readback 144/144 differ
   / 144 non-black, `PASS`, clean exit to XMB. Frame-30 PNG visually unchanged.
+- Proper-port two-texture cloud blending (`ps3/render/shaders/clouds_blend.fcg`
+  -> `clouds_blend_fpo`, `CloudPipeline::draw_blended()`): the R1 `clouds.ps`
+  two-texture rule samples both cloud textures at both scrolling layers and
+  blends the sums by the weather weight. The level test uploads both preset
+  cloud textures (or reuses the shared `sky\sky_oblaka` handle) and draws
+  through the blend program; `ps3_rsx_sky_test` now also exercises the cloud
+  pipeline with two synthetic 32x32 A8R8G8B8 textures. **Hardware-verified**
+  (2027-01-02): `ps3_rsx_sky_test` package **2,259,952 B** (remote mtime
+  `20270102002526`) logs cloud blend weights 0/0.5/1 as `0xff800000` /
+  `0xff404000` / `0xff008000` with expected midpoint ok, **120 frames in 1,985
+  ms (60.5 fps)**, `PASS`; `ps3_rsx_level_test` package **2,434,608 B**
+  (remote mtime `20270102001658`, debug screenshots ON) logs `clouds blend:
+  sky\sky_oblaka + sky\sky_oblaka (same texture), weight 0.50`, timed loop
+  **60 frames in 1,921 ms (31.2 fps)** with screenshot hitch, 582/967
+  draws/frame, 335,555 level tris, preflight 563/582, tree detail 267, tree
+  wind 381, readback 144/144 differ / 144 non-black, `PASS`, clean exit to XMB.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -669,8 +684,8 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), two-texture cloud blending,
-  dynamic lighting/shadows and further dynamic LOD refinements on top of the
+  full `CRenderDevice`/gameplay loop, GameModule), dynamic lighting/shadows and
+  further dynamic LOD refinements on top of the
   shaded/transparent/detail level+sky+MT2-LOD+trees+
   bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
   scripting, and the rest of the full-game subsystems.
@@ -751,8 +766,8 @@ Candidate next slices (pick one, split if large):
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
-  (full sky+trees+level at 59.9 fps). Next slices are two-texture cloud
-  blending, dynamic lighting/shadows,
+  (full sky+trees+level at 59.9 fps). Next slices are dynamic
+  lighting/shadows,
   full `CRenderDevice` bring-up, or
   a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
   bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame

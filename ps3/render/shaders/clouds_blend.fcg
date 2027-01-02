@@ -1,0 +1,22 @@
+// Original PS3 cloud fragment program: R1 clouds.ps two-texture rule. Both
+// cloud textures are sampled at the two scrolling tiled UV layers; each
+// texture's two-layer sum is blended by clouds_blend.x (0 = skyMap0 side,
+// 1 = skyMap1 side), then multiplied by the per-vertex cloud colour.
+
+void main
+(
+	float2 texCoord0 : TEXCOORD0,
+	float2 texCoord1 : TEXCOORD1,
+	float4 colour : COLOR0,
+
+	uniform sampler2D cloudsMap0,
+	uniform sampler2D cloudsMap1,
+	uniform float4 clouds_blend,
+
+	out float4 oColor
+)
+{
+	float4 s0 = tex2D(cloudsMap0, texCoord0) + tex2D(cloudsMap0, texCoord1);
+	float4 s1 = tex2D(cloudsMap1, texCoord0) + tex2D(cloudsMap1, texCoord1);
+	oColor = colour * lerp(s0, s1, clouds_blend.x);
+}

@@ -255,6 +255,20 @@ int main()
                         pipeline.position_attrib(), pipeline.sky_texture_unit(),
                         pipeline.blend_texture_unit0(), pipeline.blend_texture_unit1());
 
+                ps3render::CloudPipeline cloud_pipeline;
+                bool cloud_pipeline_ok = context != nullptr &&
+                    cloud_pipeline.initialize(context);
+                if (!cloud_pipeline_ok)
+                    emit("[ps3] cloud pipeline init failed: %s\n",
+                        cloud_pipeline.last_error() != nullptr ?
+                            cloud_pipeline.last_error() : "no context");
+                else
+                    emit("[ps3] cloud pipeline ready: position attr %u, clouds unit %u, "
+                         "blend units %u,%u\n",
+                        cloud_pipeline.position_attrib(), cloud_pipeline.clouds_texture_unit(),
+                        cloud_pipeline.blend_texture_unit0(),
+                        cloud_pipeline.blend_texture_unit1());
+
                 // +X red, -X green, +Y blue, -Y yellow, +Z magenta, -Z cyan.
                 const std::uint16_t kFaceColours[6] =
                     { 0xf800u, 0x07e0u, 0x001fu, 0xffe0u, 0xf81fu, 0x07ffu };
@@ -290,6 +304,42 @@ int main()
                     cube.height == kHeight && cube.pitch == 64 && cube.mip_count == 1 &&
                     cube_b.cubemap && cube_b.width == kWidth && cube_b.height == kHeight &&
                     cube_b.pitch == 64 && cube_b.mip_count == 1;
+
+                auto make_solid_texture = [](u32 argb) {
+                    std::vector<std::uint8_t> payload(kWidth * kHeight * 4);
+                    for (u32 i = 0; i < kWidth * kHeight; ++i)
+                    {
+                        std::uint8_t* const texel = &payload[i * 4];
+                        texel[0] = static_cast<std::uint8_t>(argb & 0xffu);
+                        texel[1] = static_cast<std::uint8_t>((argb >> 8) & 0xffu);
+                        texel[2] = static_cast<std::uint8_t>((argb >> 16) & 0xffu);
+                        texel[3] = static_cast<std::uint8_t>((argb >> 24) & 0xffu);
+                    }
+                    return payload;
+                };
+                ps3render::Texture2D cloud_tex0;
+                ps3render::Texture2D cloud_tex1;
+                bool cloud_textures_ok = cloud_pipeline_ok;
+                if (cloud_pipeline_ok)
+                {
+                    // Half-intensity solids: the cloud shader sums two samples
+                    // (2 * 0.25 = 0.5), so endpoint colours stay unsaturated
+                    // and the weight-0.5 result is the true linear midpoint.
+                    const std::vector<std::uint8_t> red = make_solid_texture(0xff400000u);
+                    const std::vector<std::uint8_t> green = make_solid_texture(0xff004000u);
+                    const char* cloud_tex_error = nullptr;
+                    cloud_textures_ok = ps3render::upload_a8r8g8b8_texture(context, red.data(),
+                        red.size(), kWidth, kHeight, cloud_tex0, &cloud_tex_error) &&
+                        ps3render::upload_a8r8g8b8_texture(context, green.data(), green.size(),
+                            kWidth, kHeight, cloud_tex1, &cloud_tex_error);
+                    if (!cloud_textures_ok)
+                        emit("[ps3] cloud texture upload failed: %s\n",
+                            cloud_tex_error != nullptr ? cloud_tex_error : "unknown");
+                    else
+                        emit("[ps3] cloud textures: %ux%u A8R8G8B8 x2\n",
+                            cloud_tex0.width, cloud_tex0.height);
+                }
+                ok = ok && cloud_textures_ok;
 
                 if (stats.ready && pipeline_ok && cube.width != 0 && cube.height != 0)
                 {
@@ -386,6 +436,60 @@ int main()
                             (double)endpoint, pixel, expected,
                             idle && match ? "ok" : "FAILED");
                         ok = ok && idle && match;
+                    }
+
+                    if (cloud_pipeline_ok && cloud_tex0.width != 0 && cloud_tex1.width != 0)
+                    {
+                        // Map the dome's top (world y = 0.4) to clip y = 0 so the
+                        // centre pixel samples the high-alpha top instead of the
+                        // alpha-zero horizon ring: clipY = 5*y - 2.
+                        static const float kCloudProjection[16] =
+                        {
+                            1.0f, 0.0f, 0.0f, 0.0f,
+                            0.0f, 5.0f, 0.0f, -2.0f,
+                            0.0f, 0.0f, 1.0f, 0.0f,
+                            0.0f, 0.0f, 0.0f, 1.0f,
+                        };
+                        const float cloud_colour[4] = { 1.0f, 1.0f, 1.0f, 0.5f };
+                        const float cloud_eye[3] = { 0.0f, 0.0f, 0.0f };
+                        const float weights[3] = { 0.0f, 0.5f, 1.0f };
+                        u32 cloud_pixels[3] = {};
+                        for (int sample = 0; sample < 3 && g_running; ++sample)
+                        {
+                            for (int frame = 0; frame < 2; ++frame)
+                            {
+                                sysUtilCheckCallback();
+                                ps3RsxSetClearColor(kClearColour);
+                                GEnv.Render->Begin();
+                                GEnv.Render->Clear();
+                                pipeline.begin_frame(stats.width, stats.height);
+                                cloud_pipeline.draw_blended(cloud_tex0, cloud_tex1, cloud_eye,
+                                    kCloudProjection, cloud_colour, 0.0f, 0.0f, 1.0f,
+                                    weights[sample]);
+                                GEnv.Render->End();
+                            }
+                            const bool idle = ps3RsxWaitIdle();
+                            const bool read = ps3RsxReadPixel(stats.width / 2, stats.height / 2,
+                                cloud_pixels[sample]);
+                            emit("[ps3] cloud blend weight %.1f: 0x%08x%s\n",
+                                (double)weights[sample], cloud_pixels[sample],
+                                idle && read ? "" : " (read failed)");
+                            ok = ok && idle && read;
+                        }
+                        const u32 p0 = cloud_pixels[0];
+                        const u32 p1 = cloud_pixels[2];
+                        const u32 mid = cloud_pixels[1];
+                        const u32 expected_mid = 0xff000000u |
+                            (((((p0 >> 16) & 0xff) + ((p1 >> 16) & 0xff)) / 2) << 16) |
+                            (((((p0 >> 8) & 0xff) + ((p1 >> 8) & 0xff)) / 2) << 8) |
+                            ((((p0 & 0xff) + (p1 & 0xff)) / 2));
+                        const bool distinct = p0 != p1;
+                        const bool blend_ok = colour_close(mid, expected_mid, 12);
+                        emit("[ps3] cloud blend 0.5: 0x%08x, endpoints 0x%08x/0x%08x, "
+                             "expected 0x%08x -> %s\n",
+                            mid, p0, p1, expected_mid,
+                            distinct && blend_ok ? "ok" : "FAILED");
+                        ok = ok && distinct && blend_ok;
                     }
 
                     const Uint32 start = SDL_GetTicks();

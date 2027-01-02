@@ -101,29 +101,46 @@ public:
     void draw(const Texture2D& clouds, const float eye[3], const float view_projection[16],
         const float colour[4], float rotation_radians, float time_seconds,
         float dome_scale = 1.0f);
+    // R1 clouds.ps two-texture rule: sample both textures at both scrolling
+    // layers and blend the two sums by blend (0 = clouds0, 1 = clouds1).
+    void draw_blended(const Texture2D& clouds0, const Texture2D& clouds1,
+        const float eye[3], const float view_projection[16], const float colour[4],
+        float rotation_radians, float time_seconds, float dome_scale, float blend);
 
     u32 position_attrib() const { return m_position_attrib; }
     u32 clouds_texture_unit() const { return m_texture_unit; }
+    u32 blend_texture_unit0() const { return m_blend_texture_unit0; }
+    u32 blend_texture_unit1() const { return m_blend_texture_unit1; }
 
 private:
     gcmContextData* m_context = nullptr;
     rsxVertexProgram* m_vpo = nullptr;
     rsxFragmentProgram* m_fpo = nullptr;
+    rsxFragmentProgram* m_blend_fpo = nullptr;
     void* m_vp_ucode = nullptr;
     u32 m_vp_ucode_size = 0;
     void* m_fp_ucode = nullptr;
     u32 m_fp_ucode_size = 0;
+    void* m_blend_fp_ucode = nullptr;
+    u32 m_blend_fp_ucode_size = 0;
     u32* m_fp_buffer = nullptr;
     u32 m_fp_offset = 0;
+    u32* m_blend_fp_buffer = nullptr;
+    u32 m_blend_fp_offset = 0;
     rsxProgramConst* m_view_projection_const = nullptr;
     rsxProgramConst* m_eye_const = nullptr;
     rsxProgramConst* m_params_const = nullptr;
     rsxProgramConst* m_scroll_const = nullptr;
     rsxProgramConst* m_colour_const = nullptr;
+    rsxProgramConst* m_blend_const = nullptr;
     rsxProgramAttrib* m_position_program_attrib = nullptr;
     rsxProgramAttrib* m_clouds_sampler_attrib = nullptr;
+    rsxProgramAttrib* m_blend_sampler0_attrib = nullptr;
+    rsxProgramAttrib* m_blend_sampler1_attrib = nullptr;
     u32 m_position_attrib = 0;
     u32 m_texture_unit = 0;
+    u32 m_blend_texture_unit0 = 0;
+    u32 m_blend_texture_unit1 = 0;
     u32 m_vertex_offset = 0;
     u32 m_index_offset = 0;
     u32 m_index_count = 0;

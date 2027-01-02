@@ -12,6 +12,7 @@ extern "C"
     extern const std::uint8_t sky_blend_fpo[];
     extern const std::uint8_t clouds_vpo[];
     extern const std::uint8_t clouds_fpo[];
+    extern const std::uint8_t clouds_blend_fpo[];
 }
 
 namespace ps3render
@@ -195,6 +196,32 @@ void bind_sky_cube(gcmContextData* context, u32 unit, const Texture2D& cube)
         GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
     rsxTextureWrapMode(context, static_cast<u8>(unit), GCM_TEXTURE_CLAMP_TO_EDGE,
         GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+}
+
+void bind_cloud_texture(gcmContextData* context, u32 unit, const Texture2D& clouds)
+{
+    gcmTexture description;
+    std::memset(&description, 0, sizeof(description));
+    description.format = static_cast<u8>(clouds.gcm_format | GCM_TEXTURE_FORMAT_LIN);
+    description.mipmap = static_cast<u8>(clouds.mip_count);
+    description.dimension = GCM_TEXTURE_DIMS_2D;
+    description.cubemap = GCM_FALSE;
+    description.remap = kTextureRemap;
+    description.width = clouds.width;
+    description.height = clouds.height;
+    description.depth = 1;
+    description.location = GCM_LOCATION_RSX;
+    description.pitch = clouds.pitch;
+    description.offset = clouds.offset;
+
+    rsxLoadTexture(context, static_cast<u8>(unit), &description);
+    rsxTextureControl(context, static_cast<u8>(unit), GCM_TRUE, 0,
+        static_cast<u16>(clouds.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
+    rsxTextureFilter(context, static_cast<u8>(unit), 0,
+        clouds.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_LINEAR,
+        GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+    rsxTextureWrapMode(context, static_cast<u8>(unit), GCM_TEXTURE_REPEAT,
+        GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
 }
 
 void rotate_sky_basis(const float forward[3], const float right[3], const float up[3],
@@ -442,16 +469,26 @@ bool CloudPipeline::initialize(gcmContextData* context)
     rsxFragmentProgramGetUCode(m_fpo, &m_fp_ucode, &m_fp_ucode_size);
     m_clouds_sampler_attrib = rsxFragmentProgramGetAttrib(m_fpo, "cloudsMap");
 
+    m_blend_fpo = reinterpret_cast<rsxFragmentProgram*>(
+        const_cast<std::uint8_t*>(clouds_blend_fpo));
+    rsxFragmentProgramGetUCode(m_blend_fpo, &m_blend_fp_ucode, &m_blend_fp_ucode_size);
+    m_blend_const = rsxFragmentProgramGetConst(m_blend_fpo, "clouds_blend");
+    m_blend_sampler0_attrib = rsxFragmentProgramGetAttrib(m_blend_fpo, "cloudsMap0");
+    m_blend_sampler1_attrib = rsxFragmentProgramGetAttrib(m_blend_fpo, "cloudsMap1");
+
     if (m_view_projection_const == nullptr || m_eye_const == nullptr ||
         m_params_const == nullptr || m_scroll_const == nullptr ||
         m_colour_const == nullptr || m_position_program_attrib == nullptr ||
-        m_clouds_sampler_attrib == nullptr)
+        m_clouds_sampler_attrib == nullptr || m_blend_const == nullptr ||
+        m_blend_sampler0_attrib == nullptr || m_blend_sampler1_attrib == nullptr)
     {
         m_error = "cloud shader is missing a uniform, attribute or sampler";
         return false;
     }
     m_position_attrib = m_position_program_attrib->index;
     m_texture_unit = m_clouds_sampler_attrib->index;
+    m_blend_texture_unit0 = m_blend_sampler0_attrib->index;
+    m_blend_texture_unit1 = m_blend_sampler1_attrib->index;
 
     m_fp_buffer = static_cast<u32*>(rsxMemalign(64, m_fp_ucode_size));
     if (m_fp_buffer == nullptr)
@@ -463,6 +500,18 @@ bool CloudPipeline::initialize(gcmContextData* context)
     if (rsxAddressToOffset(m_fp_buffer, &m_fp_offset) != 0)
     {
         m_error = "rsxAddressToOffset failed for cloud fragment constants";
+        return false;
+    }
+    m_blend_fp_buffer = static_cast<u32*>(rsxMemalign(64, m_blend_fp_ucode_size));
+    if (m_blend_fp_buffer == nullptr)
+    {
+        m_error = "out of RSX memory for blended cloud fragment constants";
+        return false;
+    }
+    std::memcpy(m_blend_fp_buffer, m_blend_fp_ucode, m_blend_fp_ucode_size);
+    if (rsxAddressToOffset(m_blend_fp_buffer, &m_blend_fp_offset) != 0)
+    {
+        m_error = "rsxAddressToOffset failed for blended cloud fragment constants";
         return false;
     }
 
@@ -496,6 +545,29 @@ bool CloudPipeline::initialize(gcmContextData* context)
     return true;
 }
 
+namespace
+{
+void set_cloud_draw_state(gcmContextData* context)
+{
+    rsxSetDepthTestEnable(context, GCM_FALSE);
+    rsxSetDepthWriteEnable(context, 0);
+    rsxSetBlendEnable(context, GCM_TRUE);
+    rsxSetBlendFunc(context, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
+        GCM_ONE_MINUS_SRC_ALPHA);
+    rsxSetCullFaceEnable(context, GCM_FALSE);
+}
+
+void restore_cloud_draw_state(gcmContextData* context)
+{
+    rsxSetBlendEnable(context, GCM_FALSE);
+    rsxSetDepthTestEnable(context, GCM_TRUE);
+    rsxSetDepthWriteEnable(context, 1);
+    rsxSetCullFaceEnable(context, GCM_FALSE);
+    rsxSetCullFace(context, GCM_CULL_BACK);
+}
+
+} // namespace
+
 void CloudPipeline::draw(const Texture2D& clouds, const float eye[3],
     const float view_projection[16], const float colour[4], float rotation_radians,
     float time_seconds, float dome_scale)
@@ -503,13 +575,7 @@ void CloudPipeline::draw(const Texture2D& clouds, const float eye[3],
     if (!m_ready || clouds.width == 0 || clouds.height == 0 || clouds.pitch == 0)
         return;
 
-    rsxSetDepthTestEnable(m_context, GCM_FALSE);
-    rsxSetDepthWriteEnable(m_context, 0);
-    rsxSetBlendEnable(m_context, GCM_TRUE);
-    rsxSetBlendFunc(m_context, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_SRC_ALPHA,
-        GCM_ONE_MINUS_SRC_ALPHA);
-    rsxSetCullFaceEnable(m_context, GCM_FALSE);
-
+    set_cloud_draw_state(m_context);
     rsxLoadVertexProgram(m_context, m_vpo, m_vp_ucode);
     rsxSetVertexProgramParameter(m_context, m_vpo, m_view_projection_const, view_projection);
     const float eye_position[4] = { eye[0], eye[1], eye[2], 1.0f };
@@ -530,39 +596,56 @@ void CloudPipeline::draw(const Texture2D& clouds, const float eye[3],
     rsxSetVertexProgramParameter(m_context, m_vpo, m_colour_const, colour);
 
     rsxLoadFragmentProgramLocation(m_context, m_fpo, m_fp_offset, GCM_LOCATION_RSX);
-
-    gcmTexture description;
-    std::memset(&description, 0, sizeof(description));
-    description.format = static_cast<u8>(clouds.gcm_format | GCM_TEXTURE_FORMAT_LIN);
-    description.mipmap = static_cast<u8>(clouds.mip_count);
-    description.dimension = GCM_TEXTURE_DIMS_2D;
-    description.cubemap = GCM_FALSE;
-    description.remap = kTextureRemap;
-    description.width = clouds.width;
-    description.height = clouds.height;
-    description.depth = 1;
-    description.location = GCM_LOCATION_RSX;
-    description.pitch = clouds.pitch;
-    description.offset = clouds.offset;
-
-    rsxLoadTexture(m_context, static_cast<u8>(m_texture_unit), &description);
-    rsxTextureControl(m_context, static_cast<u8>(m_texture_unit), GCM_TRUE, 0,
-        static_cast<u16>(clouds.max_lod << 8), GCM_TEXTURE_MAX_ANISO_1);
-    rsxTextureFilter(m_context, static_cast<u8>(m_texture_unit), 0,
-        clouds.mip_count > 1 ? GCM_TEXTURE_LINEAR_MIPMAP_LINEAR : GCM_TEXTURE_LINEAR,
-        GCM_TEXTURE_LINEAR, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-    rsxTextureWrapMode(m_context, static_cast<u8>(m_texture_unit), GCM_TEXTURE_REPEAT,
-        GCM_TEXTURE_REPEAT, GCM_TEXTURE_REPEAT, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+    bind_cloud_texture(m_context, m_texture_unit, clouds);
 
     rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_position_attrib), 0, m_vertex_offset, 12,
         3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
     rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, m_index_offset, m_index_count,
         GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+    restore_cloud_draw_state(m_context);
+}
 
-    rsxSetBlendEnable(m_context, GCM_FALSE);
-    rsxSetDepthTestEnable(m_context, GCM_TRUE);
-    rsxSetDepthWriteEnable(m_context, 1);
-    rsxSetCullFaceEnable(m_context, GCM_FALSE);
-    rsxSetCullFace(m_context, GCM_CULL_BACK);
+void CloudPipeline::draw_blended(const Texture2D& clouds0, const Texture2D& clouds1,
+    const float eye[3], const float view_projection[16], const float colour[4],
+    float rotation_radians, float time_seconds, float dome_scale, float blend)
+{
+    if (!m_ready || clouds0.width == 0 || clouds0.height == 0 || clouds0.pitch == 0 ||
+        clouds1.width == 0 || clouds1.height == 0 || clouds1.pitch == 0)
+        return;
+
+    set_cloud_draw_state(m_context);
+    rsxLoadVertexProgram(m_context, m_vpo, m_vp_ucode);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_view_projection_const, view_projection);
+    const float eye_position[4] = { eye[0], eye[1], eye[2], 1.0f };
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_eye_const, eye_position);
+    const float params[4] = { std::cos(rotation_radians), std::sin(rotation_radians),
+        10.0f * dome_scale, 0.4f * dome_scale };
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_params_const, params);
+    const float d0x = -0.70710678f;
+    const float d0z = 0.70710678f;
+    const float d1x = -0.92387953f;
+    const float d1z = 0.38268343f;
+    const float scroll_time = time_seconds * 0.1f;
+    const float scroll[4] = { d0x * scroll_time * 0.1f, d0z * scroll_time * 0.1f,
+        d1x * scroll_time * 0.05f, d1z * scroll_time * 0.05f };
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_scroll_const, scroll);
+    rsxSetVertexProgramParameter(m_context, m_vpo, m_colour_const, colour);
+
+    if (!(blend > 0.0f))
+        blend = 0.0f;
+    if (blend > 1.0f)
+        blend = 1.0f;
+    const float blend_value[4] = { blend, 0.0f, 0.0f, 0.0f };
+    rsxSetFragmentProgramParameter(m_context, m_blend_fpo, m_blend_const, blend_value,
+        m_blend_fp_offset, GCM_LOCATION_RSX);
+    rsxLoadFragmentProgramLocation(m_context, m_blend_fpo, m_blend_fp_offset, GCM_LOCATION_RSX);
+    bind_cloud_texture(m_context, m_blend_texture_unit0, clouds0);
+    bind_cloud_texture(m_context, m_blend_texture_unit1, clouds1);
+
+    rsxBindVertexArrayAttrib(m_context, static_cast<u8>(m_position_attrib), 0, m_vertex_offset, 12,
+        3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+    rsxDrawIndexArray(m_context, GCM_TYPE_TRIANGLES, m_index_offset, m_index_count,
+        GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+    restore_cloud_draw_state(m_context);
 }
 } // namespace ps3render
