@@ -653,6 +653,20 @@ by month under [`log/`](log/) and should be searched on demand.
   **60 frames in 1,921 ms (31.2 fps)** with screenshot hitch, 582/967
   draws/frame, 335,555 level tris, preflight 563/582, tree detail 267, tree
   wind 381, readback 144/144 differ / 144 non-black, `PASS`, clean exit to XMB.
+- Proper-port first dynamic lighting slice: one point light on the instanced
+  tree path (`TreePipeline::set_dynamic_light()` in `ps3/render/rsx_trees.
+  {h,cpp}`) with smooth squared-range attenuation folded on the CPU into the
+  existing per-instance lighting bias (no shader growth; no per-vertex normal
+  term yet; baked static trees remain precomputed). `ps3_rsx_level_test` puts
+  a warm light above the level centre (range 180 m) and logs 73 visible unbaked
+  instances in range. **Hardware-verified** (2027-01-02, screenshots OFF in the
+  local master build cache; source defaults unchanged, package **2,428,528 B**,
+  remote mtime `20270102173305`): timed loop **60 frames in 1,010 ms (59.4
+  fps)**, 582/967 draws/frame, 335,555 level tris, tree bake/draw unchanged,
+  preflight 563/582 draws, tree detail 267, tree wind 381, readback 144/144
+  differ / 144 non-black, `PASS`, clean exit to XMB. An A/B per-vertex `rsqrt`
+  dynamic-light shader ran 30.5 fps without screenshots and was rejected in
+  favor of the CPU per-instance path.
 - `xrEngine` CInput runtime smoke target `ps3_input_test`: links the real
   `xrEngine` `CInput`/`IInputReceiver` path with the PS3 SDL pad/event backend,
   builds a tiny `fsltx` test tree, pumps `CInput::OnFrame()` for 8 s and logs
@@ -684,8 +698,9 @@ by month under [`log/`](log/) and should be searched on demand.
   Clang ASan/UBSan.
 - Still unported/stubbed on the long-term `master` port: `xrEngine` runtime
   (real PPC64 big-endian Lua interpreter, real SDL window surface/RSX context,
-  full `CRenderDevice`/gameplay loop, GameModule), dynamic lighting/shadows and
-  further dynamic LOD refinements on top of the
+  full `CRenderDevice`/gameplay loop, GameModule), broader dynamic
+  lighting/shadows (per-vertex normals on level/baked trees, lightmap
+  attenuation, shadow maps) and further dynamic LOD refinements on top of the
   shaded/transparent/detail level+sky+MT2-LOD+trees+
   bark-detail+wind+MT0-culling slice, full gameplay loop, physics, A-Life,
   scripting, and the rest of the full-game subsystems.
@@ -766,8 +781,9 @@ Candidate next slices (pick one, split if large):
    portal/sector-scene, portal-culled, R1 lightmap/fog, transparency, detail-map,
   detail-performance, sky-cube, weather-sky-level, MT2-LOD, instanced-tree,
   tree-bark-detail, tree-wind and MT0-range-culling tests all pass on hardware
-  (full sky+trees+level at 59.9 fps). Next slices are dynamic
-  lighting/shadows,
+  (full sky+trees+level at 59.9 fps). Next slices are broader dynamic
+  lighting/shadows (level/baked-tree normals, attenuation textures, shadow
+  maps),
   full `CRenderDevice` bring-up, or
   a real PPC64 big-endian Lua interpreter/replacement. The dark terrain-block
   bug in `ps3_rsx_level_test` is fixed and hardware-verified (per-frame

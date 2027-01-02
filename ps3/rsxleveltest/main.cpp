@@ -2088,6 +2088,28 @@ int main()
                             tree_frustum_culled);
                     }
 
+                    const float tree_light_position[3] = {
+                        center[0], center[1] + 22.0f, center[2] };
+                    const float tree_light_range = 180.0f;
+                    const float tree_light_colour[3] = { 1.0f, 0.5f, 0.15f };
+                    unsigned long tree_light_in_range = 0;
+                    for (const VisibleTree& visible_tree : tree_draws)
+                    {
+                        const ps3render::TreeDraw& tree = *visible_tree.tree;
+                        const float lx = tree.sphere_center[0] - tree_light_position[0];
+                        const float ly = tree.sphere_center[1] - tree_light_position[1];
+                        const float lz = tree.sphere_center[2] - tree_light_position[2];
+                        const float light_distance = std::sqrt(lx * lx + ly * ly + lz * lz);
+                        if (light_distance <= tree_light_range + tree.sphere_radius)
+                            ++tree_light_in_range;
+                    }
+                    emit("[ps3] tree dynamic light: pos (%.1f %.1f %.1f), range %.0f m, "
+                         "colour (%.2f %.2f %.2f); %lu visible unbaked instances in range "
+                         "(baked trees stay static)\n",
+                        tree_light_position[0], tree_light_position[1],
+                        tree_light_position[2], tree_light_range, tree_light_colour[0],
+                        tree_light_colour[1], tree_light_colour[2], tree_light_in_range);
+
                     const float level_ssa_screen = ps3geom::ssa_screen_size((float)stats.width,
                         (float)stats.height, 60.0f, kGeometryLod);
                     const Uint32 app_start = SDL_GetTicks();
@@ -2172,6 +2194,8 @@ int main()
                             tree_pipeline.set_view_projection(view_projection.m);
                             tree_pipeline.set_environment(weather.ambient, weather.hemi, weather.sun,
                                 weather_sun_dir);
+                            tree_pipeline.set_dynamic_light(tree_light_position, tree_light_range,
+                                tree_light_colour);
                             tree_pipeline.set_fog(fog_plane, fog_colour);
                             const float pi = 3.14159265f;
                             const float time_seconds =

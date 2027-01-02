@@ -148,6 +148,12 @@ public:
     void set_scissor(u32 x, u32 y, u32 width, u32 height);
     void set_detail(const float eye_position[4], const float detail_params[4]);
     void set_wind(const float wave[4], const float wind[4], const float consts[4]);
+    // One dynamic point light for the instanced tree path: position/range in
+    // world metres, colour linear RGB; zero colour disables. Instances within
+    // range get a smooth squared-range warm contribution folded into their
+    // per-instance lighting bias (no per-vertex normal term yet; baked trees
+    // remain static).
+    void set_dynamic_light(const float position[3], float range, const float colour[3]);
     void use_programs(bool detail, bool wind);
     bool detail_program_active() const { return m_detail_program_active; }
     bool wind_program_active() const { return m_wind_program_active; }
@@ -264,6 +270,9 @@ private:
     float m_wave[4] = {};
     float m_wind[4] = {};
     float m_consts[4] = { 1.0f / 2048.0f, 1.0f / 2048.0f, 0.0f, 0.0f };
+    float m_dynamic_pos[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    float m_dynamic_colour[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float m_dynamic_inv_range2 = 1.0f;
     float m_alpha_test = -1.0f;
     static constexpr int kTextureUnitCount = 16;
     Texture2D m_bound_texture[kTextureUnitCount];
