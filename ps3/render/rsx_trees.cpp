@@ -967,6 +967,23 @@ void TreePipeline::set_wind(const float wave[4], const float wind[4], const floa
     }
 }
 
+void TreePipeline::set_dynamic_light(const float position[3], float range,
+    const float colour[3])
+{
+    if (!m_ready)
+        return;
+    m_dynamic_pos[0] = position[0];
+    m_dynamic_pos[1] = position[1];
+    m_dynamic_pos[2] = position[2];
+    const float safe_range = range > 1.0e-4f ? range : 1.0e-4f;
+    m_dynamic_pos[3] = safe_range;
+    m_dynamic_inv_range2 = 1.0f / (safe_range * safe_range);
+    m_dynamic_colour[0] = colour[0];
+    m_dynamic_colour[1] = colour[1];
+    m_dynamic_colour[2] = colour[2];
+    m_dynamic_colour[3] = 0.0f;
+}
+
 void TreePipeline::use_programs(bool detail, bool wind)
 {
     if (!m_ready)
@@ -1116,6 +1133,23 @@ void TreePipeline::draw(const TreeDraw& tree, const Texture2D& diffuse, const Te
     c_bias[3] = kHalfSbc * tree.raw_bias[3];
     c_sun[0] = kHalfSbc * tree.raw_scale[4];
     c_sun[1] = kHalfSbc * tree.raw_bias[4];
+    if (m_dynamic_colour[0] != 0.0f || m_dynamic_colour[1] != 0.0f ||
+        m_dynamic_colour[2] != 0.0f)
+    {
+        const float dx = tree.sphere_center[0] - m_dynamic_pos[0];
+        const float dy = tree.sphere_center[1] - m_dynamic_pos[1];
+        const float dz = tree.sphere_center[2] - m_dynamic_pos[2];
+        const float att = 1.0f - (dx * dx + dy * dy + dz * dz) * m_dynamic_inv_range2;
+        if (att > 0.0f)
+        {
+            // The per-instance bias multiplies the vertex's L_base in the flora
+            // program; scale by the average foliage normal response.
+            const float kDynamicResponse = 0.35f * att * att;
+            c_bias[0] += m_dynamic_colour[0] * kDynamicResponse;
+            c_bias[1] += m_dynamic_colour[1] * kDynamicResponse;
+            c_bias[2] += m_dynamic_colour[2] * kDynamicResponse;
+        }
+    }
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->c_scale_const, c_scale);
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->c_bias_const, c_bias);
     rsxSetVertexProgramParameter(m_context, m_active->vpo, m_active->c_sun_const, c_sun);

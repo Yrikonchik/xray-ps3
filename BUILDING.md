@@ -181,8 +181,9 @@ the sky cube; the level test scales the engine `(10, 0.4, 10)` dome 20x
 `CURRENT.md`). MT7/MT11
 instanced tree/prop visuals are loaded by `rsx_trees.cpp` (unique model repack
 with `repack_tree_vertices`, full shared model indices with per-instance MT11
-`fsL_SWIS` LOD-window selection, per-instance OGF_TREEDEF2 transform and flora
-lighting constants) and drawn through `shaders/tree.*` with R1 flora lighting,
+`fsL_SWIS` LOD-window selection, per-instance OGF_TREEDEF2 transform, flora
+lighting constants and an optional per-instance dynamic point light folded into
+the lighting bias) and drawn through `shaders/tree.*` with R1 flora lighting,
 weather fog and alpha cut-out; per-instance sector, frustum and engine SSA
 (`r__ssa_discard 3.5`) culling is applied. A static bake
 (`TreeBakeSettings`, 16 MiB vertex budget) pre-transforms repeated small tree
