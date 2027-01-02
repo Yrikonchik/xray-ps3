@@ -75,6 +75,17 @@ disclosure). If you use AI to produce code or documentation:
 - mention substantial AI assistance in the pull request description so the
   review and provenance stay honest.
 
+## Code and asset rules
+
+- **No emoji in code.** Never use emoji in source code, build scripts, or code
+  comments. Emoji are allowed sparingly in prose documentation such as
+  `README.md`, but keep their use minimal.
+- **No AI-generated images or videos.** Never generate, add, or commit
+  AI-generated images or videos in this project, including temporary,
+  placeholder, or stub UI assets. All project imagery and video must be
+  authored without generative AI; do not use image/video generation tools for
+  this project.
+
 ## Licensing
 
 By contributing, you agree that your original contributions are licensed under
