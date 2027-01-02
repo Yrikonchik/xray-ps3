@@ -148,6 +148,14 @@ this repository, and never commit game data anywhere.
     session), tell the user first and wait if appropriate. Routine read-only
     FTP fetches and package uploads (`tools/ps3-fetch.py`,
     `tools/ps3-upload-pkg.py`) do not need a warning.
+12. **No emoji in code.** Never use emoji in source code, build scripts, or
+    code comments. Emoji are allowed sparingly in prose documentation such as
+    `README.md`, but keep their use minimal.
+13. **No AI-generated images or videos.** Never generate, add, or commit
+    AI-generated images or videos in this project, including temporary or
+    placeholder/stub UI assets. All project imagery and video must be authored
+    without generative AI; do not use image/video generation tools for this
+    project.
 
 ## GitHub issues
 
